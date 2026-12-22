@@ -595,6 +595,8 @@ fn load_materials(d: &[u8], set: Option<&TexSet>) -> Result<Materials> {
             uv: texture_matrix(scale, rot[0], rot[1], trans),
             pixelated: true,
             unit: 0,
+            placements: Default::default(),
+            expressions: None,
         });
         sizes.push(size.map(|s| s.max(1.0)));
     }

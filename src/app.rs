@@ -277,14 +277,14 @@ impl App {
         ui.vertical_centered(|ui| {
             ui.add_space(ui.available_height() * 0.24);
             ui.label(egui::RichText::new("Modelle, Texturen, Animationen und Sounds ansehen").size(22.0).strong());
-            ui.label(theme::muted("NDS-ROM (.nds) oder entpackten Switch-Spielordner öffnen, gern auch per Drag & Drop"));
+            ui.label(theme::muted("NDS-ROM (.nds), entschlüsselte 3DS-ROM (.cia, .3ds) oder entpackten Switch-Ordner öffnen, auch per Drag & Drop"));
             ui.add_space(20.0);
             for p in &self.games {
                 let text = format!("{}\n", display_name(p));
                 let mut job = egui::text::LayoutJob::default();
                 let part = |size, color| egui::TextFormat::simple(egui::FontId::proportional(size), color);
                 job.append(&text, 0.0, part(15.0, theme::TEXT));
-                job.append(if p.is_dir() { "Switch" } else { "Nintendo DS" }, 0.0, part(12.0, theme::MUTED));
+                job.append(library::platform_of(p), 0.0, part(12.0, theme::MUTED));
                 if ui.add(egui::Button::new(job).min_size(egui::vec2(420.0, 56.0))).clicked() {
                     chosen = Some(p.clone());
                 }
@@ -414,7 +414,9 @@ impl eframe::App for App {
 fn open_buttons(ui: &mut Ui) -> Option<PathBuf> {
     let mut path = None;
     if ui.button("ROM öffnen …").clicked() {
-        path = rfd::FileDialog::new().add_filter("NDS-ROM", &["nds", "srl"]).pick_file();
+        path = rfd::FileDialog::new()
+            .add_filter("NDS- und 3DS-ROMs", &["nds", "srl", "cia", "3ds", "cci", "cxi", "app"])
+            .pick_file();
     }
     if ui.button("Switch-Ordner …").clicked() {
         path = rfd::FileDialog::new().pick_folder();
@@ -425,7 +427,17 @@ fn open_buttons(ui: &mut Ui) -> Option<PathBuf> {
 fn display_name(p: &Path) -> String {
     let info = std::fs::read_to_string(p.join("info.txt")).unwrap_or_default();
     let name = info.lines().find_map(|l| l.strip_prefix("Name:")).map(|n| n.trim().to_owned());
-    name.unwrap_or_else(|| p.file_stem().map_or_else(|| p.display().to_string(), |n| n.to_string_lossy().replace('_', " ")))
+    name.unwrap_or_else(|| p.file_stem().map_or_else(|| p.display().to_string(), |n| tidy(&n.to_string_lossy())))
+}
+
+/// "000400000011C400 Name (CTR-P-ECRA) (W) (v3.3.0).standard" -> "Name (W) (v3.3.0)"
+fn tidy(stem: &str) -> String {
+    let stem = stem.trim_end_matches(".standard").trim_end_matches("-decrypted").replace('_', " ");
+    let words = stem.split(' ').filter(|w| {
+        let title_id = w.len() == 16 && w.bytes().all(|b| b.is_ascii_hexdigit());
+        !title_id && !w.starts_with("(CTR-")
+    });
+    words.collect::<Vec<_>>().join(" ")
 }
 
 /// Looks for a `roms` folder in the working directory and near the program.
@@ -447,4 +459,15 @@ fn find_games() -> Vec<PathBuf> {
 /// Drops the `\\?\` prefix Windows adds to canonical paths.
 fn simplify(p: PathBuf) -> PathBuf {
     p.to_str().and_then(|s| s.strip_prefix(r"\\?\")).map_or(p.clone(), PathBuf::from)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn game_names_are_tidy() {
+        assert_eq!(tidy("000400000011C400 Omega Ruby (CTR-P-ECRA) (W) (v3.3.0).standard"), "Omega Ruby (W) (v3.3.0)");
+        assert_eq!(tidy("Pokemon_Black"), "Pokemon Black");
+    }
 }

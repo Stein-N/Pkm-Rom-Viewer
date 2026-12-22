@@ -5,7 +5,7 @@ use super::rom::{Garc, Rom, leaves, package};
 use super::{motion, sound};
 use crate::audio::Sound;
 use crate::bytes::Bytes;
-use crate::cast::Cast;
+use crate::cast::{Cast, readable};
 use crate::library::{Asset, Kind, LoadedModel, Source};
 use crate::scene::{Clip, Model, NamedClip, Pose, Texture};
 use crate::text;
@@ -211,6 +211,42 @@ fn collect_clips(parts: &[&[u8]], model: &Model, prefix: &str) -> Vec<NamedClip>
     out
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Species {
+    /// Number in the Pokédex
+    id: usize,
+    /// There is a model for females.
+    female: bool,
+}
+
+/// Species of every model, from the table at the start of the archive: first
+/// model, number of models and flags for each species.
+fn species_of_models(table: &[u8], count: usize) -> Vec<Option<Species>> {
+    let mut out = vec![None; count];
+    for (i, row) in table.chunks_exact(4).enumerate() {
+        let (first, models) = (u16::from_le_bytes([row[0], row[1]]) as usize, row[2] as usize);
+        for slot in out.iter_mut().skip(first).take(models).filter(|s| s.is_none()) {
+            *slot = Some(Species { id: i + 1, female: row[3] & 2 != 0 });
+        }
+    }
+    out
+}
+
+/// Forms count from 11, mega evolutions from 51; 1 is the female model.
+fn form_label(s: Species, form: usize) -> String {
+    // Only Charizard and Mewtwo have two mega evolutions.
+    let two_megas = matches!(s.id, 6 | 150);
+    match form {
+        0 => String::new(),
+        1 if s.female => " · Weiblich".into(),
+        51 if matches!(s.id, 382 | 383) => " · Proto".into(),
+        51 | 52 if two_megas => format!(" · Mega {}", if form == 51 { 'X' } else { 'Y' }),
+        51 => " · Mega".into(),
+        11..=50 => format!(" · Form {}", form - 10),
+        _ => format!(" · Form {form}"),
+    }
+}
+
 /// Trainers by the archive member of their field model.
 fn trainers(rom: &Rom) -> Cast {
     const CLASS_NAMES: usize = 21;
@@ -301,14 +337,17 @@ fn scan(rom: &Rom, file: usize, oras: bool, species: &[String]) -> Found {
                 parts.iter().find_map(|p| Bch::parse(p).ok()?.model_names().into_iter().next())
             })
             .collect();
-        for (i, internal) in names.into_iter().enumerate() {
-            let internal = internal.unwrap_or_default();
-            let mut numbers = internal.trim_start_matches("pm").split('_').map_while(|n| n.parse::<usize>().ok());
-            let (id, form) = (numbers.next(), numbers.next().unwrap_or(0));
-            let known = id.and_then(|i| Some((i, species.get(i).filter(|n| !n.is_empty())?)));
+        let table = g.get(0);
+        let numbers = species_of_models(&table, count);
+        for (i, internal) in names.iter().enumerate() {
+            // A few entries are empty.
+            let Some(internal) = internal else { continue };
+            // Only the last part of the internal name is reliable: "pm0006_51".
+            // The number before it stops following the Pokédex at 650.
+            let form = internal.split('_').nth(1).and_then(|n| n.parse().ok()).unwrap_or(0);
+            let known = numbers[i].and_then(|s| Some((s, species.get(s.id).filter(|n| readable(n))?)));
             let name = match known {
-                Some((i, n)) if form > 0 => format!("{i:04} {n} · Form {form}"),
-                Some((i, n)) => format!("{i:04} {n}"),
+                Some((s, n)) => format!("{:04} {n}{}", s.id, form_label(s, form)),
                 None => format!("{i:04} {internal}"),
             };
             let first = SHARED + STRIDE * i;
@@ -360,7 +399,7 @@ fn scan(rom: &Rom, file: usize, oras: bool, species: &[String]) -> Found {
             }
             let count = waves.len();
             for (i, (a, n)) in waves.into_iter().enumerate() {
-                let name = species.get(cries).filter(|_| oras && path == CRIES && cries < species.len());
+                let name = species.get(cries).filter(|n| oras && path == CRIES && readable(n));
                 let mut label = name.map_or_else(|| format!("Ruf {cries:04}"), |n| format!("{cries:04} {n}"));
                 if count > 1 {
                     label += &format!(" ({})", i + 1);
@@ -445,4 +484,45 @@ pub fn describe(d: &[u8], depth: usize) -> String {
         return format!("{pad}motions {n}\n");
     }
     format!("{pad}{} bytes {:02x?}\n", d.len(), &d[..d.len().min(8)])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn readable_forms() {
+        let label = |id, female, form| form_label(Species { id, female }, form);
+        assert_eq!(label(6, false, 0), "");
+        assert_eq!(label(6, false, 52), " · Mega Y");
+        assert_eq!(label(3, true, 51), " · Mega");
+        assert_eq!(label(3, true, 1), " · Weiblich");
+        assert_eq!(label(383, false, 51), " · Proto");
+        assert_eq!(label(386, false, 12), " · Form 2");
+    }
+
+    #[test]
+    fn table_assigns_models() {
+        // Two species: one with a female model, one with a single model.
+        let list = species_of_models(&[0, 0, 2, 3, 2, 0, 1, 1], 4);
+        assert_eq!(list[1], Some(Species { id: 1, female: true }));
+        assert_eq!(list[2], Some(Species { id: 2, female: false }));
+        assert_eq!(list[3], None);
+    }
+
+    #[test]
+    fn same_character_gets_the_same_name() {
+        let model = |name: &str, path: &str| Asset { kind: Kind::Model, group: String::new(), name: name.into(), path: path.into() };
+        let mut list = [
+            model("0182 rstr0012_00_fi", "a/0/2/1#182.0"),
+            model("0002 rstr0012_00_fi", "a/2/5/4#2.0"),
+            model("0183 rstr0013_00_fi", "a/0/2/1#183.0"),
+        ];
+        let mut cast = Cast::default();
+        cast.add("182", "Troy", "Champ");
+        name_characters(&mut list, &cast);
+        assert_eq!(list[0].name, "0182 rstr0012_00_fi (Troy, Champ)");
+        assert_eq!(list[1].name, "0002 rstr0012_00_fi (Troy, Champ)");
+        assert_eq!(list[2].name, "0183 rstr0013_00_fi");
+    }
 }

@@ -8,11 +8,21 @@ Sounds aus eigenen Spiel-Dumps. Es läuft kein Browser und kein Webserver mit.
 | Plattform | Eingabe | Inhalt |
 | --- | --- | --- |
 | Nintendo DS | `.nds` | Nitro-3D-Modelle, Texturen, 5 Animationstypen, 2D-Grafiken, SDAT-Sound |
+| Nintendo 3DS | entschlüsselte `.cia`, `.3ds`, `.cci`, `.cxi` | BCH-Modelle, PICA-Texturen, Skelett-, Material- und Sichtbarkeitsanimationen, CSTM-, CWAV- und CSAR-Sound |
 | Switch | entpackter Spielordner mit `romfs/arc/data.trpfd` | Trinity-Modelle, BNTX-Texturen, Skelett- und Materialanimationen, Wwise-Sound |
 
-Getestet mit Pokémon Schwarz (DE) und Pokémon Karmesin 4.0.0. Andere NDS-Spiele
-mit Nitro-Formaten öffnen sich ebenfalls, dort fehlen aber die lesbaren
-Kategorienamen. Verschlüsselte Container (NSP, XCI, NCA) liest das Programm nicht.
+Getestet mit Pokémon Schwarz (DE), Pokémon Omega Rubin und Pokémon Karmesin
+4.0.0. Andere NDS- und 3DS-Spiele mit denselben Formaten öffnen sich ebenfalls,
+dort fehlen aber die lesbaren Kategorienamen. Verschlüsselte ROMs und Container
+(auch NSP, XCI, NCA) liest das Programm nicht.
+
+## Namen der Charaktere
+
+In Omega Rubin und Karmesin steht hinter Charaktermodellen in Klammern, wen sie
+zeigen, zum Beispiel `rstr0012_00_fi (Troy, Champ)`. Die Zuordnung stammt aus den
+Trainertabellen des Spiels. Teilen sich mehrere Trainer ein Modell, steht dort
+nur die Klasse, etwa `(Käfersammler)`. Modelle ohne Eintrag in diesen Tabellen
+(viele Nebenfiguren, auch die Professoren in Karmesin) bleiben ohne Zusatz.
 
 ## Starten
 
@@ -51,7 +61,8 @@ in den Projektordner legen, Godot importiert sie von selbst.
   Switch-Modelle im Import-Dialog „FPS“ auf 60 stellen.
 - Animationen, deren Name auf `_loop` endet, laufen in Godot automatisch in
   Schleife. Den Zusatz selbst entfernt Godot aus dem Namen.
-- NDS-Modelle werden so verkleinert, dass ein Kartenfeld einem Meter entspricht.
+- NDS-Modelle werden so verkleinert, dass ein Kartenfeld einem Meter entspricht,
+  3DS-Modelle von Zentimetern in Meter umgerechnet.
 - Exportiert wird die gewählte Variante (normal oder schillernd).
 - Der Knoten `Material_Animation` ist unsichtbar und steuert die
   Texturanimationen. Bitte nicht löschen.
@@ -60,6 +71,12 @@ in den Projektordner legen, Godot importiert sie von selbst.
 
 - Switch-Materialien sind angenähert. Spezialeffekte wie Feuer, Wasser und
   Augenglanz sehen im Spiel anders aus.
+- 3DS-Materialien werden bei gleichmäßigem Licht in eine Textur gerechnet.
+  Glanz, Randlicht und Spiegelungen fehlen.
+- 3DS-Dateien im Format CGFX (viele Attacken-Effekte) werden nicht gelesen.
+- Einige 3DS-Effekte haben in Ruhe die Größe null und erscheinen erst, wenn ihre
+  Animation läuft.
+- 3DS-Bewegungen ohne Namen im Spiel heißen `motion_…` oder „Bewegung …“.
 - Wwise speichert keine Namen, deshalb tragen Switch-Sounds nur Nummern.
 - NDS-Animationen enthalten keinen Verweis auf ihr Modell. Der Viewer ordnet sie
   über Aufbau und Namen zu, dabei können unpassende Einträge auftauchen.
@@ -70,6 +87,8 @@ in den Projektordner legen, Godot importiert sie von selbst.
 ## Aufbau
 
 - `src/nds`: ROM-Dateisystem, Nitro-Formate, SDAT
+- `src/n3ds`: CIA und RomFS, GARC, BCH, Texture Combiner, Bewegungen, Sound
+- `src/cast.rs`: Namen der Charaktere
 - `src/switch`: TRPFS-Archive, Trinity-Formate, BNTX, Wwise
 - `src/scene.rs`, `src/render.rs`: gemeinsames Modell und Renderer
 - `src/export.rs`: GLB-Export
@@ -78,3 +97,5 @@ in den Projektordner legen, Godot importiert sie von selbst.
 
 Die Beschreibung des PtADPCM-Formats stammt aus dem Projekt
 [vgmstream](https://github.com/vgmstream/vgmstream).
+Der Aufbau der BCH- und Bewegungsdateien folgt dem gemeinfreien Projekt
+[SPICA](https://github.com/gdkchan/SPICA).

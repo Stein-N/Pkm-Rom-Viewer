@@ -161,10 +161,11 @@ impl Bch {
         let mut known: HashMap<String, Option<Texture>> = HashMap::new();
         let mut get = |name: &str| known.entry(name.to_owned()).or_insert_with(|| find(name)).clone();
         let (list, count) = (self.ptr(m + 52)?, self.d.u32_at(m + 56)?.min(1024) as usize);
+        let (materials_at, count_materials) = (list, count);
         let (mut materials, mut textures) = (Vec::new(), Vec::new());
         let mut vertex_colors = Vec::new();
         for k in 0..count {
-            let (mut material, image, colored) = self.material(list + 44 * k, &mut get)?;
+            let (mut material, image, colored) = self.material(list + 44 * k, &mut get, Look::default())?;
             if let Some(t) = image {
                 // Materials often differ only in their lighting.
                 let same = |x: &Texture| x.name == t.name && x.rgba == t.rgba;
@@ -196,6 +197,12 @@ impl Bch {
                 }
             }
         }
+        for k in 0..count_materials {
+            if let Some(e) = self.expressions(materials_at + 44 * k, k, &mut get, &mut out)? {
+                out.materials[k].texture = Some(e.textures[0]);
+                out.materials[k].expressions = Some(e);
+            }
+        }
         // Fully solid textures need no blending.
         for m in &mut out.materials {
             let clear = |t: usize| out.textures[t].rgba.chunks_exact(4).any(|p| p[3] < 250);
@@ -222,8 +229,51 @@ impl Bch {
 
     /// Returns the material, its flattened texture and whether vertex colors
     /// contribute.
+    /// Bakes an iris once per facial expression. The eyelids hide parts of it
+    /// through the alpha channel of another texture, a sheet of expressions.
+    fn expressions(
+        &self, p: usize, k: usize, get: &mut dyn FnMut(&str) -> Option<Texture>, out: &mut Model,
+    ) -> Result<Option<Expressions>> {
+        let m = &out.materials[k];
+        if m.alpha == Alpha::Opaque || !m.name.contains("Iris") || m.unit == IRIS_MASK {
+            return Ok(None);
+        }
+        // The sheet is laid out for the part of the texture space in use.
+        let used = out.meshes.iter().filter(|x| x.material == k);
+        let used = used.flat_map(|x| &out.indices[x.indices.start as usize..x.indices.end as usize]);
+        let (mut sum, mut n) = ([0.0; 2], 0.0f32);
+        for &i in used {
+            let [u, v] = out.vertices[i as usize].uv;
+            sum[0] += m.uv.x[0] * u + m.uv.x[1] * v + m.uv.x[2];
+            sum[1] += m.uv.y[0] * u + m.uv.y[1] * v + m.uv.y[2];
+            n += 1.0;
+        }
+        let tile = sum.map(|s| (s / n.max(1.0)).floor() as i32);
+        let mut textures = [0; 8];
+        for (i, slot) in textures.iter_mut().enumerate() {
+            let cell = [(i % 2) as f32, (i / 2) as f32];
+            let look = Look { tile, mask: [0, 1].map(|a| cell[a] * Expressions::STEP[a]) };
+            let Some(t) = self.material(p, get, look)?.1 else { return Ok(None) };
+            *slot = out.textures.iter().position(|x| x.name == t.name && x.rgba == t.rgba).unwrap_or_else(|| {
+                out.textures.push(t);
+                out.textures.len() - 1
+            });
+        }
+        let rest = texture_matrix(&out.materials[k].placements[IRIS_MASK]);
+        Ok(Some(Expressions { unit: IRIS_MASK, rest: [rest.x[2], rest.y[2]], textures }))
+    }
+
+    fn placement(&self, c: usize) -> Result<Placement> {
+        Ok(Placement {
+            tool: self.d.u8_at(c + 1)?,
+            scale: [self.d.f32_at(c + 4)?, self.d.f32_at(c + 8)?],
+            rotation: self.d.f32_at(c + 12)?,
+            translation: [self.d.f32_at(c + 16)?, self.d.f32_at(c + 20)?],
+        })
+    }
+
     fn material(
-        &self, p: usize, get: &mut dyn FnMut(&str) -> Option<Texture>,
+        &self, p: usize, get: &mut dyn FnMut(&str) -> Option<Texture>, look: Look,
     ) -> Result<(Material, Option<Texture>, bool)> {
         let params = self.ptr(p)?;
         let mapper = self.ptr(p + 24)?;
@@ -233,16 +283,17 @@ impl Bch {
             _ => Wrap::Mirror,
         };
         let mut images: [Option<Texture>; 3] = [None, None, None];
+        let mut placements = [Placement::default(); 3];
         let (mut uvs, mut wraps) = ([UvTransform::default(); 3], [[Wrap::Repeat; 2]; 3]);
         for i in 0..3 {
             let name = self.string(p + 28 + 4 * i)?;
             let c = params + 12 + 24 * i;
-            uvs[i] = texture_matrix(
-                self.d.u8_at(c + 1)?,
-                [self.d.f32_at(c + 4)?, self.d.f32_at(c + 8)?],
-                self.d.f32_at(c + 12)?,
-                [self.d.f32_at(c + 16)?, self.d.f32_at(c + 20)?],
-            );
+            placements[i] = self.placement(c)?;
+            uvs[i] = texture_matrix(&placements[i]);
+            if i == IRIS_MASK {
+                uvs[i].x[2] += look.mask[0];
+                uvs[i].y[2] += look.mask[1];
+            }
             wraps[i] = [1, 2].map(|o| wrap(self.d.u8_at(mapper + 16 * i + o).unwrap_or(2)));
             // Reflections and projected shadows have no place in the image.
             let mapped = self.d.u8_at(c + 2)? == 0;
@@ -250,7 +301,7 @@ impl Bch {
                 images[i] = get(&name);
             }
         }
-        let mut m = Material { name: self.string(p + 40)?, cull: Cull::None, ..Default::default() };
+        let mut m = Material { name: self.string(p + 40)?, cull: Cull::None, placements, ..Default::default() };
         let mut combiner = Combiner::default();
         // The render state is a command list whose position depends on the
         // converter version, so look for the first pointer to one.
@@ -301,7 +352,7 @@ impl Bch {
         if let Some(i) = main {
             (m.unit, m.uv, m.wrap) = (i, uvs[i], wraps[i]);
             let unit = |i: usize| images[i].as_ref().map(|image| Unit { image, wrap: wraps[i], uv: uvs[i] });
-            baked = combiner.bake(&[unit(0), unit(1), unit(2)], i);
+            baked = combiner.bake(&[unit(0), unit(1), unit(2)], i, look.tile);
         }
         if m.alpha == Alpha::Opaque {
             baked.iter_mut().for_each(|t| t.rgba.chunks_exact_mut(4).for_each(|p| p[3] = 255));
@@ -718,11 +769,11 @@ fn float24(w: [u32; 3]) -> [f32; 4] {
 }
 
 /// Texture coordinate transform of a DCC tool, adapted to V pointing down.
-fn texture_matrix(tool: u8, s: [f32; 2], r: f32, t: [f32; 2]) -> UvTransform {
-    let (sin, cos) = r.sin_cos();
-    let [sx, sy] = s;
+fn texture_matrix(p: &Placement) -> UvTransform {
+    let (sin, cos) = p.rotation.sin_cos();
+    let ([sx, sy], t) = (p.scale, p.translation);
     let (m11, m12, m21, m22) = (sx * cos, sy * sin, sx * -sin, sy * cos);
-    let (m41, m42) = match tool {
+    let (m41, m42) = match p.tool {
         0 => (sx * (0.5 * sin - 0.5 * cos + 0.5 - t[0]), sy * (-0.5 * sin - 0.5 * cos + 0.5 - t[1])),
         1 => (sx * (-cos * t[0] - sin * t[1]), sy * (sin * t[0] - cos * t[1])),
         _ => (
@@ -895,6 +946,17 @@ struct Dense {
     trans: Option<Vec3>,
 }
 
+/// Texture unit with the eyelids in iris materials.
+const IRIS_MASK: usize = 2;
+
+/// Which part of its textures a material shows.
+#[derive(Clone, Copy, Default)]
+struct Look {
+    tile: [i32; 2],
+    /// Offset of the eyelids
+    mask: [f32; 2],
+}
+
 #[derive(Default)]
 pub struct BchClip {
     frames: f32,
@@ -957,9 +1019,20 @@ impl Clip for BchClip {
         }
         let material = |n: &str| model.materials.iter().position(|m| m.name == n);
         for (name, unit, c) in &self.uv {
-            if let Some(m) = material(name).filter(|&m| model.materials[m].unit == *unit) {
-                let v = |k: usize, d: f32| c[k].at(frame).unwrap_or(d);
-                pose.uv[m] = texture_matrix(0, [v(0, 1.0), v(1, 1.0)], v(2, 0.0), [v(3, 0.0), v(4, 0.0)]);
+            let Some(m) = material(name) else { continue };
+            let v = |k: usize, d: f32| c[k].at(frame).unwrap_or(d);
+            let p = &model.materials[m].placements[*unit];
+            let uv = texture_matrix(&Placement {
+                tool: p.tool,
+                scale: [v(0, p.scale[0]), v(1, p.scale[1])],
+                rotation: v(2, p.rotation),
+                translation: [v(3, p.translation[0]), v(4, p.translation[1])],
+            });
+            if model.materials[m].unit == *unit {
+                pose.uv[m] = uv;
+            }
+            if let Some(e) = model.materials[m].expressions.as_ref().filter(|e| e.unit == *unit) {
+                pose.texture[m] = Some(e.at([uv.x[2], uv.y[2]]));
             }
         }
         for (name, c) in &self.pattern {
@@ -1012,6 +1085,39 @@ mod tests {
 
     #[test]
     fn identity_texture_matrix() {
-        assert_eq!(texture_matrix(0, [1.0; 2], 0.0, [0.0; 2]), UvTransform::default());
+        assert_eq!(texture_matrix(&Placement::default()), UvTransform::default());
+    }
+
+    #[test]
+    fn texture_animation_keeps_the_resting_scale() {
+        let placement = Placement { scale: [2.0, 1.0], translation: [1.0, 0.0], ..Default::default() };
+        let expressions = Expressions { unit: IRIS_MASK, rest: [0.0; 2], textures: [0, 1, 2, 3, 4, 5, 6, 7] };
+        let model = Model {
+            materials: vec![Material {
+                name: "Eye".into(),
+                placements: [placement; 3],
+                uv: texture_matrix(&placement),
+                expressions: Some(expressions),
+                ..Default::default()
+            }],
+            name: String::new(),
+            vertices: Vec::new(),
+            indices: Vec::new(),
+            meshes: Vec::new(),
+            textures: Vec::new(),
+            joint_names: Vec::new(),
+            rest: Vec::new(),
+            rig: Rig::Tree(TreeRig::default()),
+        };
+        // Only the vertical offset moves, by one row of the sheet.
+        let curve = |v: f32| Curve { keys: vec![Key { frame: 0.0, value: v, slopes: [0.0; 2] }], mode: 0 };
+        let curves = [Curve::default(), Curve::default(), Curve::default(), Curve::default(), curve(0.25)];
+        let clip = BchClip { uv: vec![("Eye".into(), 0, curves)], ..Default::default() };
+        let mut pose = model.rest_pose();
+        clip.apply(&model, 0.0, &mut pose);
+        assert_eq!(pose.uv[0].x, model.materials[0].uv.x);
+        assert_eq!(pose.uv[0].y[2], 0.25);
+        let at = |x, y| model.materials[0].expressions.as_ref().unwrap().at([x, y]);
+        assert_eq!([at(0.0, 0.0), at(0.5, 0.0), at(0.0, 0.25), at(0.5, 1.75)], [0, 1, 2, 7]);
     }
 }

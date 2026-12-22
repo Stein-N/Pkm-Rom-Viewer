@@ -65,6 +65,16 @@ pub fn open(path: &Path) -> Result<Box<dyn Source>> {
 /// Extensions recognized when looking for games.
 const ROMS: [&str; 5] = ["nds", "cia", "3ds", "cci", "cxi"];
 
+/// Platform of a game that is not open yet, judged by its file name.
+pub fn platform_of(path: &Path) -> &'static str {
+    let ext = path.extension().unwrap_or_default().to_ascii_lowercase();
+    match ext.to_str() {
+        _ if path.is_dir() => "Switch",
+        Some("nds" | "srl") => "Nintendo DS",
+        _ => "Nintendo 3DS",
+    }
+}
+
 /// Finds games below `dir`, e.g. in a `roms` folder next to the program.
 pub fn discover(dir: &Path) -> Vec<PathBuf> {
     let mut found = Vec::new();

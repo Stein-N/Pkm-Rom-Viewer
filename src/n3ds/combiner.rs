@@ -1,7 +1,8 @@
 //! Software version of the PICA200 texture combiners. It flattens the up to
 //! three textures and six stages of a material into one image, assuming even
 //! white light. The games' toon shading passes the amount of light in the red
-//! channel of the "secondary" light color and highlights in the others.
+//! channel of the "secondary" light color and highlights in the others. Single
+//! channels of the vertex color carry rim light, which depends on the view.
 
 use crate::scene::{Texture, UvTransform, Wrap};
 
@@ -65,8 +66,14 @@ impl Combiner {
 
     fn uses(&self, source: u32) -> bool {
         self.stages.iter().any(|s| {
-            let inputs = if matches!(s.mode & 15, 0) { 1 } else { 3 };
-            (0..inputs).any(|k| s.source >> (4 * k) & 15 == source)
+            // Only complete vertex colors count, not light in one channel.
+            let whole = |k: u32| source != 0 || s.operand >> (4 * k) & 15 < 2;
+            let inputs = match s.mode & 15 {
+                0 => 1,
+                4 | 8 | 9 => 3,
+                _ => 2,
+            };
+            (0..inputs).any(|k| s.source >> (4 * k) & 15 == source && whole(k))
         })
     }
     pub fn uses_vertex_color(&self) -> bool {
@@ -88,6 +95,9 @@ impl Combiner {
                 0 => 1.0,
                 _ => 0.0,
             };
+            // Light in a channel of the vertex color: full where it scales
+            // something, none where it is added.
+            let vertex = |mode: u32, k: usize| if matches!((mode, k), (2 | 8, _) | (9, 0 | 1)) { 0.0 } else { 1.0 };
             let input = |shift: usize, mode: u32, k: usize| -> [f32; 4] {
                 match s.source >> shift & 15 {
                     0 | 1 => [1.0; 4],
@@ -103,6 +113,7 @@ impl Combiner {
                 let c = input(4 * k, s.mode & 15, k);
                 let op = s.operand >> (4 * k) & 15;
                 let v = match op >> 1 {
+                    1..=7 if s.source >> (4 * k) & 15 == 0 => [vertex(s.mode & 15, k); 3],
                     // As a color, the secondary light is a highlight.
                     0 if s.source >> (4 * k) & 15 == 2 => [0.0; 3],
                     0 => [c[0], c[1], c[2]],
@@ -116,7 +127,10 @@ impl Combiner {
             let a: [f32; 3] = std::array::from_fn(|k| {
                 let c = input(16 + 4 * k, s.mode >> 16 & 15, k);
                 let op = s.operand >> (12 + 4 * k) & 7;
-                let v = c[[3, 0, 1, 2][op as usize >> 1]];
+                let v = match s.source >> (16 + 4 * k) & 15 {
+                    0 => vertex(s.mode >> 16 & 15, k),
+                    _ => c[[3, 0, 1, 2][op as usize >> 1]],
+                };
                 if op & 1 != 0 { 1.0 - v } else { v }
             });
             let mix = |mode: u32, x: f32, y: f32, z: f32| match mode {
@@ -161,7 +175,8 @@ impl Combiner {
 
     /// Bakes the material in the texture space of unit `main`. Units without
     /// ordinary texture coordinates are given as `None` and have no effect.
-    pub fn bake(&self, units: &[Option<Unit>; 3], main: usize) -> Option<Texture> {
+    /// `tile` is the repetition of the main image that the model shows.
+    pub fn bake(&self, units: &[Option<Unit>; 3], main: usize, tile: [i32; 2]) -> Option<Texture> {
         let base = units[main].as_ref()?;
         let (w, h) = (base.image.width, base.image.height);
         // Maps coordinates of the main unit to those of another one.
@@ -182,7 +197,11 @@ impl Combiner {
         let mut rgba = Vec::with_capacity((w * h * 4) as usize);
         for y in 0..h {
             for x in 0..w {
-                let (u, v) = ((x as f32 + 0.5) / w as f32, (y as f32 + 0.5) / h as f32);
+                let at = [(x as f32 + 0.5) / w as f32, (y as f32 + 0.5) / h as f32];
+                let [u, v] = std::array::from_fn(|k| {
+                    let mirrored = base.wrap[k] == Wrap::Mirror && tile[k] & 1 != 0;
+                    tile[k] as f32 + if mirrored { 1.0 - at[k] } else { at[k] }
+                });
                 let texels = std::array::from_fn(|i| match &maps[i] {
                     Some((unit, m)) => Some(fetch(unit, [0, 1].map(|r| m[r][0] * u + m[r][1] * v + m[r][2]))),
                     None => None,
@@ -224,9 +243,22 @@ mod tests {
         c.register(0xC3, 0xFF00_80FF);
         let image = Texture { width: 1, height: 1, rgba: vec![255, 255, 255, 128], ..Default::default() };
         let unit = Unit { image: &image, wrap: [Wrap::Repeat; 2], uv: UvTransform::default() };
-        let out = c.bake(&[Some(unit), None, None], 0).unwrap();
+        let out = c.bake(&[Some(unit), None, None], 0, [0; 2]).unwrap();
         assert_eq!(out.rgba, [255, 128, 0, 128]);
         assert!(c.uses_unit(0) && !c.uses_unit(1) && !c.uses_vertex_color());
+    }
+
+    #[test]
+    fn rim_light_is_left_out() {
+        let mut c = Combiner::default();
+        c.register(0xC0, 0x0003_0003);
+        // Stage 1: alpha of the vertex color times constant plus previous.
+        c.register(0xC8, 0x0FFF_0FE0);
+        c.register(0xC9, 2);
+        c.register(0xCA, 8);
+        c.register(0xCB, 0x00FF_FFFF);
+        assert_eq!(c.eval([Some([0.25; 4]), None, None]), [0.25; 4]);
+        assert!(!c.uses_vertex_color());
     }
 
     #[test]

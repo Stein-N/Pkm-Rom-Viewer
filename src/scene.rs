@@ -55,6 +55,45 @@ pub struct Material {
     pub pixelated: bool,
     /// Hardware texture unit `uv` belongs to, on systems with several.
     pub unit: usize,
+    /// Placement of the texture in every unit, the base of animations.
+    pub placements: [Placement; 3],
+    /// One texture per facial expression, for irises covered by the eyelids.
+    pub expressions: Option<Expressions>,
+}
+
+/// Texture coordinate transform as separate values.
+#[derive(Clone, Copy, Debug)]
+pub struct Placement {
+    /// Convention of the authoring tool
+    pub tool: u8,
+    pub scale: [f32; 2],
+    pub rotation: f32,
+    pub translation: [f32; 2],
+}
+
+impl Default for Placement {
+    fn default() -> Self {
+        Self { tool: 0, scale: [1.0; 2], rotation: 0.0, translation: [0.0; 2] }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct Expressions {
+    /// Texture unit with the eyelids and its offset at rest
+    pub unit: usize,
+    pub rest: [f32; 2],
+    /// Textures by row and column of the eyelid sheet
+    pub textures: [usize; 8],
+}
+
+impl Expressions {
+    pub const STEP: [f32; 2] = [0.5, 0.25];
+
+    /// Texture for another offset of the eyelids.
+    pub fn at(&self, offset: [f32; 2]) -> usize {
+        let cell = |k: usize, n: i32| (((offset[k] - self.rest[k]) / Self::STEP[k]).round() as i32).rem_euclid(n);
+        self.textures[(cell(1, 4) * 2 + cell(0, 2)) as usize]
+    }
 }
 
 impl Default for Material {
@@ -71,6 +110,8 @@ impl Default for Material {
             uv: UvTransform::default(),
             pixelated: false,
             unit: 0,
+            placements: Default::default(),
+            expressions: None,
         }
     }
 }
