@@ -177,11 +177,7 @@ fn dump_table(t: &Table, depth: usize, max: usize, items: usize, out: &mut Strin
         let v = t.vec(i);
         if raw >= 4 && v.len > 0 && v.pos + v.len <= t.buf.len() {
             let _ = write!(out, " vec len={}", v.len);
-            if let Some(s) = v.str(0).filter(|s| !s.is_empty() && s.is_ascii()) {
-                let _ = writeln!(out, " strs {s:?} {:?}", v.str(1));
-                continue;
-            }
-            if v.table(0).is_some_and(|s| plausible(&s)) {
+            if (0..v.len.min(2)).all(|k| v.table(k).is_some_and(|s| plausible(&s))) {
                 let _ = writeln!(out, " tables");
                 if depth < max {
                     for (k, s) in v.tables().take(items).enumerate() {
@@ -189,6 +185,10 @@ fn dump_table(t: &Table, depth: usize, max: usize, items: usize, out: &mut Strin
                         dump_table(&s, depth + 1, max, items, out);
                     }
                 }
+                continue;
+            }
+            if let Some(s) = v.str(0).filter(|s| !s.is_empty() && s.chars().all(|c| !c.is_control())) {
+                let _ = writeln!(out, " strs {s:?} {:?}", v.str(1));
                 continue;
             }
             let _ = write!(out, " bytes={:02x?}", &t.buf[v.pos..(v.pos + 32).min(t.buf.len())]);

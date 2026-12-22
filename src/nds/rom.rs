@@ -1,0 +1,180 @@
+//! NDS file system, NARC archives, LZ compression and simple containers.
+
+use crate::bytes::Bytes;
+use anyhow::{Context, Result, bail};
+use memmap2::Mmap;
+use std::borrow::Cow;
+use std::fs::File;
+use std::path::Path;
+
+pub struct Rom {
+    map: Mmap,
+    pub title: String,
+    pub code: String,
+    pub files: Vec<RomFile>,
+}
+
+pub struct RomFile {
+    pub path: String,
+    start: usize,
+    end: usize,
+}
+
+impl Rom {
+    pub fn open(path: &Path) -> Result<Self> {
+        let file = File::open(path)?;
+        // SAFETY: read-only mapping of a ROM the viewer never writes to.
+        let map = unsafe { Mmap::map(&file)? };
+        let d: &[u8] = &map;
+        if d.len() < 0x200 {
+            bail!("file is too small to be an NDS ROM");
+        }
+        let title = d.fixed_str(0, 12)?;
+        let code = d.fixed_str(12, 4)?;
+        let (fnt, fat) = (d.u32_at(0x40)? as usize, d.u32_at(0x48)? as usize);
+        let count = d.u32_at(0x4C)? as usize / 8;
+        let mut files = Vec::new();
+        let mut stack = vec![(0xF000usize, String::new())];
+        let mut visited = 0;
+        while let Some((dir, prefix)) = stack.pop() {
+            visited += 1;
+            if visited > 4096 {
+                bail!("file name table is cyclic");
+            }
+            let entry = fnt + (dir & 0xFFF) * 8;
+            let mut p = fnt + d.u32_at(entry)? as usize;
+            let mut id = d.u16_at(entry + 4)? as usize;
+            loop {
+                let len = d.u8_at(p)?;
+                if len == 0 {
+                    break;
+                }
+                let n = (len & 0x7F) as usize;
+                let name = d.fixed_str(p + 1, n)?;
+                p += 1 + n;
+                if len & 0x80 != 0 {
+                    stack.push((d.u16_at(p)? as usize, format!("{prefix}{name}/")));
+                    p += 2;
+                } else {
+                    if id < count {
+                        let start = d.u32_at(fat + id * 8)? as usize;
+                        let end = d.u32_at(fat + id * 8 + 4)? as usize;
+                        if start <= end && end <= d.len() {
+                            files.push(RomFile { path: format!("{prefix}{name}"), start, end });
+                        }
+                    }
+                    id += 1;
+                }
+            }
+        }
+        if files.is_empty() {
+            bail!("no files found; not an NDS ROM?");
+        }
+        files.sort_by(|a, b| a.path.cmp(&b.path));
+        Ok(Self { title, code, files, map })
+    }
+
+    pub fn data(&self, i: usize) -> &[u8] {
+        self.files.get(i).map_or(&[], |f| &self.map[f.start..f.end])
+    }
+}
+
+/// Splits a NARC into its member files.
+pub fn narc(d: &[u8]) -> Result<Vec<&[u8]>> {
+    if !d.magic(b"NARC") {
+        bail!("not a NARC");
+    }
+    let btaf = d.u16_at(12)? as usize;
+    let count = d.u32_at(btaf + 8)? as usize;
+    let btnf = btaf + d.u32_at(btaf + 4)? as usize;
+    let gmif = btnf + d.u32_at(btnf + 4)? as usize + 8;
+    (0..count)
+        .map(|i| {
+            let e = btaf + 12 + 8 * i;
+            let (a, b) = (d.u32_at(e)? as usize, d.u32_at(e + 4)? as usize);
+            d.get(gmif + a..gmif + b).context("NARC member out of range")
+        })
+        .collect()
+}
+
+/// Unpacks LZ10/LZ11 data; anything else is passed through unchanged.
+pub fn decompress(d: &[u8]) -> Cow<'_, [u8]> {
+    match d.first() {
+        Some(0x10 | 0x11) => lz(d).map_or(Cow::Borrowed(d), Cow::Owned),
+        _ => Cow::Borrowed(d),
+    }
+}
+
+fn lz(d: &[u8]) -> Option<Vec<u8>> {
+    let ext = d[0] == 0x11;
+    let size = (d.u32_at(0).ok()? >> 8) as usize;
+    if size == 0 || size > 32 << 20 {
+        return None;
+    }
+    let mut out = Vec::with_capacity(size);
+    let mut p = 4;
+    let mut next = || {
+        let b = d.get(p).copied();
+        p += 1;
+        b.map(usize::from)
+    };
+    while out.len() < size {
+        let flags = next()?;
+        for bit in (0..8).rev() {
+            if out.len() >= size {
+                break;
+            }
+            if flags >> bit & 1 == 0 {
+                out.push(next()? as u8);
+                continue;
+            }
+            let a = next()?;
+            let (len, hi) = match (ext, a >> 4) {
+                (false, n) => (n + 3, a),
+                (true, 0) => {
+                    let b = next()?;
+                    (((a & 15) << 4 | b >> 4) + 0x11, b)
+                }
+                (true, 1) => {
+                    let (b, c) = (next()?, next()?);
+                    (((a & 15) << 12 | b << 4 | c >> 4) + 0x111, c)
+                }
+                (true, n) => (n + 1, a),
+            };
+            let back = ((hi & 15) << 8 | next()?) + 1;
+            let start = out.len().checked_sub(back)?;
+            for k in 0..len.min(size - out.len()) {
+                out.push(out[start + k]);
+            }
+        }
+    }
+    Some(out)
+}
+
+const NITRO: [&[u8; 4]; 8] =
+    [b"BMD0", b"BTX0", b"BCA0", b"BTA0", b"BTP0", b"BMA0", b"BVA0", b"NARC"];
+
+pub fn is_nitro(d: &[u8]) -> bool {
+    NITRO.iter().any(|m| d.magic(*m))
+}
+
+/// Finds Nitro files inside Game Freak's small containers (maps, buildings).
+pub fn embedded(d: &[u8]) -> Vec<&[u8]> {
+    if is_nitro(d) {
+        return vec![d];
+    }
+    let mut out = Vec::new();
+    let mut p = 0;
+    while p + 16 <= d.len() {
+        if d[p] == b'B' && is_nitro(&d[p..]) && d[p + 4..p + 6] == [0xFF, 0xFE] {
+            let size = d.u32_at(p + 8).unwrap_or(0) as usize;
+            if size >= 16 && p + size <= d.len() {
+                out.push(&d[p..p + size]);
+                p += size.next_multiple_of(4);
+                continue;
+            }
+        }
+        p += 4;
+    }
+    out
+}

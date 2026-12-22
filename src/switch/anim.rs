@@ -1,0 +1,220 @@
+//! Trinity animations: TRANM (skeleton) and TRACM (materials, visibility).
+
+use super::flat::{self, Table};
+use super::model::uv_transform;
+use crate::scene::*;
+use anyhow::{Result, bail};
+use glam::{Mat3, Quat, Vec3};
+use std::collections::HashMap;
+use std::f32::consts::{FRAC_PI_2, FRAC_PI_4};
+
+/// Values at ascending key frames.
+struct Track<T> {
+    times: Vec<f32>,
+    values: Vec<T>,
+}
+
+impl<T: Copy> Track<T> {
+    fn sample(&self, frame: f32, mix: impl Fn(T, T, f32) -> T) -> Option<T> {
+        let i = self.times.partition_point(|&t| t <= frame);
+        if i == 0 || i >= self.values.len() {
+            return self.values.get(i.saturating_sub(1)).or(self.values.last()).copied();
+        }
+        let (a, b) = (self.times[i - 1], self.times[i]);
+        Some(mix(self.values[i - 1], self.values[i], (frame - a) / (b - a).max(1e-6)))
+    }
+}
+
+/// Reads the engine's fixed/dynamic/16-bit/8-bit keyed track union.
+fn track<T>(t: &Table, field: usize, size: usize, get: impl Fn(&[u8]) -> Option<T>) -> Option<Track<T>> {
+    let kind = t.u8(field, 0);
+    let body = t.table(field + 1)?;
+    let list = |i: usize| -> Vec<T> {
+        let v = body.vec(i);
+        (0..v.len).filter_map(|k| get(v.buf.get(v.pos + k * size..)?)).collect()
+    };
+    Some(match kind {
+        1 => Track { times: vec![0.0], values: vec![get(body.buf.get(body.field(0)?..)?)?] },
+        2 => {
+            let values = list(0);
+            Track { times: (0..values.len()).map(|i| i as f32).collect(), values }
+        }
+        3 | 4 => {
+            let f = body.vec(0);
+            let times = (0..f.len).map(|i| if kind == 3 { f.u16(i) as f32 } else { f.u8(i) as f32 });
+            let (mut times, mut values): (Vec<f32>, _) = (times.collect(), list(1));
+            let n = times.len().min(values.len());
+            times.truncate(n);
+            values.truncate(n);
+            Track { times, values }
+        }
+        _ => return None,
+    })
+}
+
+fn vec3(b: &[u8]) -> Option<Vec3> {
+    let f = |i: usize| Some(f32::from_le_bytes(b.get(i..i + 4)?.try_into().ok()?));
+    Some(Vec3::new(f(0)?, f(4)?, f(8)?))
+}
+
+/// 48-bit "smallest three" quaternion.
+fn quat(b: &[u8]) -> Option<Quat> {
+    let b = b.get(..6)?;
+    let v = u64::from_le_bytes([b[0], b[1], b[2], b[3], b[4], b[5], 0, 0]);
+    let f = |s: u32| ((v >> s) & 0x7FFF) as f32 * (FRAC_PI_2 / 32767.0) - FRAC_PI_4;
+    let q = [f(3), f(18), f(33)];
+    let w = (1.0 - q.iter().map(|x| x * x).sum::<f32>()).max(0.0).sqrt();
+    let mut out = [0.0; 4];
+    let missing = (v & 3) as usize;
+    let mut it = q.into_iter();
+    for (i, o) in out.iter_mut().enumerate() {
+        *o = if i == missing { w } else { it.next().unwrap() };
+    }
+    let q = Quat::from_array(out).normalize();
+    Some(if v & 4 != 0 { -q } else { q })
+}
+
+struct BoneTrack {
+    scale: Option<Track<Vec3>>,
+    rot: Option<Track<Quat>>,
+    trans: Option<Track<Vec3>>,
+}
+
+struct MaterialTrack {
+    /// scale x, scale y, offset x, offset y
+    uv: Option<[Option<Track<f32>>; 4]>,
+    color: Option<[Option<Track<f32>>; 4]>,
+}
+
+#[derive(Default)]
+pub struct TrinityClip {
+    frames: f32,
+    fps: f32,
+    bones: HashMap<String, BoneTrack>,
+    materials: HashMap<String, MaterialTrack>,
+    visible: HashMap<String, Track<bool>>,
+}
+
+impl TrinityClip {
+    /// Parses skeletal data and, optionally, the matching material clip.
+    pub fn load(tranm: Option<&[u8]>, tracm: Option<&[u8]>) -> Result<Self> {
+        let mut clip = Self { fps: 30.0, ..Default::default() };
+        if let Some(d) = tranm {
+            clip.read_bones(d)?;
+        }
+        if let Some(d) = tracm {
+            clip.read_materials(d)?;
+        }
+        if clip.bones.is_empty() && clip.materials.is_empty() && clip.visible.is_empty() {
+            bail!("animation has no tracks");
+        }
+        Ok(clip)
+    }
+
+    fn read_bones(&mut self, d: &[u8]) -> Result<()> {
+        let root = flat::root(d)?;
+        if let Some(info) = root.table(0) {
+            self.frames = info.u32(1, 1) as f32;
+            self.fps = info.u32(2, 30).max(1) as f32;
+        }
+        let Some(anim) = root.table(1) else { return Ok(()) };
+        for t in anim.vec(0).tables() {
+            let Some(name) = t.str(0) else { continue };
+            let bone = BoneTrack {
+                scale: track(&t, 1, 12, vec3),
+                rot: track(&t, 3, 6, quat),
+                trans: track(&t, 5, 12, vec3),
+            };
+            self.bones.insert(name.to_owned(), bone);
+        }
+        Ok(())
+    }
+
+    fn read_materials(&mut self, d: &[u8]) -> Result<()> {
+        let root = flat::root(d)?;
+        if let Some(info) = root.table(0) {
+            if self.frames == 0.0 {
+                self.frames = info.u32(1, 1) as f32;
+                self.fps = info.u32(2, 30).max(1) as f32;
+            }
+        }
+        for t in root.vec(1).tables() {
+            let mesh = t.str(0).unwrap_or_default().to_owned();
+            for m in t.table(4).map(|a| a.vec(2)).into_iter().flat_map(|v| v.tables()) {
+                let Some(name) = m.str(0) else { continue };
+                let find = |n: &str| {
+                    let v = m.vec(2).tables().find(|v| v.str(0) == Some(n))?.table(1)?;
+                    Some(std::array::from_fn(|i| v.table(i).map(|c| keyframes(&c))))
+                };
+                let track = MaterialTrack { uv: find("UVScaleOffset"), color: find("BaseColor") };
+                self.materials.insert(name.to_owned(), track);
+            }
+            if let Some(v) = t.table(5).and_then(|v| v.table(2)) {
+                if let Some(track) = track(&v, 0, 1, |b| Some(*b.first()? != 0)) {
+                    self.visible.insert(mesh, track);
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+fn keyframes(t: &Table) -> Track<f32> {
+    let keys = t.vec(0);
+    let (times, values) = keys.tables().map(|k| (k.f32(0, 0.0), k.f32(1, 0.0))).unzip();
+    Track { times, values }
+}
+
+fn lerp(a: f32, b: f32, t: f32) -> f32 {
+    a + (b - a) * t
+}
+
+impl Clip for TrinityClip {
+    fn frames(&self) -> f32 {
+        self.frames.max(1.0)
+    }
+    fn fps(&self) -> f32 {
+        self.fps
+    }
+
+    fn apply(&self, model: &Model, frame: f32, pose: &mut Pose) {
+        for (i, name) in model.joint_names.iter().enumerate() {
+            let Some(t) = self.bones.get(name) else { continue };
+            let j = &mut pose.joints[i];
+            if let Some(s) = t.scale.as_ref().and_then(|t| t.sample(frame, |a, b, t| a.lerp(b, t))) {
+                j.scale = s;
+            }
+            if let Some(r) = t.rot.as_ref().and_then(|t| t.sample(frame, |a, b, t| a.slerp(b, t))) {
+                j.rot = Mat3::from_quat(r);
+            }
+            if let Some(p) = t.trans.as_ref().and_then(|t| t.sample(frame, |a, b, t| a.lerp(b, t))) {
+                j.trans = p;
+            }
+        }
+        for (i, m) in model.materials.iter().enumerate() {
+            let Some(t) = self.materials.get(&m.name) else { continue };
+            let eval = |tracks: &[Option<Track<f32>>; 4], default: [f32; 4]| -> [f32; 4] {
+                std::array::from_fn(|k| {
+                    tracks[k].as_ref().and_then(|t| t.sample(frame, lerp)).unwrap_or(default[k])
+                })
+            };
+            if let Some(uv) = &t.uv {
+                pose.uv[i] = uv_transform(eval(uv, [1.0, 1.0, 0.0, 0.0]));
+            }
+            if let Some(c) = &t.color {
+                pose.color[i] = eval(c, [1.0; 4]);
+            }
+        }
+        for (i, mesh) in model.meshes.iter().enumerate() {
+            if let Some(v) = self.visible.get(&mesh.name).and_then(|t| t.sample(frame, |a, _, _| a)) {
+                pose.mesh_visible[i] = v;
+            }
+        }
+    }
+
+    fn matches(&self, model: &Model) -> usize {
+        model.joint_names.iter().filter(|n| self.bones.contains_key(*n)).count()
+            + model.materials.iter().filter(|m| self.materials.contains_key(&m.name)).count()
+            + model.meshes.iter().filter(|m| self.visible.contains_key(&m.name)).count()
+    }
+}
