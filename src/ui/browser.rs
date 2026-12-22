@@ -64,7 +64,7 @@ impl Browser {
             }
         }
         // Named categories first, generic archives last.
-        groups.sort_by_key(|(n, _)| (n.starts_with("Archiv "), !n.starts_with("Pokémon") && n != "Overworld", n.to_lowercase()));
+        groups.sort_by_key(|(n, _)| (n.starts_with("Archiv ") || n == "Weitere Modelle", !n.starts_with("Pokémon") && n != "Overworld", n.to_lowercase()));
         self.rows.clear();
         for (name, items) in groups {
             let open = !needles.is_empty() || self.open.contains(&(self.kind, name.clone()));

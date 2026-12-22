@@ -170,6 +170,19 @@ impl Atlas {
         out
     }
 
+    /// Ground textures of a map piece, unless no map uses the piece.
+    pub fn ground_textures(&self, rom: &Rom, piece: usize, ground: &[u8]) -> Option<TexSet> {
+        let (matrix, m, cell) = self.matrices.iter().enumerate().find_map(|(i, m)| {
+            let cell = m.pieces.iter().position(|p| *p as usize == piece)?;
+            Some((i, m, cell))
+        })?;
+        let areas = self.areas_near(m, matrix, cell);
+        let areas: Vec<Area> = areas.into_iter().filter_map(|a| self.areas.get(a).copied()).collect();
+        let sets = GroundSets::open(rom).ok()?;
+        let area = sets.fitting(&nitro::texture_refs(ground, 0).ok()?, &areas)?;
+        sets.get(area.textures).cloned()
+    }
+
     pub fn load(&self, rom: &Rom, matrix: usize, season: usize) -> Result<World> {
         let m = self.matrices.get(matrix).context("no such map")?;
         let assets = Assets::open(rom)?;
@@ -220,19 +233,49 @@ impl Atlas {
 }
 
 /// Building models of one area, by id.
-type Buildings<'a> = HashMap<u16, Building<'a>>;
+pub type Buildings<'a> = HashMap<u16, Building<'a>>;
 
 #[derive(Clone, Copy)]
-struct Building<'a> {
-    model: &'a [u8],
+pub struct Building<'a> {
+    pub model: &'a [u8],
     /// Animations that belong to the building
-    extra: &'a [u8],
+    pub extra: &'a [u8],
     door: Option<(u16, Vec3)>,
+}
+
+/// Ground textures of all areas, read when first needed.
+struct GroundSets<'a>(Vec<(&'a [u8], OnceLock<Option<TexSet>>)>);
+
+impl<'a> GroundSets<'a> {
+    fn open(rom: &'a Rom) -> Result<Self> {
+        Ok(Self(archive(rom, "a/0/1/4")?.into_iter().map(|d| (d, OnceLock::new())).collect()))
+    }
+
+    fn get(&self, i: usize) -> Option<&TexSet> {
+        let (raw, set) = self.0.get(i)?;
+        set.get_or_init(|| TexSet::parse(&decompress(raw)).ok().flatten()).as_ref()
+    }
+
+    /// The first area with all of the textures, or else the one with most.
+    fn fitting(&self, names: &[String], areas: &[Area]) -> Option<Area> {
+        let mut best: Option<(usize, Area)> = None;
+        for area in areas {
+            let Some(set) = self.get(area.textures) else { continue };
+            let missing = names.iter().filter(|n| !set.has(n)).count();
+            if best.is_none_or(|b| missing < b.0) {
+                best = Some((missing, *area));
+            }
+            if missing == 0 {
+                break;
+            }
+        }
+        best.map(|b| b.1)
+    }
 }
 
 struct Assets<'a> {
     pieces: Vec<&'a [u8]>,
-    textures: Vec<(&'a [u8], OnceLock<Option<TexSet>>)>,
+    textures: GroundSets<'a>,
     scrolls: Vec<&'a [u8]>,
     patterns: Vec<&'a [u8]>,
     /// Inside and outside
@@ -245,18 +288,12 @@ impl<'a> Assets<'a> {
         let packs = |path| -> Result<Vec<Buildings>> { Ok(archive(rom, path)?.into_iter().map(buildings).collect()) };
         Ok(Self {
             pieces: archive(rom, "a/0/0/8")?,
-            textures: archive(rom, "a/0/1/4")?.into_iter().map(|d| (d, OnceLock::new())).collect(),
+            textures: GroundSets::open(rom)?,
             scrolls: archive(rom, "a/0/6/9").unwrap_or_default(),
             patterns: archive(rom, "a/0/7/0").unwrap_or_default(),
             buildings: [packs("a/2/3/0")?, packs("a/2/2/9")?],
             building_textures: [archive(rom, "a/1/7/7")?, archive(rom, "a/1/7/6")?],
         })
-    }
-
-    /// Ground textures of an area, read when first needed.
-    fn set(&self, i: usize) -> Option<&TexSet> {
-        let (raw, set) = self.textures.get(i)?;
-        set.get_or_init(|| TexSet::parse(&decompress(raw)).ok().flatten()).as_ref()
     }
 
     /// The ground of a map piece and everything standing on it.
@@ -270,19 +307,8 @@ impl<'a> Assets<'a> {
         let ground = section(0)?;
         // Pieces between zones do not say which textures they use.
         let names = nitro::texture_refs(ground, 0)?;
-        let missing = |a: &Area| self.set(a.textures).map(|s| names.iter().filter(|n| !s.has(n)).count());
-        let mut best: Option<(usize, Area)> = None;
-        for area in areas {
-            let Some(n) = missing(area) else { continue };
-            if best.is_none_or(|b| n < b.0) {
-                best = Some((n, *area));
-            }
-            if n == 0 {
-                break;
-            }
-        }
-        let area = best.context("no textures")?.1;
-        let set = self.set(area.textures).context("no textures")?;
+        let area = self.textures.fitting(&names, areas).context("no textures")?;
+        let set = self.textures.get(area.textures).context("no textures")?;
         let mut model = nitro::load_model(ground, 0, Some(set))?.model;
         let mut motions = Vec::new();
         for list in [self.scrolls.get(area.scroll), self.patterns.get(area.pattern)] {
@@ -344,7 +370,7 @@ fn animate(d: &[u8], set: &TexSet, model: &mut Model) -> Vec<Motion> {
 }
 
 /// A building pack: descriptions, then as many models.
-fn buildings(d: &[u8]) -> Buildings<'_> {
+pub fn buildings(d: &[u8]) -> Buildings<'_> {
     let mut out = Buildings::new();
     let count = d.u16_at(2).unwrap_or(0) as usize;
     let entry = |i: usize| {

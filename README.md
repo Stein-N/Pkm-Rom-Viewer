@@ -24,6 +24,13 @@ Trainertabellen des Spiels. Teilen sich mehrere Trainer ein Modell, steht dort
 nur die Klasse, etwa `(Käfersammler)`. Modelle ohne Eintrag in diesen Tabellen
 (viele Nebenfiguren, auch die Professoren in Karmesin) bleiben ohne Zusatz.
 
+## Modelle in Schwarz/Weiß
+
+Das Spiel legt häufige Gebäude und Möbel in das Paket jedes Gebiets. Der Viewer
+zeigt jedes Modell nur einmal und nimmt die Texturen aus dem Paket, zu dem es
+gehört. Verschiedene Modelle mit gleichem Namen tragen eine Nummer in Klammern.
+Der Speicherort in der ROM steht im Tooltip der Liste.
+
 ## Starten
 
 ```powershell

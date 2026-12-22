@@ -4,7 +4,7 @@ use crate::nds::nitro::NitroRig;
 use glam::{Affine3A, Mat3, Mat4, Quat, Vec3};
 use std::sync::Arc;
 
-#[derive(Clone, Default)]
+#[derive(Clone, Default, PartialEq)]
 pub struct Texture {
     pub name: String,
     pub width: u32,

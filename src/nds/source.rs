@@ -2,16 +2,17 @@
 
 use super::nitro::{self, TexSet};
 use super::rom::{Rom, decompress, embedded, narc};
-use super::{anim, g2d, sdat::Sdat, world::Atlas};
+use super::{anim, g2d, sdat::Sdat, world::{self, Atlas}};
 use crate::audio::Sound;
 use crate::library::{Asset, Kind, LoadedModel, Source};
-use crate::scene::NamedClip;
+use crate::scene::{NamedClip, Texture};
 use crate::text;
 use crate::world::World;
 use anyhow::{Context, Result, bail};
 use rayon::prelude::*;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
+use std::sync::OnceLock;
 
 /// Where an asset's data lives.
 #[derive(Clone, Debug)]
@@ -60,6 +61,11 @@ const BW_ARCHIVES: [(&str, &str); 11] = [
     ("a/2/3/0", "Gebäude (innen)"),
     ("a/1/1/5", "Zwischensequenzen"),
 ];
+/// Building packs and the texture packs with the same numbering.
+const BW_BUILDINGS: [(&str, &str); 2] = [("a/2/2/9", "a/1/7/6"), ("a/2/3/0", "a/1/7/7")];
+const BW_MAPS: &str = "a/0/0/8";
+/// Group for models from archives without a known purpose.
+const OTHER_MODELS: &str = "Weitere Modelle";
 const BW_SPRITES: &str = "a/0/0/4";
 /// Files per Pokémon in the sprite archive; palettes are at 18 and 19.
 const BW_SPRITE_STRIDE: usize = 20;
@@ -95,7 +101,94 @@ impl NdsSource {
             assets.push(Asset { kind: Kind::World, group: e.group.into(), name: e.name, path });
             locs.push(Loc::World(e.matrix));
         }
-        Ok(Self { rom, assets, locs, sounds, texture_index, atlas })
+        let mut source = Self { rom, assets, locs, sounds, texture_index, atlas };
+        source.keep_unique_models();
+        Ok(source)
+    }
+
+    /// The game repeats common models in the pack of every area. Lists each
+    /// one once, unless copies differ in their textures.
+    fn keep_unique_models(&mut self) {
+        type Key = (Vec<u8>, usize);
+        let mut members: HashMap<(usize, usize), Vec<(usize, usize, usize)>> = HashMap::new();
+        for (i, l) in self.locs.iter().enumerate() {
+            if let &Loc::Model(file, member, emb, index) = l {
+                members.entry((file, member)).or_default().push((i, emb, index));
+            }
+        }
+        let read: Vec<(Key, usize)> = members
+            .par_iter()
+            .flat_map_iter(|(&(file, member), list)| {
+                let models = self.with_embedded(file, member, |d| {
+                    Ok(list.iter().filter_map(|&(i, e, m)| Some(((d.get(e)?.to_vec(), m), i))).collect::<Vec<_>>())
+                });
+                models.unwrap_or_default()
+            })
+            .collect();
+        let mut copies: HashMap<Key, Vec<usize>> = HashMap::new();
+        for (key, i) in read {
+            copies.entry(key).or_default().push(i);
+        }
+        // Many models share a texture pack, which is slow to unpack.
+        let packs: HashMap<(usize, usize), OnceLock<Option<TexSet>>> =
+            members.into_keys().map(|at| (at, OnceLock::new())).collect();
+        let look = |i: usize, d: &[u8], index: usize| -> Option<Vec<Texture>> {
+            let &Loc::Model(file, member, ..) = &self.locs[i] else { return None };
+            let set = match self.texture_pack(file) {
+                Some(f) => packs[&(file, member)].get_or_init(|| self.texture_set(f, member, 0)).clone(),
+                None => self.textures_for(file, member, d, index),
+            };
+            Some(nitro::load_model(d, index, set.as_ref()).ok()?.model.textures)
+        };
+        let drop: HashSet<usize> = copies
+            .into_par_iter()
+            .filter(|(_, list)| list.len() > 1)
+            .flat_map_iter(|((d, index), mut list)| {
+                // Prefer the copy in a group that says what it is.
+                list.sort_by_key(|&i| (self.assets[i].group == OTHER_MODELS, i));
+                let own = TexSet::parse(&d).ok().flatten().is_some();
+                let mut kept: Vec<Option<Vec<Texture>>> = Vec::new();
+                list.retain(|&i| {
+                    let look = if own { None } else { look(i, &d, index) };
+                    let known = kept.contains(&look);
+                    if !known {
+                        kept.push(look);
+                    }
+                    known
+                });
+                list
+            })
+            .collect();
+        let keep = |i: usize| !drop.contains(&i);
+        let mut i = 0..;
+        self.assets.retain(|_| keep(i.next().unwrap()));
+        let mut i = 0..;
+        self.locs.retain(|_| keep(i.next().unwrap()));
+        number_namesakes(&mut self.assets);
+    }
+
+    /// Archive with the textures of a building archive.
+    fn texture_pack(&self, file: usize) -> Option<usize> {
+        self.atlas.as_ref()?;
+        let (_, textures) = BW_BUILDINGS.iter().find(|(p, _)| *p == self.rom.files[file].path)?;
+        self.rom.files.iter().position(|f| f.path == *textures)
+    }
+
+    fn texture_set(&self, file: usize, member: usize, emb: usize) -> Option<TexSet> {
+        self.with_embedded(file, member, |d| TexSet::parse(d.get(emb).context("texture set")?)).ok().flatten()
+    }
+
+    /// Textures for a model that does not contain its own.
+    fn textures_for(&self, file: usize, member: usize, d: &[u8], index: usize) -> Option<TexSet> {
+        if let Some(f) = self.texture_pack(file) {
+            return self.texture_set(f, member, 0);
+        }
+        if let Some(atlas) = self.atlas.as_ref().filter(|_| self.rom.files[file].path == BW_MAPS)
+            && let Some(set) = atlas.ground_textures(&self.rom, member, d)
+        {
+            return Some(set);
+        }
+        self.external_textures(&nitro::texture_refs(d, index).ok()?, file, member)
     }
 
     fn with_embedded<T>(&self, file: usize, member: usize, f: impl FnOnce(&[&[u8]]) -> Result<T>) -> Result<T> {
@@ -104,17 +197,31 @@ impl NdsSource {
         f(&embedded(&decompress(raw)))
     }
 
-    /// The texture set covering most of the names a model needs.
-    fn external_textures(&self, names: &[String], near: usize) -> Option<TexSet> {
+    /// The texture set covering most of the names a model needs, preferably
+    /// close to the model.
+    fn external_textures(&self, names: &[String], file: usize, member: usize) -> Option<TexSet> {
         let mut votes: HashMap<(usize, usize, usize), usize> = HashMap::new();
         for n in names {
             for at in self.texture_index.get(n).into_iter().flatten() {
                 *votes.entry(*at).or_default() += 1;
             }
         }
+        let distance = |f: usize, m: usize| if f == file { m.abs_diff(member) } else { usize::MAX };
         let (&(f, m, e), _) =
-            votes.iter().max_by_key(|((f, m, e), n)| (**n, *f == near, std::cmp::Reverse((*f, *m, *e))))?;
-        self.with_embedded(f, m, |d| TexSet::parse(d.get(e).context("texture set")?)).ok().flatten()
+            votes.iter().max_by_key(|((f, m, e), n)| (**n, std::cmp::Reverse((distance(*f, *m), *f, *m, *e))))?;
+        self.texture_set(f, m, e)
+    }
+}
+
+/// Tells different models with the same name in a group apart.
+fn number_namesakes(assets: &mut [Asset]) {
+    let mut seen: HashMap<(String, String), usize> = HashMap::new();
+    for a in assets.iter_mut().filter(|a| a.kind == Kind::Model) {
+        let n = seen.entry((a.group.clone(), a.name.clone())).or_default();
+        *n += 1;
+        if *n > 1 {
+            a.name = format!("{} ({n})", a.name);
+        }
     }
 }
 
@@ -134,9 +241,9 @@ fn species_names(rom: &Rom) -> Vec<String> {
 fn scan(rom: &Rom, file: usize, bw: bool, species: &[String]) -> Found {
     let mut out = Found::default();
     let (path, data) = (&rom.files[file].path, rom.data(file));
-    let group = BW_ARCHIVES
-        .iter()
-        .find(|(p, _)| bw && p == path)
+    let named = BW_ARCHIVES.iter().find(|(p, _)| bw && p == path);
+    let known = named.is_some();
+    let group = named
         .map_or_else(|| format!("Archiv {}", path.trim_end_matches(".narc")), |(_, n)| (*n).to_owned());
     if data.starts_with(b"SDAT") {
         out.sounds.push(data.to_vec());
@@ -181,9 +288,9 @@ fn scan(rom: &Rom, file: usize, bw: bool, species: &[String]) -> Found {
                 }
             }
             if d.starts_with(b"BMD0") {
-                for (m, n) in nitro::model_names(d).unwrap_or_default().into_iter().enumerate() {
-                    let asset =
-                        Asset { kind: Kind::Model, group: group.clone(), name: format!("{k:04} {n}"), path: at.clone() };
+                let group = if bw && !known { OTHER_MODELS } else { &group };
+                for (m, name) in nitro::model_names(d).unwrap_or_default().into_iter().enumerate() {
+                    let asset = Asset { kind: Kind::Model, group: group.into(), name, path: at.clone() };
                     out.assets.push((asset, Loc::Model(file, k, e, m)));
                 }
             }
@@ -267,7 +374,7 @@ impl Source for NdsSource {
             let d = files.get(emb).context("embedded model")?;
             set = TexSet::parse(d)?;
             if set.is_none() {
-                set = self.external_textures(&nitro::texture_refs(d, index)?, file);
+                set = self.textures_for(file, member, d, index);
             }
             Ok(nitro::load_model(d, index, set.as_ref())?.model)
         })?;
@@ -289,11 +396,20 @@ impl Source for NdsSource {
                 clips.extend(found.into_iter().map(|c| (member, c)));
             }
         };
+        let building = self.texture_pack(file).is_some();
         let container = self.with_embedded(file, member, |files| {
-            collect(files, member);
+            if building {
+                // A pack also holds the animations of all other buildings.
+                let d = files.get(emb).context("embedded model")?;
+                let pack = world::buildings(narc(self.rom.data(file))?[member]);
+                let own = pack.values().find(|b| b.model.as_ptr() == d.as_ptr());
+                collect(&own.map_or_else(Vec::new, |b| embedded(b.extra)), member);
+            } else {
+                collect(files, member);
+            }
             Ok(files.len())
         })?;
-        if container <= 1 && self.rom.data(file).starts_with(b"NARC") {
+        if !building && container <= 1 && self.rom.data(file).starts_with(b"NARC") {
             let count = narc(self.rom.data(file))?.len();
             // Matching is by structure, so stay close to the model in large archives.
             for m in member.saturating_sub(150)..(member + 150).min(count) {
@@ -321,7 +437,7 @@ impl Source for NdsSource {
         Ok(LoadedModel { model, clips, variants: Vec::new() })
     }
 
-    fn load_textures(&self, asset: usize) -> Result<Vec<crate::scene::Texture>> {
+    fn load_textures(&self, asset: usize) -> Result<Vec<Texture>> {
         match *self.locs.get(asset).context("asset")? {
             Loc::Textures(f, m, e) => self.with_embedded(f, m, |files| {
                 let set = TexSet::parse(files.get(e).context("texture set")?)?.context("no textures")?;
@@ -358,5 +474,23 @@ impl Source for NdsSource {
             Loc::Stream(s, i) => self.sounds[s].stream(i),
             _ => bail!("not a sound"),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn namesakes_are_numbered_per_group() {
+        let asset = |kind, group: &str| Asset { kind, group: group.into(), name: "tv01".into(), path: String::new() };
+        let mut list = [
+            asset(Kind::Model, "innen"),
+            asset(Kind::Model, "außen"),
+            asset(Kind::Model, "innen"),
+            asset(Kind::Texture, "innen"),
+        ];
+        number_namesakes(&mut list);
+        assert_eq!(list.map(|a| a.name), ["tv01", "tv01", "tv01 (2)", "tv01"]);
     }
 }
