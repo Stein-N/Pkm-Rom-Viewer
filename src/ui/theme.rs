@@ -136,8 +136,8 @@ pub fn play_button(ui: &mut Ui, playing: bool, size: egui::Vec2) -> egui::Respon
 }
 
 /// List heading that folds and unfolds a group.
-pub fn group_row(ui: &mut Ui, open: bool, label: &str, count: usize) -> egui::Response {
-    let resp = row(ui, false, label, &count.to_string(), 14.0);
+pub fn group_row(ui: &mut Ui, open: bool, label: &str, count: usize, indent: f32) -> egui::Response {
+    let resp = row(ui, false, label, &count.to_string(), indent);
     let c = egui::pos2(resp.rect.left() + 11.0, resp.rect.center().y);
     let points = if open {
         vec![c + vec2(-4.0, -2.0), c + vec2(4.0, -2.0), c + vec2(0.0, 3.0)]
@@ -145,6 +145,41 @@ pub fn group_row(ui: &mut Ui, open: bool, label: &str, count: usize) -> egui::Re
         vec![c + vec2(-2.0, -4.0), c + vec2(3.0, 0.0), c + vec2(-2.0, 4.0)]
     };
     ui.painter().add(egui::Shape::convex_polygon(points, MUTED, Stroke::NONE));
+    resp
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Mark {
+    None,
+    Some,
+    All,
+}
+
+/// Checkbox on top of a list row, `x` points from its left edge.
+pub fn row_mark(ui: &Ui, row: &egui::Response, x: f32, mark: Mark, label: &str) -> egui::Response {
+    let center = egui::pos2(row.rect.left() + x, row.rect.center().y);
+    // The whole height counts, so that near misses do not open the row.
+    let hit = egui::Rect::from_center_size(center, vec2(22.0, row.rect.height()));
+    let resp = ui.interact(hit, row.id.with("mark"), egui::Sense::click());
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, mark == Mark::All, label));
+    let rect = egui::Rect::from_center_size(center, vec2(14.0, 14.0));
+    let (fill, line) = match (mark, resp.hovered()) {
+        (Mark::None, false) => (BG, MUTED.gamma_multiply(0.6)),
+        (Mark::None, true) => (BG, ACCENT),
+        _ => (ACCENT, ACCENT),
+    };
+    ui.painter().rect(rect, CornerRadius::same(3), fill, Stroke::new(1.0, line), StrokeKind::Inside);
+    let pen = Stroke::new(2.0, BG);
+    match mark {
+        Mark::None => {}
+        Mark::Some => {
+            ui.painter().line_segment([center - vec2(3.5, 0.0), center + vec2(3.5, 0.0)], pen);
+        }
+        Mark::All => {
+            let tick = vec![center + vec2(-3.5, 0.0), center + vec2(-1.0, 3.0), center + vec2(4.0, -3.0)];
+            ui.painter().add(egui::Shape::line(tick, pen));
+        }
+    }
     resp
 }
 

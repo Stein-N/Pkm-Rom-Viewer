@@ -8,22 +8,25 @@ use crate::ui::theme;
 use crate::ui::world_view::{self, WorldView};
 use eframe::egui::{self, Ui};
 use pkm_rom_viewer::audio::Sound;
+use pkm_rom_viewer::batch::{self, Progress, Summary};
 use pkm_rom_viewer::export;
 use pkm_rom_viewer::library::{self, Kind, LoadedModel, Source};
 use pkm_rom_viewer::scene::Texture;
 use pkm_rom_viewer::world::World;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::Ordering::Relaxed;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::Instant;
 
-/// `pkm-rom-viewer [game] [--select <name>] [--clip <name>] [--place <name>] [--screenshot <png>]`
+/// `pkm-rom-viewer [game] [--select <name>] [--clip <name>] [--place <name>] [--export <group> <folder>] [--screenshot <png>]`
 #[derive(Default)]
 pub struct Args {
     game: Option<PathBuf>,
     select: Option<String>,
     clip: Option<String>,
     place: Option<String>,
+    export: Option<(String, PathBuf)>,
     screenshot: Option<PathBuf>,
 }
 
@@ -35,6 +38,7 @@ impl Args {
                 "--select" => a.select = it.next(),
                 "--clip" => a.clip = it.next(),
                 "--place" => a.place = it.next(),
+                "--export" => a.export = it.next().zip(it.next().map(Into::into)),
                 "--screenshot" => a.screenshot = it.next().map(Into::into),
                 _ => a.game = Some(s.into()),
             }
@@ -65,6 +69,14 @@ struct Game {
     browser: Browser,
 }
 
+/// An export of many models, independent of what is being viewed.
+struct Batch {
+    total: usize,
+    progress: Arc<Progress>,
+    rx: Receiver<Result<Summary, String>>,
+    result: Option<Result<Summary, String>>,
+}
+
 #[derive(Clone, Copy, PartialEq)]
 enum View {
     Empty,
@@ -88,6 +100,7 @@ pub struct App {
     job: u64,
     busy: Option<(String, Instant)>,
     toast: Option<(String, bool, Instant)>,
+    batch: Option<Batch>,
     args: Args,
     frames_idle: u32,
 }
@@ -110,6 +123,7 @@ impl App {
             job: 0,
             busy: None,
             toast: None,
+            batch: None,
             args,
             frames_idle: 0,
         };
@@ -170,7 +184,7 @@ impl App {
 
     fn export(&mut self, ctx: &egui::Context, model: Arc<LoadedModel>, name: &str) {
         let Some(scale) = self.game.as_ref().map(|g| g.source.unit()) else { return };
-        let file: String = name.chars().map(|c| if r#"<>:"/\|?*"#.contains(c) { '_' } else { c }).collect();
+        let file = batch::file_name(name);
         let dialog = rfd::FileDialog::new().set_file_name(format!("{file}.glb")).add_filter("glTF (GLB)", &["glb"]);
         let Some(path) = dialog.save_file() else { return };
         self.spawn(ctx, format!("{name} wird exportiert …"), 0, move || {
@@ -188,6 +202,84 @@ impl App {
             }
             Ok(Loaded::Done(text))
         });
+    }
+
+    fn export_many(&mut self, ctx: &egui::Context, models: Vec<usize>, folder: Option<PathBuf>) {
+        let Some(source) = self.game.as_ref().map(|g| g.source.clone()) else { return };
+        if self.batch.as_ref().is_some_and(|b| b.result.is_none()) {
+            self.toast = Some(("Es läuft bereits ein Export.".into(), true, Instant::now()));
+            return;
+        }
+        let title = format!("Zielordner für {} Modelle wählen", models.len());
+        let Some(folder) = folder.or_else(|| rfd::FileDialog::new().set_title(title).pick_folder()) else { return };
+        let progress = Arc::new(Progress::default());
+        let (tx, rx) = channel();
+        self.batch = Some(Batch { total: models.len(), progress: progress.clone(), rx, result: None });
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let result = batch::export(&*source, &models, &folder, &progress);
+            let _ = tx.send(result.map_err(|e| format!("{e:#}")));
+            ctx.request_repaint();
+        });
+    }
+
+    /// Progress and outcome of an export of many models.
+    fn batch_bar(&mut self, ui: &mut Ui) {
+        let Some(b) = &mut self.batch else { return };
+        if b.result.is_none() {
+            b.result = b.rx.try_recv().ok();
+        }
+        let mut close = false;
+        let line = egui::Stroke::new(1.0, theme::LINE);
+        let frame = theme::panel(theme::PANEL, 0).inner_margin(egui::Margin::symmetric(16, 10)).stroke(line);
+        egui::Panel::bottom("batch").show_separator_line(false).frame(frame).show(ui, |ui| match &b.result {
+            None => {
+                ui.horizontal(|ui| {
+                    let (done, stop) = (b.progress.done.load(Relaxed), b.progress.cancel.load(Relaxed));
+                    let size = b.progress.bytes.load(Relaxed) as f32 / 1e6;
+                    let verb = if stop { "Wird abgebrochen" } else { "Modelle werden exportiert" };
+                    ui.label(format!("{verb} … {done} von {}  ·  {size:.1} MB", b.total));
+                    let width = (ui.available_width() - 110.0).max(60.0);
+                    ui.add(egui::ProgressBar::new(done as f32 / b.total.max(1) as f32).desired_width(width).desired_height(8.0));
+                    if ui.add_enabled(!stop, egui::Button::new("Abbrechen")).clicked() {
+                        b.progress.cancel.store(true, Relaxed);
+                    }
+                });
+                ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
+            }
+            Some(result) => {
+                ui.horizontal(|ui| {
+                    match result {
+                        Ok(s) => ui.label(outcome(s, b.total)),
+                        Err(e) => ui.colored_label(theme::ERROR, e),
+                    };
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        close = ui.button("Schließen").clicked();
+                        if let Some(s) = result.as_ref().ok().filter(|s| s.written > 0)
+                            && ui.button("Ordner öffnen").on_hover_text(s.dir.display().to_string()).clicked()
+                        {
+                            open_folder(&s.dir);
+                        }
+                    });
+                });
+                if let Ok(s) = result
+                    && !(s.failed.is_empty() && s.notes.is_empty())
+                {
+                    egui::ScrollArea::vertical().max_height(110.0).auto_shrink([false, true]).show(ui, |ui| {
+                        for (name, why) in &s.failed {
+                            ui.colored_label(theme::ERROR, format!("{name}: {why}"));
+                        }
+                        for (note, n) in &s.notes {
+                            let models = if *n == 1 { "1 Modell".into() } else { format!("{n} Modelle") };
+                            ui.label(theme::muted(format!("Hinweis ({models}): {note}")));
+                        }
+                    });
+                }
+            }
+        });
+        if close {
+            self.batch = None;
+        }
     }
 
     fn receive(&mut self, ctx: &egui::Context) {
@@ -208,6 +300,14 @@ impl App {
                 let path = self.args.game.clone().unwrap_or_default();
                 self.game = Some(Game { path, source: source.into(), browser });
                 self.apply_selection(ctx);
+                if let Some((group, folder)) = self.args.export.take() {
+                    let Some(g) = &mut self.game else { continue };
+                    let assets = g.source.assets().iter().enumerate();
+                    let models: Vec<_> =
+                        assets.filter(|(_, a)| a.kind == Kind::Model && a.group == group).map(|(i, _)| i).collect();
+                    g.browser.marked.extend(&models);
+                    self.export_many(ctx, models, Some(folder));
+                }
                 continue;
             }
             if let Loaded::Done(text) = loaded {
@@ -342,7 +442,7 @@ impl App {
     fn screenshot(&mut self, ctx: &egui::Context) {
         let Some(path) = self.args.screenshot.clone() else { return };
         ctx.request_repaint();
-        if self.busy.is_none() {
+        if self.busy.is_none() && self.batch.as_ref().is_none_or(|b| b.result.is_some()) {
             self.frames_idle += 1;
             if self.frames_idle == 60 {
                 let close = ctx.clone();
@@ -370,15 +470,22 @@ impl eframe::App for App {
         let header = theme::panel(theme::PANEL, 0).inner_margin(egui::Margin::symmetric(16, 0)).stroke(line);
         egui::Panel::top("header").exact_size(50.0).show_separator_line(false).frame(header).show(ui, |ui| self.header(ui));
 
+        self.batch_bar(ui);
+
         let mut picked = None;
+        let mut marked = None;
         if let Some(g) = &mut self.game {
             egui::Panel::left("browser").default_size(330.0).size_range(260.0..=560.0).frame(theme::panel(theme::PANEL, 12)).show(
                 ui,
                 |ui| picked = g.browser.show(ui, g.source.assets()),
             );
+            marked = g.browser.export.take();
         }
         if let Some(i) = picked {
             self.load(&ctx, i, 0);
+        }
+        if let Some(models) = marked {
+            self.export_many(&ctx, models, None);
         }
 
         let mut action = None;
@@ -438,6 +545,17 @@ impl eframe::App for App {
         self.show_toast(ui);
         self.screenshot(&ctx);
     }
+}
+
+fn outcome(s: &Summary, total: usize) -> String {
+    let head = if s.cancelled { "Export abgebrochen" } else { "Export fertig" };
+    let failed = if s.failed.is_empty() { String::new() } else { format!(", {} fehlgeschlagen", s.failed.len()) };
+    format!("{head}: {} von {total} Modellen gespeichert{failed}", s.written)
+}
+
+fn open_folder(dir: &Path) {
+    let program = if cfg!(windows) { "explorer" } else if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
+    let _ = std::process::Command::new(program).arg(dir).spawn();
 }
 
 fn open_buttons(ui: &mut Ui) -> Option<PathBuf> {

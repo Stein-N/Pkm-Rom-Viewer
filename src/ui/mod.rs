@@ -77,7 +77,8 @@ pub mod testing {
                 events,
                 ..Default::default()
             };
-            let _ = self.ctx.run_ui(input, |root| ui(root));
+            // Nothing is drawn, and egui insists on having its textures handled.
+            self.ctx.run_ui(input, |root| ui(root)).textures_delta.clear();
         }
 
         pub fn click(&mut self, pos: Pos2, ui: &mut dyn FnMut(&mut Ui)) {

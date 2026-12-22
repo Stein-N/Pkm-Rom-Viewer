@@ -1,4 +1,5 @@
 pub mod audio;
+pub mod batch;
 pub mod bytes;
 pub mod cast;
 pub mod export;

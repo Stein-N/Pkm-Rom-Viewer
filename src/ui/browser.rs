@@ -1,14 +1,14 @@
 //! Left panel: asset type, search and grouped list.
 
-use super::theme;
+use super::theme::{self, Mark};
 use eframe::egui::{self, Ui};
 use pkm_rom_viewer::library::{Asset, Kind};
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 
 const KINDS: [Kind; 4] = [Kind::Model, Kind::Texture, Kind::Sound, Kind::World];
 
 enum Row {
-    Group { name: String, count: usize, open: bool },
+    Group { name: String, items: Vec<usize>, open: bool },
     Asset(usize),
 }
 
@@ -21,6 +21,12 @@ pub struct Browser {
     rows: Vec<Row>,
     dirty: bool,
     reveal: bool,
+    /// Models ticked for export
+    pub marked: BTreeSet<usize>,
+    /// Where a range of ticks starts
+    anchor: Option<usize>,
+    /// Set in the frame in which the user asks to export these models
+    pub export: Option<Vec<usize>>,
 }
 
 impl Browser {
@@ -36,6 +42,7 @@ impl Browser {
         Self {
             kind: Kind::Model, search: String::new(), selected: None, open, counts,
             rows: Vec::new(), dirty: true, reveal: false,
+            marked: BTreeSet::new(), anchor: None, export: None,
         }
     }
 
@@ -68,10 +75,9 @@ impl Browser {
         self.rows.clear();
         for (name, items) in groups {
             let open = !needles.is_empty() || self.open.contains(&(self.kind, name.clone()));
-            self.rows.push(Row::Group { name, count: items.len(), open });
-            if open {
-                self.rows.extend(items.into_iter().map(Row::Asset));
-            }
+            let list = if open { items.clone() } else { Vec::new() };
+            self.rows.push(Row::Group { name, items, open });
+            self.rows.extend(list.into_iter().map(Row::Asset));
         }
         self.dirty = false;
     }
@@ -100,6 +106,10 @@ impl Browser {
             self.rebuild(assets);
         }
 
+        if self.kind == Kind::Model {
+            self.export_bar(ui);
+        }
+
         let mut picked = step;
         if self.rows.is_empty() {
             ui.add_space(20.0);
@@ -117,16 +127,36 @@ impl Browser {
         }
         ui.spacing_mut().item_spacing.y = 0.0;
         let mut toggled = None;
+        let mut ticked = None;
+        // Models have a checkbox in front of the name.
+        let (group_indent, indent, mark_x) = if self.kind == Kind::Model { (36.0, 36.0, 31.0) } else { (14.0, 24.0, 0.0) };
         area.show_rows(ui, height, self.rows.len(), |ui, range| {
             for row in &self.rows[range] {
                 match row {
-                    Row::Group { name, count, open } => {
-                        if theme::group_row(ui, *open, name, *count).clicked() {
+                    Row::Group { name, items, open } => {
+                        let r = theme::group_row(ui, *open, name, items.len(), group_indent);
+                        if self.kind == Kind::Model {
+                            let mark = self.mark(items);
+                            let hint = format!("Alle {} Modelle der Gruppe auswählen", items.len());
+                            if theme::row_mark(ui, &r, mark_x, mark, name).on_hover_text(hint).clicked() {
+                                ticked = Some((items.clone(), mark != Mark::All));
+                            }
+                        }
+                        if r.clicked() {
                             toggled = Some(name.clone());
                         }
                     }
                     Row::Asset(i) => {
-                        let r = theme::row(ui, self.selected == Some(*i), &assets[*i].name, "", 24.0);
+                        let r = theme::row(ui, self.selected == Some(*i), &assets[*i].name, "", indent);
+                        if self.kind == Kind::Model {
+                            let mark = self.mark(&[*i]);
+                            let hint = "Für den Export auswählen, mit Umschalt bis hierher";
+                            if theme::row_mark(ui, &r, mark_x, mark, &assets[*i].name).on_hover_text(hint).clicked() {
+                                let range = ui.input(|i| i.modifiers.shift);
+                                ticked = Some((self.range(*i, range), range || mark == Mark::None));
+                                self.anchor = Some(*i);
+                            }
+                        }
                         if r.on_hover_text(&assets[*i].path).clicked() {
                             picked = Some(*i);
                         }
@@ -134,6 +164,14 @@ impl Browser {
                 }
             }
         });
+        if let Some((items, on)) = ticked {
+            if on {
+                self.marked.extend(items);
+            } else {
+                items.iter().for_each(|i| _ = self.marked.remove(i));
+            }
+            ui.ctx().request_repaint();
+        }
         if let Some(g) = toggled {
             let key = (self.kind, g);
             if !self.open.remove(&key) {
@@ -146,6 +184,45 @@ impl Browser {
             self.selected = picked;
         }
         picked
+    }
+
+    fn mark(&self, items: &[usize]) -> Mark {
+        match items.iter().filter(|i| self.marked.contains(i)).count() {
+            0 => Mark::None,
+            n if n == items.len() => Mark::All,
+            _ => Mark::Some,
+        }
+    }
+
+    /// The model alone, or all listed ones since the last tick.
+    fn range(&self, i: usize, extend: bool) -> Vec<usize> {
+        let at = |i: usize| self.rows.iter().position(|r| matches!(r, Row::Asset(a) if *a == i));
+        let (Some(a), Some(b)) = (self.anchor.filter(|_| extend).and_then(at), at(i)) else { return vec![i] };
+        let rows = &self.rows[a.min(b)..=a.max(b)];
+        rows.iter().filter_map(|r| if let Row::Asset(i) = r { Some(*i) } else { None }).collect()
+    }
+
+    /// Below the list, as long as something is ticked.
+    fn export_bar(&mut self, ui: &mut Ui) {
+        if self.marked.is_empty() {
+            return;
+        }
+        let frame = egui::Frame::new().inner_margin(egui::Margin { top: 10, ..Default::default() });
+        egui::Panel::bottom("export").show_separator_line(false).frame(frame).show(ui, |ui| {
+            ui.horizontal(|ui| {
+                let n = self.marked.len();
+                let text = if n == 1 { "1 Modell exportieren …".into() } else { format!("{n} Modelle exportieren …") };
+                let size = egui::vec2(ui.available_width() - 90.0, 30.0);
+                let hint = "Schreibt jedes Modell als GLB-Datei in einen neuen Ordner";
+                if ui.add(egui::Button::new(text).fill(theme::ACCENT_DIM).min_size(size)).on_hover_text(hint).clicked() {
+                    self.export = Some(self.marked.iter().copied().collect());
+                }
+                let size = egui::vec2(ui.available_width(), 30.0);
+                if ui.add(egui::Button::new("Aufheben").min_size(size)).on_hover_text("Auswahl aufheben").clicked() {
+                    self.marked.clear();
+                }
+            });
+        });
     }
 
     /// Up/down moves through the visible assets.
@@ -219,6 +296,45 @@ mod tests {
         assert_eq!(picked, [1, 2]);
         d.click(row(0), ui!());
         assert_eq!(names(&b, &assets), ["Pokémon", "Karten"]);
+    }
+
+    #[test]
+    fn ticking_models_and_groups() {
+        let assets = assets();
+        let mut b = Browser::new(&assets);
+        let mut d = Driver::new();
+        let mut picked = Vec::new();
+        macro_rules! click {
+            ($row:expr) => {
+                d.click(pos2(31.0, 95.0 + 26.0 * $row as f32), &mut |ui: &mut Ui| picked.extend(b.show(ui, &assets)));
+            };
+        }
+        click!(1);
+        assert_eq!((b.mark(&[1]), b.mark(&[1, 2])), (Mark::All, Mark::Some));
+        // A partly ticked group becomes a full one, then an empty one.
+        click!(0);
+        assert_eq!(b.marked, BTreeSet::from([1, 2]));
+        click!(0);
+        assert!(b.marked.is_empty());
+        // Folded groups can be ticked as well, and ticking opens nothing.
+        click!(3);
+        assert_eq!(b.marked, BTreeSet::from([0]));
+        assert!(picked.is_empty());
+        assert_eq!(names(&b, &assets), ["Pokémon", "eins", "zwei", "Karten"]);
+        // The export button sits at the bottom of the panel.
+        d.click(pos2(100.0, 580.0), &mut |ui: &mut Ui| picked.extend(b.show(ui, &assets)));
+        assert_eq!(b.export, Some(vec![0]));
+    }
+
+    #[test]
+    fn ranges_follow_the_list() {
+        let assets = assets();
+        let mut b = Browser::new(&assets);
+        b.open.insert((Kind::Model, "Karten".into()));
+        b.rebuild(&assets);
+        b.anchor = Some(2);
+        assert_eq!(b.range(0, true), [2, 0]);
+        assert_eq!(b.range(0, false), [0]);
     }
 
     #[test]

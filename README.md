@@ -110,6 +110,15 @@ in den Projektordner legen, Godot importiert sie von selbst.
 - Der Knoten `Material_Animation` ist unsichtbar und steuert die
   Texturanimationen. Bitte nicht löschen.
 
+### Mehrere Modelle auf einmal
+
+Kästchen vor den Modellen anhaken oder das Kästchen einer Gruppe für alle ihre
+Modelle. Umschalt + Klick wählt einen Bereich, bei aktiver Suche wählt das
+Kästchen der Gruppe nur die Treffer. „… Modelle exportieren“ unter der Liste
+schreibt jedes Modell als eigene `.glb`-Datei in einen neuen Unterordner, bei
+mehreren Gruppen mit einem Ordner je Gruppe. Exportiert wird die normale
+Variante. Während des Exports lässt sich der Viewer weiter benutzen.
+
 ## Spielfigur aus Karmesin
 
 Unter „Spielfigur & Kleidung“ stehen vier Einträge „Spielfigur · …“. Sie setzen
@@ -150,7 +159,7 @@ Auswahl der Variante wechselt zwischen zwei Frisuren mit passender Uniform.
 - `src/scene.rs`, `src/render.rs`: gemeinsames Modell und Renderer
 - `src/world.rs`, `src/render/world.rs`: zusammengesetzte Karten und ihre Darstellung
 - `src/seam.rs`: Nähte zwischen überlappenden Karten
-- `src/export.rs`: GLB-Export
+- `src/export.rs`, `src/batch.rs`: GLB-Export, einzeln und gesammelt
 - `src/ui`, `src/app.rs`: Oberfläche
 - `src/bin/probe.rs`: Kommandozeilenwerkzeug zum Untersuchen und Testen
 
