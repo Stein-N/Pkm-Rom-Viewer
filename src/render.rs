@@ -325,7 +325,7 @@ impl Renderer {
             self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: None, contents, usage })
         };
         let wire: Vec<u32> =
-            m.indices.chunks_exact(3).flat_map(|t| [t[0], t[1], t[1], t[2], t[2], t[0]]).collect();
+            m.indices.as_chunks::<3>().0.iter().flat_map(|t| [t[0], t[1], t[1], t[2], t[2], t[0]]).collect();
         let palette_len = m.resolve(&m.rest_pose()).palette.len().max(1);
         let palette = self.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("palette"),

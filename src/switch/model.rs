@@ -42,11 +42,10 @@ pub fn load(fs: &Trpfs, path: &str, materials: Option<&str>) -> Result<Model> {
     if let Some(name) = mdl.table(2).and_then(|t| t.str(0)) {
         let own = fs.read(&join(dir, name)).context("skeleton")?;
         // Clothes and hair continue the bone numbering of the player's body.
-        if flat::root(&own)?.i32(4, 0) > 0 {
-            if let Ok(base) = fs.read(PLAYER_SKELETON) {
+        if flat::root(&own)?.i32(4, 0) > 0
+            && let Ok(base) = fs.read(PLAYER_SKELETON) {
                 skel.append(&base)?;
             }
-        }
         skel.append(&own)?;
     }
 
@@ -297,7 +296,7 @@ fn load_materials(fs: &Trpfs, path: &str) -> Result<(Vec<Material>, Vec<Texture>
             if let Some(t) = bake(&r, get(&r.albedo), get(&r.mask), get(&r.ao)) {
                 if mat.alpha == Alpha::Opaque {
                     let mut t = t;
-                    t.rgba.chunks_exact_mut(4).for_each(|p| p[3] = 255);
+                    t.rgba.as_chunks_mut::<4>().0.iter_mut().for_each(|p| p[3] = 255);
                     textures.push(t);
                 } else {
                     textures.push(t);

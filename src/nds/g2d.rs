@@ -37,7 +37,7 @@ pub fn image(d: &[u8], palette: &[[u8; 3]], name: &str, sprite: bool) -> Result<
     }
     // Free-form tile sets have no size; lay them out in a readable sheet.
     let (w, h) = if w == 0xFFFF || h == 0xFFFF || w * h == 0 || w * h > tiles {
-        let w = [32, 16, 8, 4, 2, 1].into_iter().find(|w| tiles % w == 0 && tiles / w >= w / 2).unwrap_or(1);
+        let w = [32, 16, 8, 4, 2, 1].into_iter().find(|w| tiles.is_multiple_of(*w) && tiles / w >= w / 2).unwrap_or(1);
         (w, tiles.div_ceil(w))
     } else {
         (w, h)

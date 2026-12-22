@@ -251,11 +251,10 @@ impl Model {
                 let p = Vec3::from(v.pos);
                 let mut q = Vec3::ZERO;
                 for k in 0..4 {
-                    if v.weights[k] > 0.0 {
-                        if let Some(m) = r.palette.get(v.joints[k] as usize) {
+                    if v.weights[k] > 0.0
+                        && let Some(m) = r.palette.get(v.joints[k] as usize) {
                             q += m.transform_point3(p) * v.weights[k];
                         }
-                    }
                 }
                 if q.is_finite() {
                     lo = lo.min(q);

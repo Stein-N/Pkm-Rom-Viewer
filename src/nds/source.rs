@@ -308,12 +308,12 @@ impl Source for NdsSource {
     }
 
     fn load_textures(&self, asset: usize) -> Result<Vec<crate::scene::Texture>> {
-        match self.locs.get(asset).context("asset")? {
-            &Loc::Textures(f, m, e) => self.with_embedded(f, m, |files| {
+        match *self.locs.get(asset).context("asset")? {
+            Loc::Textures(f, m, e) => self.with_embedded(f, m, |files| {
                 let set = TexSet::parse(files.get(e).context("texture set")?)?.context("no textures")?;
                 (0..set.textures.len()).map(|i| Ok(set.decode(i, set.guess_palette(i))?.0)).collect()
             }),
-            &Loc::Image { file, member, palette } => {
+            Loc::Image { file, member, palette } => {
                 let members = narc(self.rom.data(file))?;
                 let read = |i: usize| members.get(i).map(|m| decompress(m));
                 let image = read(member).context("image")?;
@@ -331,10 +331,10 @@ impl Source for NdsSource {
     }
 
     fn load_sound(&self, asset: usize) -> Result<Sound> {
-        match self.locs.get(asset).context("asset")? {
-            &Loc::Sequence(s, i) => self.sounds[s].sequence(i),
-            &Loc::Wave(s, a, w) => self.sounds[s].wave(a, w),
-            &Loc::Stream(s, i) => self.sounds[s].stream(i),
+        match *self.locs.get(asset).context("asset")? {
+            Loc::Sequence(s, i) => self.sounds[s].sequence(i),
+            Loc::Wave(s, a, w) => self.sounds[s].wave(a, w),
+            Loc::Stream(s, i) => self.sounds[s].stream(i),
             _ => bail!("not a sound"),
         }
     }

@@ -156,7 +156,7 @@ fn wave(swar: &[u8], index: usize) -> Result<Wave> {
     let raw = swar.sub(data, bytes.min(swar.len().saturating_sub(data)))?;
     let (samples, per_word, format): (Vec<f32>, usize, _) = match kind {
         0 => (raw.iter().map(|&b| b as i8 as f32 / 128.0).collect(), 4, "PCM8"),
-        1 => (raw.chunks_exact(2).map(|b| i16::from_le_bytes([b[0], b[1]]) as f32 / 32768.0).collect(), 2, "PCM16"),
+        1 => (raw.as_chunks::<2>().0.iter().map(|b| i16::from_le_bytes([b[0], b[1]]) as f32 / 32768.0).collect(), 2, "PCM16"),
         2 => (ima(raw), 8, "IMA-ADPCM"),
         k => bail!("wave type {k}"),
     };
@@ -217,7 +217,7 @@ fn strm(d: &[u8]) -> Result<Sound> {
             let raw = d.sub(p, n)?;
             match kind {
                 0 => ch.extend(raw.iter().map(|&b| b as i8 as f32 / 128.0)),
-                1 => ch.extend(raw.chunks_exact(2).map(|b| i16::from_le_bytes([b[0], b[1]]) as f32 / 32768.0)),
+                1 => ch.extend(raw.as_chunks::<2>().0.iter().map(|b| i16::from_le_bytes([b[0], b[1]]) as f32 / 32768.0)),
                 _ => ch.extend(ima(raw)),
             }
             p += if b + 1 == blocks { n.next_multiple_of(32) } else { n };
@@ -595,7 +595,7 @@ impl<'a> Synth<'a> {
             Some(0xA0) => {
                 let (lo, hi) = (self.seq.i16_at(t.pc)? as i32, self.seq.i16_at(t.pc + 2)? as i32);
                 t.pc += 4;
-                lo + (self.random() as i32 * (hi - lo + 1).max(1) >> 16)
+                lo + ((self.random() as i32 * (hi - lo + 1).max(1)) >> 16)
             }
             Some(_) => {
                 t.pc += 1;
@@ -748,15 +748,14 @@ impl<'a> Synth<'a> {
             n => (glide.abs() * n as f32 * n as f32 / 2048.0) as u32,
         };
         let glide = (glide, if glide != 0.0 { ticks(glide) } else { 0 });
-        if t.tie {
-            if let Some(v) = self.voices.iter_mut().find(|v| v.track == index && v.stage != Stage::Release) {
+        if t.tie
+            && let Some(v) = self.voices.iter_mut().find(|v| v.track == index && v.stage != Stage::Release) {
                 v.key = key;
                 v.velocity = level(velocity);
                 v.glide = glide;
                 v.age = 0;
                 return;
             }
-        }
         let Some(mut note) = self.instrument(t.program, key) else { return };
         for (slot, over) in note.adsr.iter_mut().zip(t.adsr) {
             if let Some(v) = over {

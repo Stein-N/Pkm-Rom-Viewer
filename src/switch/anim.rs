@@ -132,12 +132,11 @@ impl TrinityClip {
 
     fn read_materials(&mut self, d: &[u8]) -> Result<()> {
         let root = flat::root(d)?;
-        if let Some(info) = root.table(0) {
-            if self.frames == 0.0 {
+        if let Some(info) = root.table(0)
+            && self.frames == 0.0 {
                 self.frames = info.u32(1, 1) as f32;
                 self.fps = info.u32(2, 30).max(1) as f32;
             }
-        }
         for t in root.vec(1).tables() {
             let mesh = t.str(0).unwrap_or_default().to_owned();
             for m in t.table(4).map(|a| a.vec(2)).into_iter().flat_map(|v| v.tables()) {
@@ -149,11 +148,10 @@ impl TrinityClip {
                 let track = MaterialTrack { uv: find("UVScaleOffset"), color: find("BaseColor") };
                 self.materials.insert(name.to_owned(), track);
             }
-            if let Some(v) = t.table(5).and_then(|v| v.table(2)) {
-                if let Some(track) = track(&v, 0, 1, |b| Some(*b.first()? != 0)) {
+            if let Some(v) = t.table(5).and_then(|v| v.table(2))
+                && let Some(track) = track(&v, 0, 1, |b| Some(*b.first()? != 0)) {
                     self.visible.insert(mesh, track);
                 }
-            }
         }
         Ok(())
     }

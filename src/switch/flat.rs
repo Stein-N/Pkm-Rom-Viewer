@@ -30,7 +30,7 @@ impl<'a> Table<'a> {
             bail!("bad vtable");
         }
         let size = self.buf.u16_at(vt as usize)? as usize;
-        if size < 4 || size % 2 != 0 {
+        if size < 4 || !size.is_multiple_of(2) {
             bail!("bad vtable size");
         }
         Ok((vt as usize, size))
@@ -165,15 +165,14 @@ fn dump_table(t: &Table, depth: usize, max: usize, items: usize, out: &mut Strin
             let _ = writeln!(out, " str={s:?}");
             continue;
         }
-        if raw % 4 == 0 && raw >= 4 {
-            if let Some(sub) = t.table(i).filter(|s| s.field_count() < 64 && plausible(s)) {
+        if raw % 4 == 0 && raw >= 4
+            && let Some(sub) = t.table(i).filter(|s| s.field_count() < 64 && plausible(s)) {
                 let _ = writeln!(out, " table");
                 if depth < max {
                     dump_table(&sub, depth + 1, max, items, out);
                 }
                 continue;
             }
-        }
         let v = t.vec(i);
         if raw >= 4 && v.len > 0 && v.pos + v.len <= t.buf.len() {
             let _ = write!(out, " vec len={}", v.len);

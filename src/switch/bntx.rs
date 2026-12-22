@@ -46,7 +46,7 @@ fn apply_swizzle(rgba: &mut [u8], sel: &[u8]) {
     if sel == [2, 3, 4, 5] || sel == [0, 0, 0, 0] {
         return;
     }
-    for px in rgba.chunks_exact_mut(4) {
+    for px in rgba.as_chunks_mut::<4>().0 {
         let s = [px[0], px[1], px[2], px[3]];
         for (out, &c) in px.iter_mut().zip(sel) {
             *out = match c {

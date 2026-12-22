@@ -121,13 +121,12 @@ impl ModelView {
     }
 
     pub fn play_clip(&mut self, name: &str) {
-        if let Some(c) = &mut self.current {
-            if let Some(i) = c.data.clips.iter().position(|x| x.name.contains(name)) {
+        if let Some(c) = &mut self.current
+            && let Some(i) = c.data.clips.iter().position(|x| x.name.contains(name)) {
                 c.active.clear();
                 c.active.insert(c.data.clips[i].kind, i);
                 (c.time, c.playing) = (0.0, true);
             }
-        }
     }
 
     pub fn show_side(&mut self, ui: &mut Ui) -> Option<Action> {

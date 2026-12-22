@@ -216,12 +216,11 @@ impl NitroRig {
                 Op::Node { base, node, parent, compensate } => {
                     let j = pose.joints.get(*node).copied().unwrap_or_default();
                     let mut m = j.matrix();
-                    if let (true, Some(p)) = (compensate, parent.and_then(|p| pose.joints.get(p))) {
-                        if p.scale.min_element() > 1e-4 {
+                    if let (true, Some(p)) = (compensate, parent.and_then(|p| pose.joints.get(p)))
+                        && p.scale.min_element() > 1e-4 {
                             let r = Mat3::from_diagonal(p.scale.recip()) * Mat3::from_mat4(m);
                             m = Mat4::from_mat3_translation(r, j.trans);
                         }
-                    }
                     let m = palette[*base] * m;
                     if let Some(p) = node_pos.get_mut(*node) {
                         *p = Some(m.w_axis.truncate());
@@ -529,7 +528,7 @@ fn load_materials(d: &[u8], set: Option<&TexSet>) -> Result<Materials> {
             }
             if let Some(t) = texture.map(|t| &textures[t]) {
                 size = [t.width as f32, t.height as f32];
-                cutout = t.rgba.chunks_exact(4).any(|p| p[3] < 255);
+                cutout = t.rgba.as_chunks::<4>().0.iter().any(|p| p[3] < 255);
             }
         }
         let wrap = |rep: u32, flip: u32| match (tex_param >> rep & 1, tex_param >> flip & 1) {

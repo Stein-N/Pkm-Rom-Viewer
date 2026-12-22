@@ -182,7 +182,7 @@ pub fn decode(d: &[u8]) -> Result<Sound> {
         0xFFFF => (vorbis(d)?, rate, "Wwise Vorbis"),
         0x8311 => (ptadpcm(data, channels as usize, align)?, rate, "PtADPCM"),
         0x0001 | 0xFFFE => {
-            let pcm = data.chunks_exact(2).map(|b| i16::from_le_bytes([b[0], b[1]]) as f32 / 32768.0);
+            let pcm = data.as_chunks::<2>().0.iter().map(|b| i16::from_le_bytes([b[0], b[1]]) as f32 / 32768.0);
             (pcm.collect(), rate, "PCM")
         }
         0x3039 => (opus(data, d.u32_at(fmt + 0x24)? as usize, channels as usize)?, 48000, "Opus"),

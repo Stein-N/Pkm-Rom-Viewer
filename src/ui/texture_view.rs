@@ -39,7 +39,7 @@ impl TextureView {
     fn refresh(&mut self, ctx: &egui::Context) {
         let opaque = |t: &Texture| {
             let mut t = t.clone();
-            t.rgba.chunks_exact_mut(4).for_each(|p| p[3] = 255);
+            t.rgba.as_chunks_mut::<4>().0.iter_mut().for_each(|p| p[3] = 255);
             t
         };
         self.handles =
