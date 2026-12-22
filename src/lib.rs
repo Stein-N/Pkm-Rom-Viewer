@@ -1,5 +1,6 @@
 pub mod audio;
 pub mod bytes;
+pub mod cast;
 pub mod export;
 pub mod library;
 pub mod n3ds;

@@ -5,6 +5,7 @@ use super::rom::{Garc, Rom, leaves, package};
 use super::{motion, sound};
 use crate::audio::Sound;
 use crate::bytes::Bytes;
+use crate::cast::Cast;
 use crate::library::{Asset, Kind, LoadedModel, Source};
 use crate::scene::{Clip, Model, NamedClip, Pose, Texture};
 use crate::text;
@@ -45,6 +46,7 @@ const ORAS: [(&str, &str); 8] = [
     ("a/1/5/2", "Attacken-Effekte"),
     ("a/1/6/9", "Zwischensequenzen"),
 ];
+const CHARACTERS: &str = "a/0/2/1";
 const POKEMON: &str = "a/0/0/8";
 const CRIES: &str = "a/1/0/0";
 /// Files per Pokémon after the first three shared ones.
@@ -74,6 +76,9 @@ impl N3dsSource {
             for (n, at) in f.textures {
                 textures.entry(n).or_default().push(at);
             }
+        }
+        if oras {
+            name_characters(&mut assets, &trainers(&rom));
         }
         Ok(Self { rom, assets, locs, textures })
     }
@@ -204,6 +209,54 @@ fn collect_clips(parts: &[&[u8]], model: &Model, prefix: &str) -> Vec<NamedClip>
         }
     }
     out
+}
+
+/// Trainers by the archive member of their field model.
+fn trainers(rom: &Rom) -> Cast {
+    const CLASS_NAMES: usize = 21;
+    const TRAINER_NAMES: usize = 22;
+    let mut cast = Cast::default();
+    let archive = |p: &str| Garc::parse(rom.data(rom.find(p)?)).ok();
+    let (Some(trainers), Some(classes)) = (archive("a/0/3/6"), archive("a/0/3/7")) else { return cast };
+    let texts = ["a/0/7/6", "a/0/7/3"].iter().find_map(|p| {
+        let g = archive(p)?;
+        let list = |i: usize| text::lines(&(i < g.members.len()).then(|| g.get(i))?).ok();
+        let (c, n) = (list(CLASS_NAMES)?, list(TRAINER_NAMES)?);
+        // Tables and texts have to describe the same entries.
+        (c.len() == classes.members.len() && n.len() == trainers.members.len()).then_some((c, n))
+    });
+    let Some((class_names, names)) = texts else { return cast };
+    for (i, name) in names.iter().enumerate() {
+        let Ok(class) = trainers.get(i).u16_at(2).map(usize::from) else { continue };
+        if class >= class_names.len() {
+            continue;
+        }
+        if let Ok(model) = classes.get(class).u16_at(8) {
+            cast.add(&model.to_string(), name, &class_names[class]);
+        }
+    }
+    cast
+}
+
+/// Adds the person to the field model and to other models of the same character.
+fn name_characters(assets: &mut [Asset], cast: &Cast) {
+    // "0182 rstr0012_00_fi" -> "rstr0012_00"
+    let character = |a: &Asset| {
+        let id = a.name.split_once(' ')?.1.rsplit_once('_')?.0;
+        (a.kind == Kind::Model && id.contains("tr0")).then(|| id.to_owned())
+    };
+    let mut known: HashMap<String, String> = HashMap::new();
+    for a in assets.iter() {
+        let member = a.path.strip_prefix(CHARACTERS).and_then(|p| p.strip_prefix('#')?.split('.').next());
+        if let (Some(label), Some(id)) = (member.and_then(|m| cast.label(m)), character(a)) {
+            known.entry(id).or_insert(label);
+        }
+    }
+    for a in assets.iter_mut() {
+        if let Some(label) = character(a).and_then(|id| known.get(&id)) {
+            a.name += &format!(" ({label})");
+        }
+    }
 }
 
 fn species_names(rom: &Rom) -> Vec<String> {

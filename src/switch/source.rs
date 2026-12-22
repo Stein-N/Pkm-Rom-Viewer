@@ -5,6 +5,7 @@ use super::model::{dir_of, join};
 use super::trpfs::{Trpfs, hash_path};
 use super::{bntx, flat, model, wwise};
 use crate::audio::Sound;
+use crate::cast::{Cast, readable};
 use crate::library::{Asset, Kind, LoadedModel, Source};
 use crate::scene::*;
 use crate::text;
@@ -67,6 +68,7 @@ impl SwitchSource {
             }
         }
 
+        let (cast, classes) = trainers(&fs).unwrap_or_default();
         let mut assets: Vec<Asset> = Vec::new();
         // The shared body skeletons have a model file but no geometry.
         let mut models: Vec<String> = models.into_iter().filter(|m| !m.contains("c_base/model/")).collect();
@@ -74,7 +76,10 @@ impl SwitchSource {
         textures.sort();
         for (kind, list) in [(Kind::Model, models), (Kind::Texture, textures)] {
             for path in list {
-                let (group, name) = describe(&path, &names);
+                let (group, mut name) = describe(&path, &names);
+                if let Some(label) = character(&path).and_then(|(id, class)| cast.label(id).or_else(|| classes.get(class).cloned())) {
+                    name += &format!(" ({label})");
+                }
                 assets.push(Asset { kind, group, name, path });
             }
         }
@@ -131,6 +136,51 @@ fn species_names(fs: &Trpfs) -> Vec<String> {
         .iter()
         .find_map(|l| text::lines(&fs.read(&format!("message/dat/{l}/common/monsname.dat")).ok()?).ok())
         .unwrap_or_default()
+}
+
+/// Character id and variant: "chara/model_tr/tr0340_artist/…" -> `tr0340`, `artist`
+fn character(path: &str) -> Option<(&str, &str)> {
+    path.strip_suffix(".trmdl")?.split('/').find_map(|p| {
+        let id = p.get(..6).filter(|p| p.starts_with("tr") && p[2..].bytes().all(|b| b.is_ascii_digit()))?;
+        Some((id, p[6..].trim_start_matches('_')))
+    })
+}
+
+/// Trainers by character id, and class names by their internal name.
+fn trainers(fs: &Trpfs) -> Result<(Cast, HashMap<String, String>)> {
+    let language = ["German", "English"]
+        .iter()
+        .find(|l| fs.contains(&format!("message/dat/{l}/common/trname.dat")))
+        .context("no trainer names")?;
+    // Label -> text
+    let table = |name: &str| -> Result<HashMap<String, String>> {
+        let file = |ext| fs.read(&format!("message/dat/{language}/common/{name}.{ext}"));
+        Ok(text::labels(&file("tbl")?)?.into_iter().zip(text::lines(&file("dat")?)?).collect())
+    };
+    let (people, class_names) = (table("trname")?, table("trtype")?);
+    let (mut models, mut classes) = (HashMap::new(), HashMap::new());
+    let data = fs.read("world/data/trainer/trtype/trtype_array.bin")?;
+    for t in flat::root(&data)?.vec(0).tables() {
+        let Some(id) = t.str(0) else { continue };
+        let class = t.str(1).and_then(|l| class_names.get(l)).filter(|c| readable(c)).cloned().unwrap_or_default();
+        // One of the strings names the scene, like "ee340_ee402_tr0170_00".
+        let model = (4..11).filter_map(|i| t.str(i)).find_map(|s| {
+            s.split('_').find(|p| p.len() == 6 && p.starts_with("tr") && p[2..].bytes().all(|b| b.is_ascii_digit()))
+        });
+        if !class.is_empty() {
+            classes.insert(id.to_owned(), class.clone());
+        }
+        models.insert(id.to_owned(), (model.map(str::to_owned), class));
+    }
+    let mut cast = Cast::default();
+    let data = fs.read("world/data/trainer/trdata/trdata_array.bin")?;
+    for t in flat::root(&data)?.vec(0).tables() {
+        let (Some(name), Some(kind)) = (t.str(1).and_then(|l| people.get(l)), t.str(2)) else { continue };
+        if let Some((Some(model), class)) = models.get(kind) {
+            cast.add(model, name, class);
+        }
+    }
+    Ok((cast, classes))
 }
 
 /// Group and display name for a path.

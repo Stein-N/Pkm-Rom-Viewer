@@ -265,6 +265,13 @@ fn main() -> Result<()> {
             }
             println!("{} models, {:.0} MB, largest {} with {:.1} MB, notes {notes:?}", list.len(), total as f32 / 1e6, lib.assets()[largest.1].name, largest.0 as f32 / 1e6);
         }
+        // find <game> <text>: assets with the text in their name or path
+        "find" => {
+            let lib = library::open(Path::new(arg(1)?))?;
+            for a in lib.assets().iter().filter(|a| a.name.contains(&args[2]) || a.path.contains(&args[2])) {
+                println!("{:?} | {} | {} | {}", a.kind, a.group, a.name, a.path);
+            }
+        }
         // tr-grep <arc> <text>...: files containing all texts, by pack
         "tr-grep" => {
             use rayon::prelude::*;
@@ -327,7 +334,7 @@ fn main() -> Result<()> {
                         c.clip.apply(&m.model, c.clip.frames() / 2.0, &mut p);
                         let b = m.model.bounds(&p);
                         // Exploding vertices reveal wrongly decoded tracks.
-                        if lib.platform() == "Switch" && (b.1 - b.0).length() > size * 6.0 { return Ok(Some(format!("clip {} grows {:.1}x", c.name, (b.1 - b.0).length() / size))); }
+                        if lib.platform() != "Nintendo DS" && (b.1 - b.0).length() > size * 6.0 { return Ok(Some(format!("clip {} grows {:.1}x", c.name, (b.1 - b.0).length() / size))); }
                     }
                     Ok(None)
                 }));

@@ -26,3 +26,20 @@ pub fn lines(d: &[u8]) -> Result<Vec<String>> {
         })
         .collect()
 }
+
+/// Labels of the lines of a message file, from the table next to it.
+pub fn labels(d: &[u8]) -> Result<Vec<String>> {
+    if !d.starts_with(b"AHTB") {
+        bail!("not a label table");
+    }
+    let mut at = 8;
+    (0..d.u32_at(4)?)
+        .map(|_| {
+            // Hash, length, text with a closing zero
+            let n = d.u16_at(at + 8)? as usize;
+            let s = String::from_utf8_lossy(d.sub(at + 10, n)?).trim_end_matches('\0').to_owned();
+            at += 10 + n;
+            Ok(s)
+        })
+        .collect()
+}
