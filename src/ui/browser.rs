@@ -115,13 +115,12 @@ impl Browser {
             for row in &self.rows[range] {
                 match row {
                     Row::Group { name, count, open } => {
-                        let label = format!("{} {name}", if *open { "⏷" } else { "⏵" });
-                        if theme::row(ui, false, &label, &count.to_string(), 0.0).clicked() {
+                        if theme::group_row(ui, *open, name, *count).clicked() {
                             toggled = Some(name.clone());
                         }
                     }
                     Row::Asset(i) => {
-                        let r = theme::row(ui, self.selected == Some(*i), &assets[*i].name, "", 14.0);
+                        let r = theme::row(ui, self.selected == Some(*i), &assets[*i].name, "", 24.0);
                         if r.on_hover_text(&assets[*i].path).clicked() {
                             picked = Some(*i);
                         }

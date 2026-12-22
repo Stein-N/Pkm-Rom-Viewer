@@ -36,7 +36,10 @@ impl Camera {
         let radius = ((hi - lo).length() * 0.5).max(1e-3);
         let fit = if aspect < 1.0 { aspect } else { 1.0 };
         let distance = radius / (Self::FOV * 0.5).sin() / fit * 0.92;
-        Self { distance, target: (lo + hi) * 0.5, radius, ..Default::default() }
+        // Look down on flat scenes such as maps.
+        let flat = (hi.y - lo.y) < 0.35 * (hi.x - lo.x).max(hi.z - lo.z);
+        let pitch = if flat { 0.7 } else { 0.2 };
+        Self { distance, target: (lo + hi) * 0.5, radius, pitch, ..Default::default() }
     }
     fn forward(&self) -> Vec3 {
         let (sy, cy) = self.yaw.sin_cos();

@@ -6,7 +6,7 @@ use super::trpfs::Trpfs;
 use crate::bytes::Bytes;
 use crate::scene::*;
 use anyhow::{Context, Result, bail};
-use glam::{EulerRot, Mat4, Quat, Vec3, Vec4};
+use glam::{EulerRot, Mat4, Quat, Vec3};
 use rayon::prelude::*;
 use std::collections::HashMap;
 
@@ -88,7 +88,7 @@ impl Skeleton {
         let (nodes, bones) = (skl.vec(1), skl.vec(2));
         let base = self.names.len();
         let rig_offset = skl.i32(4, 0).max(0) as usize;
-        let mut slots: Vec<(usize, usize, Mat4)> = Vec::new();
+        let mut slots: Vec<(usize, usize)> = Vec::new();
         for i in 0..nodes.len {
             let n = nodes.table(i).context("skeleton node")?;
             let name = n.str(0).unwrap_or_default().to_owned();
@@ -106,13 +106,8 @@ impl Skeleton {
             let bone_idx = n.i32(5, -1);
             let bone = (bone_idx >= 0).then(|| bones.table(bone_idx as usize)).flatten();
             self.rig.scale_compensate.push(bone.is_some_and(|b| b.u8(0, 0) != 0));
-            if let Some(b) = bone {
-                let m = b.table(2);
-                let c = |k: usize, d: Vec4| {
-                    m.and_then(|t| t.floats::<3>(k)).map_or(d, |v| Vec3::from(v).extend(d.w))
-                };
-                let inv = Mat4::from_cols(c(0, Vec4::X), c(1, Vec4::Y), c(2, Vec4::Z), c(3, Vec4::W));
-                slots.push((rig_offset + bone_idx as usize, base + i, inv));
+            if bone.is_some() {
+                slots.push((rig_offset + bone_idx as usize, base + i));
             }
         }
         let need = slots.iter().map(|s| s.0 + 1).max().unwrap_or(0);
@@ -122,8 +117,11 @@ impl Skeleton {
         if self.rig.skin.len() < need {
             self.rig.skin.resize(need, (0, Mat4::IDENTITY));
         }
-        for (slot, joint, inv) in slots {
-            self.rig.skin[slot] = (joint, inv);
+        // Meshes are modeled in the rest pose. The stored bind matrices say
+        // the same, except for a few props where they contradict it.
+        let world = self.rig.world(&self.rest);
+        for (slot, joint) in slots {
+            self.rig.skin[slot] = (joint, world[joint].inverse());
         }
         Ok(())
     }
@@ -239,7 +237,8 @@ fn read_vertices(layout: &Table, streams: flat::Vector) -> Result<(Vec<Vertex>, 
                 _ => {}
             }
         }
-        skinned |= usage == 8;
+        // Bone indices without weights bind each vertex to one bone.
+        skinned |= usage == 7;
     }
     if skinned {
         for v in &mut out {
@@ -263,6 +262,7 @@ fn attribute(d: &[u8], p: usize, format: u32) -> Result<[f32; 4]> {
         43 => (0..4).try_for_each(|i| d.u16_at(p + 2 * i).map(|x| e[i] = half(x)))?,
         48 => (0..2).try_for_each(|i| d.f32_at(p + 4 * i).map(|x| e[i] = x))?,
         51 => (0..3).try_for_each(|i| d.f32_at(p + 4 * i).map(|x| e[i] = x))?,
+        52 => (0..4).try_for_each(|i| d.u32_at(p + 4 * i).map(|x| e[i] = x as f32))?,
         54 => (0..4).try_for_each(|i| d.f32_at(p + 4 * i).map(|x| e[i] = x))?,
         f => bail!("unknown vertex format {f}"),
     }

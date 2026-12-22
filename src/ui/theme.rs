@@ -115,6 +115,39 @@ pub fn toggle(ui: &mut Ui, on: &mut bool, label: &str) -> egui::Response {
     r
 }
 
+/// Play or pause button with a drawn icon, independent of font coverage.
+pub fn play_button(ui: &mut Ui, playing: bool, size: egui::Vec2) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(size, egui::Sense::click());
+    let label = if playing { "Pause" } else { "Abspielen" };
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
+    let fill = if resp.hovered() { ACCENT.gamma_multiply(0.7) } else { ACCENT_DIM };
+    ui.painter().rect_filled(rect, RADIUS, fill);
+    let (c, r) = (rect.center(), rect.height() * 0.24);
+    if playing {
+        for x in [-0.62, 0.62] {
+            let bar = egui::Rect::from_center_size(c + vec2(x * r, 0.0), vec2(r * 0.65, r * 2.0));
+            ui.painter().rect_filled(bar, 1.0, Color32::WHITE);
+        }
+    } else {
+        let points = vec![c + vec2(-0.7 * r, -r), c + vec2(r, 0.0), c + vec2(-0.7 * r, r)];
+        ui.painter().add(egui::Shape::convex_polygon(points, Color32::WHITE, Stroke::NONE));
+    }
+    resp.on_hover_text(format!("{label} (Leertaste)"))
+}
+
+/// List heading that folds and unfolds a group.
+pub fn group_row(ui: &mut Ui, open: bool, label: &str, count: usize) -> egui::Response {
+    let resp = row(ui, false, label, &count.to_string(), 14.0);
+    let c = egui::pos2(resp.rect.left() + 11.0, resp.rect.center().y);
+    let points = if open {
+        vec![c + vec2(-4.0, -2.0), c + vec2(4.0, -2.0), c + vec2(0.0, 3.0)]
+    } else {
+        vec![c + vec2(-2.0, -4.0), c + vec2(3.0, 0.0), c + vec2(-2.0, 4.0)]
+    };
+    ui.painter().add(egui::Shape::convex_polygon(points, MUTED, Stroke::NONE));
+    resp
+}
+
 /// Full-width selectable list row with right-aligned detail text.
 pub fn row(ui: &mut Ui, selected: bool, label: &str, detail: &str, indent: f32) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 26.0), egui::Sense::click());

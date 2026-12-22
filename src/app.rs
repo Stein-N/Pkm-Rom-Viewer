@@ -262,7 +262,7 @@ impl App {
             }
             ui.add_space(8.0);
             ui.horizontal(|ui| {
-                ui.add_space((ui.available_width() - 270.0).max(0.0) / 2.0);
+                ui.add_space((ui.available_width() - 235.0).max(0.0) / 2.0);
                 chosen = chosen.take().or(open_buttons(ui));
             });
         });
@@ -302,7 +302,7 @@ impl App {
                 let close = ctx.clone();
                 ctx.request_screenshot(move |img| {
                     let px = img.pixels().iter().flat_map(|c| c.to_array()).collect();
-                    let [w, h] = img.size().map(|v| v as u32);
+                    let [w, h] = img.resolution().map(|v| v as u32);
                     if let Some(i) = image::RgbaImage::from_raw(w, h, px) {
                         let _ = i.save(&path);
                     }

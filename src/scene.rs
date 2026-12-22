@@ -282,3 +282,20 @@ pub struct NamedClip {
     pub kind: &'static str,
     pub clip: Arc<dyn Clip>,
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn child_ignores_parent_scale_when_compensating() {
+        let joints = [
+            Joint { scale: Vec3::splat(2.0), ..Default::default() },
+            Joint { trans: Vec3::X, ..Default::default() },
+        ];
+        let rig = TreeRig { parents: vec![None, Some(0)], scale_compensate: vec![false, true], skin: Vec::new() };
+        let world = rig.world(&joints);
+        assert!(world[1].transform_point3(Vec3::ZERO).abs_diff_eq(Vec3::X * 2.0, 1e-5));
+        assert!(world[1].transform_vector3(Vec3::X).abs_diff_eq(Vec3::X, 1e-5));
+    }
+}

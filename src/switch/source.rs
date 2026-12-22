@@ -68,7 +68,8 @@ impl SwitchSource {
         }
 
         let mut assets: Vec<Asset> = Vec::new();
-        let mut models: Vec<String> = models.into_iter().collect();
+        // The shared body skeletons have a model file but no geometry.
+        let mut models: Vec<String> = models.into_iter().filter(|m| !m.contains("c_base/model/")).collect();
         models.sort();
         textures.sort();
         for (kind, list) in [(Kind::Model, models), (Kind::Texture, textures)] {

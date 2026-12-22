@@ -283,23 +283,21 @@ fn timeline(ui: &mut Ui, c: &mut Current, main: usize, speed: &mut f32, looping:
     let last = (clip.frames() - 1.0).max(0.0);
     let mut frame = (c.time * clip.fps()).min(last);
     ui.horizontal(|ui| {
-        let icon = if c.playing { "⏸" } else { "▶" };
-        let play = egui::Button::new(egui::RichText::new(icon).size(16.0)).min_size(vec2(36.0, 28.0));
-        if ui.add(play.fill(theme::ACCENT_DIM)).on_hover_text("Leertaste").clicked() {
+        if theme::play_button(ui, c.playing, vec2(40.0, 28.0)).clicked() {
             c.playing = !c.playing;
             if c.playing && frame >= last {
                 c.time = 0.0;
             }
         }
-        let tail = 262.0;
+        let tail = 232.0;
         ui.spacing_mut().slider_width = (ui.available_width() - tail).max(60.0);
         let slider = egui::Slider::new(&mut frame, 0.0..=last.max(0.001)).show_value(false).trailing_fill(true);
         if ui.add(slider).changed() {
             c.time = frame / clip.fps();
             c.playing = false;
         }
-        ui.add_sized([74.0, 20.0], egui::Label::new(theme::muted(format!("{:.0} / {:.0}", frame, last))));
-        theme::toggle(ui, looping, "⟲").on_hover_text("Wiederholen");
+        ui.add_sized([78.0, 20.0], egui::Label::new(theme::muted(format!("{:.0} / {:.0}", frame, last))));
+        theme::toggle(ui, looping, "Schleife");
         let drag = egui::DragValue::new(speed).range(0.05..=4.0).speed(0.01).fixed_decimals(2).suffix("×");
         ui.add_sized([58.0, 26.0], drag).on_hover_text("Geschwindigkeit (ziehen)");
     });

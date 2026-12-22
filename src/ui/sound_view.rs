@@ -111,12 +111,10 @@ impl SoundView {
             });
             ui.add_space(8.0);
             ui.horizontal(|ui| {
-                let icon = if self.playing { "⏸" } else { "▶" };
-                let play = egui::Button::new(egui::RichText::new(icon).size(20.0)).min_size(vec2(56.0, 38.0));
-                if ui.add(play.fill(theme::ACCENT_DIM)).on_hover_text("Leertaste").clicked() {
+                if theme::play_button(ui, self.playing, vec2(56.0, 38.0)).clicked() {
                     self.toggle();
                 }
-                theme::toggle(ui, &mut self.looping, "Wiederholen");
+                theme::toggle(ui, &mut self.looping, "Schleife");
                 ui.separator();
                 if let Ok(p) = &mut self.player {
                     ui.label(theme::muted("Lautstärke"));

@@ -89,9 +89,8 @@ fn main() -> Result<()> {
                 Err(e) => Some(format!("{p}: {e:#}")),
                 Ok(m) => {
                     let untextured = m.materials.iter().filter(|m| m.texture.is_none()).count();
-                    let pose = m.rest_pose();
-                    let far = m.resolve(&pose).palette.iter().filter(|p| !p.abs_diff_eq(glam::Mat4::IDENTITY, 0.02)).count();
-                    (untextured > 0 || far > 0).then(|| format!("~ {p}: {untextured}/{} untextured, {far} bones off", m.materials.len()))
+                    let far = m.resolve(&m.rest_pose()).palette.iter().filter(|p| !p.abs_diff_eq(glam::Mat4::IDENTITY, 0.02)).count();
+                    (untextured + far > 0).then(|| format!("~ {p}: {untextured}/{} untextured, {far} bones off", m.materials.len()))
                 }
             }).collect();
             println!("{} models, {} notes", paths.len(), errors.len());
@@ -211,6 +210,37 @@ fn main() -> Result<()> {
             for c in m.clips.iter().take(12) { println!("  {} [{}] {} frames, {} matches", c.name, c.kind, c.clip.frames(), c.clip.matches(&m.model)); }
             let clip = args.get(4).filter(|c| *c != "-").and_then(|c| m.clips.iter().find(|x| x.name.contains(c.as_str())));
             shoot(&m.model, clip.map(|c| &*c.clip), args.get(5).and_then(|s| s.parse().ok()).unwrap_or(0.0), arg(3)?)?;
+        }
+        // models <game> <every nth>: loads models with clips like the app does
+        "models" => {
+            use rayon::prelude::*;
+            let lib = library::open(Path::new(arg(1)?))?;
+            let n: usize = arg(2)?.parse()?;
+            let list: Vec<usize> = (0..lib.assets().len()).filter(|&i| lib.assets()[i].kind == Kind::Model).step_by(n).collect();
+            let notes: Vec<String> = list.par_iter().filter_map(|&i| {
+                let a = &lib.assets()[i];
+                let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<Option<String>> {
+                    let m = lib.load_model(i, 0)?;
+                    let rest = m.model.bounds(&m.model.rest_pose());
+                    let size = (rest.1 - rest.0).length().max(1e-3);
+                    if m.model.indices.is_empty() { return Ok(Some("no geometry".into())); }
+                    for c in m.clips.iter().filter(|c| c.kind == "Skelett").take(3) {
+                        let mut p = m.model.rest_pose();
+                        c.clip.apply(&m.model, c.clip.frames() / 2.0, &mut p);
+                        let b = m.model.bounds(&p);
+                        // Exploding vertices reveal wrongly decoded tracks.
+                        if lib.platform() == "Switch" && (b.1 - b.0).length() > size * 6.0 { return Ok(Some(format!("clip {} grows {:.1}x", c.name, (b.1 - b.0).length() / size))); }
+                    }
+                    Ok(None)
+                }));
+                match r {
+                    Ok(Ok(x)) => x.map(|x| format!("{} {}: {x}", a.group, a.name)),
+                    Ok(Err(e)) => Some(format!("ERR {} {}: {e:#}", a.group, a.name)),
+                    Err(_) => Some(format!("PANIC {} {}", a.group, a.name)),
+                }
+            }).collect();
+            println!("{} models, {} notes", list.len(), notes.len());
+            notes.iter().take(40).for_each(|n| println!("{n}"));
         }
         // texture <game> <name part> <out>
         "texture" => {
