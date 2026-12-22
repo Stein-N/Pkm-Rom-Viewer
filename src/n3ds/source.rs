@@ -1,0 +1,395 @@
+//! Asset catalog of a Nintendo 3DS game.
+
+use super::bch::{Bch, Kind as Table};
+use super::rom::{Garc, Rom, leaves, package};
+use super::{motion, sound};
+use crate::audio::Sound;
+use crate::bytes::Bytes;
+use crate::library::{Asset, Kind, LoadedModel, Source};
+use crate::scene::{Clip, Model, NamedClip, Pose, Texture};
+use crate::text;
+use anyhow::{Context, Result, bail};
+use rayon::prelude::*;
+use std::collections::HashMap;
+use std::path::Path;
+use std::sync::Arc;
+
+#[derive(Clone, Debug)]
+enum Loc {
+    /// First of the files describing a Pokémon
+    Pokemon(usize, usize),
+    /// ROM file, member, BCH inside the member, model
+    Model(usize, usize, usize, usize),
+    Textures(usize, usize, usize),
+    Stream(usize),
+    /// ROM file, archive member, position and size of a wave
+    Wave(usize, Option<usize>, usize, usize),
+}
+
+pub struct N3dsSource {
+    rom: Rom,
+    assets: Vec<Asset>,
+    locs: Vec<Loc>,
+    /// Texture name -> file, member and BCH holding it
+    textures: HashMap<String, Vec<(usize, usize, usize)>>,
+}
+
+/// Archives of Pokémon Omega Ruby and Alpha Sapphire.
+const ORAS: [(&str, &str); 8] = [
+    ("a/0/2/1", "Charaktere"),
+    ("a/0/2/3", "Gebäude & Objekte"),
+    ("a/0/3/9", "Karten"),
+    ("a/0/1/4", "Karten-Texturen"),
+    ("a/1/3/3", "Trainer (Kampf)"),
+    ("a/1/3/6", "Kampfhintergründe"),
+    ("a/1/5/2", "Attacken-Effekte"),
+    ("a/1/6/9", "Zwischensequenzen"),
+];
+const POKEMON: &str = "a/0/0/8";
+const CRIES: &str = "a/1/0/0";
+/// Files per Pokémon after the first three shared ones.
+const STRIDE: usize = 8;
+const SHARED: usize = 3;
+
+#[derive(Default)]
+struct Found {
+    assets: Vec<(Asset, Loc)>,
+    textures: Vec<(String, (usize, usize, usize))>,
+}
+
+impl N3dsSource {
+    pub fn open(path: &Path) -> Result<Self> {
+        let rom = Rom::open(path)?;
+        let oras = ["ECRA", "ECLA"].iter().any(|c| rom.code.ends_with(c));
+        let species = if oras { species_names(&rom) } else { Vec::new() };
+        let found: Vec<Found> =
+            (0..rom.files.len()).into_par_iter().map(|i| scan(&rom, i, oras, &species)).collect();
+        let (mut assets, mut locs) = (Vec::new(), Vec::new());
+        let mut textures: HashMap<String, Vec<_>> = HashMap::new();
+        for f in found {
+            for (a, l) in f.assets {
+                assets.push(a);
+                locs.push(l);
+            }
+            for (n, at) in f.textures {
+                textures.entry(n).or_default().push(at);
+            }
+        }
+        Ok(Self { rom, assets, locs, textures })
+    }
+
+    fn member<T>(&self, file: usize, member: usize, f: impl FnOnce(&[&[u8]]) -> Result<T>) -> Result<T> {
+        let data = self.rom.data(file);
+        let unpacked = match Garc::parse(data) {
+            Ok(g) => g.get(member),
+            Err(_) => data.into(),
+        };
+        let mut parts = Vec::new();
+        leaves(&unpacked, &mut parts);
+        f(&parts)
+    }
+
+    /// A texture stored outside the model, preferably in the same archive.
+    fn external(&self, name: &str, near: (usize, usize)) -> Option<Texture> {
+        let at = self.textures.get(name)?.iter().min_by_key(|a| (a.0 != near.0, a.1.abs_diff(near.1)))?;
+        self.member(at.0, at.1, |parts| {
+            let b = Bch::parse(parts.get(at.2).context("texture file")?)?;
+            b.texture(b.texture_names().iter().position(|n| n == name).context("texture")?)
+        })
+        .ok()
+    }
+
+    fn pokemon(&self, file: usize, first: usize, variant: usize) -> Result<LoadedModel> {
+        let g = Garc::parse(self.rom.data(file))?;
+        let members: Vec<_> = (0..STRIDE).into_par_iter().map(|i| g.get(first + i)).collect();
+        let mut sets = Vec::new();
+        for i in [2 + variant.min(1), 4] {
+            let mut parts = Vec::new();
+            leaves(&members[i], &mut parts);
+            sets.extend(parts.into_iter().filter_map(|p| Bch::parse(p).ok()));
+        }
+        let mut find = |name: &str| {
+            sets.iter().find_map(|b| b.texture(b.texture_names().iter().position(|n| n == name)?).ok())
+        };
+        let mut parts = Vec::new();
+        leaves(&members[0], &mut parts);
+        // The first model is the detailed one, the second its shadow.
+        let bch = parts.iter().filter(|p| p.magic(b"BCH")).find_map(|p| Bch::parse(p).ok()).context("no model")?;
+        let model = bch.model(0, &mut find)?;
+        let mut clips = Vec::new();
+        for (i, member) in members.iter().enumerate().skip(1) {
+            match package(member) {
+                Some((_, parts)) if parts.first().is_some_and(|p| motion::is_pack(p)) => {
+                    clips.extend(motion_set(&parts, &model));
+                }
+                _ => {
+                    let mut parts = Vec::new();
+                    leaves(member, &mut parts);
+                    clips.extend(collect_clips(&parts, &model, &format!("extra{i}_")));
+                }
+            }
+        }
+        Ok(LoadedModel { model, clips, variants: vec!["Normal".into(), "Schillernd".into()] })
+    }
+}
+
+/// Several clips that always play together.
+struct Joined(Vec<Box<dyn Clip>>);
+
+impl Clip for Joined {
+    fn frames(&self) -> f32 {
+        self.0.first().map_or(1.0, |c| c.frames())
+    }
+    fn fps(&self) -> f32 {
+        30.0
+    }
+    fn apply(&self, model: &Model, frame: f32, pose: &mut Pose) {
+        for c in &self.0 {
+            c.apply(model, frame.min(c.frames()), pose);
+        }
+    }
+    fn matches(&self, model: &Model) -> usize {
+        self.0.iter().map(|c| c.matches(model)).sum()
+    }
+}
+
+/// Animations of a Pokémon: a pack of motions, a table, then four lists with
+/// one slot per motion for visibility, face, face (shiny) and sound cues.
+fn motion_set(parts: &[&[u8]], model: &Model) -> Vec<NamedClip> {
+    let slots = parts.len().saturating_sub(2) / 4;
+    let mut out = Vec::new();
+    for (i, m) in motion::pack(parts[0]).unwrap_or_default() {
+        let mut clips: Vec<Box<dyn Clip>> = vec![Box::new(m)];
+        let mut name = None;
+        if i < slots {
+            for list in 0..2 {
+                let found = Bch::parse(parts[2 + list * slots + i]).map(|b| b.clips()).unwrap_or_default();
+                for (n, c) in found {
+                    // "pm0006_00_ba10_waitA01" without the model's name
+                    name = name.or_else(|| n.splitn(3, '_').nth(2).filter(|_| list == 1).map(str::to_owned));
+                    clips.push(Box::new(c));
+                }
+            }
+        }
+        let clip = Joined(clips);
+        if clip.matches(model) > 0 {
+            let name = name.unwrap_or_else(|| format!("motion_{i:02}"));
+            out.push(NamedClip { name, kind: "Skelett", clip: Arc::new(clip) });
+        }
+    }
+    out
+}
+
+/// Every animation in `parts` that fits the model.
+fn collect_clips(parts: &[&[u8]], model: &Model, prefix: &str) -> Vec<NamedClip> {
+    let mut out = Vec::new();
+    for p in parts {
+        if motion::is_pack(p) {
+            for (i, m) in motion::pack(p).unwrap_or_default() {
+                out.push(NamedClip { name: format!("{prefix}{i:02}"), kind: "Skelett", clip: Arc::new(m) });
+            }
+        } else if p.magic(b"BCH") {
+            for (n, c) in Bch::parse(p).map(|b| b.clips()).unwrap_or_default() {
+                out.push(NamedClip { name: format!("{prefix}{n}"), kind: c.kind(), clip: Arc::new(c) });
+            }
+        }
+    }
+    out.retain(|c| c.clip.matches(model) > 0);
+    let mut seen: HashMap<String, usize> = HashMap::new();
+    for c in &mut out {
+        let n = seen.entry(format!("{}{}", c.name, c.kind)).or_insert(0);
+        *n += 1;
+        if *n > 1 {
+            c.name = format!("{} ({n})", c.name);
+        }
+    }
+    out
+}
+
+fn species_names(rom: &Rom) -> Vec<String> {
+    // One text archive per language; German comes first if it is present.
+    let lists = ["a/0/7/6", "a/0/7/3"].iter().filter_map(|p| rom.find(p));
+    lists
+        .flat_map(|f| {
+            let g = Garc::parse(rom.data(f)).ok();
+            (0..g.as_ref().map_or(0, |g| g.members.len())).filter_map(move |i| text::lines(&g.as_ref()?.get(i)).ok())
+        })
+        .find(|l| l.len() > 700 && matches!((l[1].as_str(), l[2].as_str()), ("Bisasam", "Bisaknosp") | ("Bulbasaur", "Ivysaur")))
+        .unwrap_or_default()
+}
+
+fn scan(rom: &Rom, file: usize, oras: bool, species: &[String]) -> Found {
+    let mut out = Found::default();
+    let (path, data) = (&rom.files[file].path, rom.data(file));
+    let mut add = |kind, group: &str, name: String, path: String, loc| {
+        out.assets.push((Asset { kind, group: group.into(), name, path }, loc));
+    };
+    if data.magic(b"CSTM") {
+        let stem = path.rsplit('/').next().unwrap_or(path).split('.').next().unwrap_or(path);
+        let group = if stem.starts_with("bgm") { "Musik" } else { "Jingles" };
+        add(Kind::Sound, group, stem.into(), path.clone(), Loc::Stream(file));
+        return out;
+    }
+    if data.magic(b"CSAR") {
+        for (i, (at, n)) in sound::waves(data).into_iter().enumerate() {
+            add(Kind::Sound, "Effekte", format!("Effekt {i:04}"), path.clone(), Loc::Wave(file, None, at, n));
+        }
+        return out;
+    }
+    let Ok(g) = Garc::parse(data) else { return out };
+    if oras && path == POKEMON {
+        let count = g.members.len().saturating_sub(SHARED) / STRIDE;
+        let names: Vec<_> = (0..count)
+            .into_par_iter()
+            .map(|i| {
+                let d = g.get(SHARED + STRIDE * i);
+                let mut parts = Vec::new();
+                leaves(&d, &mut parts);
+                parts.iter().find_map(|p| Bch::parse(p).ok()?.model_names().into_iter().next())
+            })
+            .collect();
+        for (i, internal) in names.into_iter().enumerate() {
+            let internal = internal.unwrap_or_default();
+            let mut numbers = internal.trim_start_matches("pm").split('_').map_while(|n| n.parse::<usize>().ok());
+            let (id, form) = (numbers.next(), numbers.next().unwrap_or(0));
+            let known = id.and_then(|i| Some((i, species.get(i).filter(|n| !n.is_empty())?)));
+            let name = match known {
+                Some((i, n)) if form > 0 => format!("{i:04} {n} · Form {form}"),
+                Some((i, n)) => format!("{i:04} {n}"),
+                None => format!("{i:04} {internal}"),
+            };
+            let first = SHARED + STRIDE * i;
+            add(Kind::Model, "Pokémon", name, format!("{path}#{first}"), Loc::Pokemon(file, first));
+        }
+        return out;
+    }
+    let group = ORAS
+        .iter()
+        .find(|(p, _)| oras && p == path)
+        .map_or_else(|| format!("Archiv {path}"), |(_, n)| (*n).to_owned());
+    let mut cries = 0;
+    let members: Vec<_> = (0..g.members.len())
+        .into_par_iter()
+        .map(|m| {
+            let d = g.get(m);
+            let mut parts = Vec::new();
+            leaves(&d, &mut parts);
+            let mut found = Vec::new();
+            for (e, p) in parts.iter().enumerate() {
+                if p.magic(b"CWAR") {
+                    found.push((e, Vec::new(), Vec::new(), sound::waves(p).into_iter().map(|(a, n)| {
+                        // Position inside the whole member
+                        (p.as_ptr() as usize - d.as_ptr() as usize + a, n)
+                    }).collect()));
+                } else if p.magic(b"BCH") {
+                    if let Ok(b) = Bch::parse(p) {
+                        if b.count(Table::Model) + b.count(Table::Texture) > 0 {
+                            found.push((e, b.model_names(), b.texture_names(), Vec::new()));
+                        }
+                    }
+                }
+            }
+            found
+        })
+        .collect();
+    for (m, found) in members.into_iter().enumerate() {
+        for (e, models, textures, waves) in found {
+            let at = format!("{path}#{m}.{e}");
+            for (i, n) in models.iter().enumerate() {
+                add(Kind::Model, &group, format!("{m:04} {n}"), at.clone(), Loc::Model(file, m, e, i));
+            }
+            if models.is_empty() && !textures.is_empty() {
+                add(Kind::Texture, &group, format!("{m:04} {}", textures[0]), at.clone(), Loc::Textures(file, m, e));
+            }
+            out.textures.extend(textures.into_iter().map(|n| (n, (file, m, e))));
+            if !waves.is_empty() {
+                cries += 1;
+            }
+            let count = waves.len();
+            for (i, (a, n)) in waves.into_iter().enumerate() {
+                let name = species.get(cries).filter(|_| oras && path == CRIES && cries < species.len());
+                let mut label = name.map_or_else(|| format!("Ruf {cries:04}"), |n| format!("{cries:04} {n}"));
+                if count > 1 {
+                    label += &format!(" ({})", i + 1);
+                }
+                add(Kind::Sound, "Pokémon-Rufe", label, at.clone(), Loc::Wave(file, Some(m), a, n));
+            }
+        }
+    }
+    out
+}
+
+impl Source for N3dsSource {
+    fn unit(&self) -> f32 {
+        // The games work in centimeters.
+        0.01
+    }
+    fn title(&self) -> String {
+        if self.rom.title.is_empty() { self.rom.code.clone() } else { self.rom.title.clone() }
+    }
+    fn platform(&self) -> &'static str {
+        "Nintendo 3DS"
+    }
+    fn assets(&self) -> &[Asset] {
+        &self.assets
+    }
+
+    fn load_model(&self, asset: usize, variant: usize) -> Result<LoadedModel> {
+        match *self.locs.get(asset).context("asset")? {
+            Loc::Pokemon(file, first) => self.pokemon(file, first, variant),
+            Loc::Model(file, member, part, index) => self.member(file, member, |parts| {
+                let own: Vec<Bch> = parts.iter().filter_map(|p| Bch::parse(p).ok()).collect();
+                let mut find = |name: &str| {
+                    own.iter()
+                        .find_map(|b| b.texture(b.texture_names().iter().position(|n| n == name)?).ok())
+                        .or_else(|| self.external(name, (file, member)))
+                };
+                let bch = Bch::parse(parts.get(part).context("model file")?)?;
+                let model = bch.model(index, &mut find)?;
+                let clips = collect_clips(parts, &model, "Bewegung ");
+                Ok(LoadedModel { model, clips, variants: Vec::new() })
+            }),
+            _ => bail!("not a model"),
+        }
+    }
+
+    fn load_textures(&self, asset: usize) -> Result<Vec<Texture>> {
+        let Some(&Loc::Textures(file, member, part)) = self.locs.get(asset) else { bail!("not a texture") };
+        self.member(file, member, |parts| {
+            let b = Bch::parse(parts.get(part).context("texture file")?)?;
+            (0..b.count(Table::Texture)).map(|i| b.texture(i)).collect()
+        })
+    }
+
+    fn load_sound(&self, asset: usize) -> Result<Sound> {
+        match *self.locs.get(asset).context("asset")? {
+            Loc::Stream(file) => sound::decode(self.rom.data(file)),
+            Loc::Wave(file, member, at, n) => {
+                let data = self.rom.data(file);
+                match member {
+                    Some(m) => sound::decode(Garc::parse(data)?.get(m).sub(at, n)?),
+                    None => sound::decode(data.sub(at, n)?),
+                }
+            }
+            _ => bail!("not a sound"),
+        }
+    }
+}
+
+/// Exposed for the probe tool.
+pub fn describe(d: &[u8], depth: usize) -> String {
+    let pad = "  ".repeat(depth);
+    if let Some((magic, parts)) = package(d) {
+        let inner: String = parts.iter().map(|p| describe(p, depth + 1)).collect();
+        return format!("{pad}{magic} {}\n{inner}", parts.len());
+    }
+    if let Ok(b) = Bch::parse(d) {
+        let clips: Vec<_> = b.clips().into_iter().map(|c| format!("{} [{}]", c.0, c.1.kind())).collect();
+        return format!("{pad}BCH models {:?} textures {:?} clips {clips:?}\n", b.model_names(), b.texture_names());
+    }
+    if motion::is_pack(d) {
+        let n = motion::pack(d).map(|p| p.len().to_string()).unwrap_or_else(|e| format!("{e:#}"));
+        return format!("{pad}motions {n}\n");
+    }
+    format!("{pad}{} bytes {:02x?}\n", d.len(), &d[..d.len().min(8)])
+}

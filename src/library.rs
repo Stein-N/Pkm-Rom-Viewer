@@ -1,6 +1,7 @@
 //! Common interface to the assets of an opened game.
 
 use crate::audio::Sound;
+use crate::n3ds::source::N3dsSource;
 use crate::nds::source::NdsSource;
 use crate::scene::{Model, NamedClip, Texture};
 use crate::switch::source::SwitchSource;
@@ -42,13 +43,14 @@ pub trait Source: Send + Sync {
     fn load_sound(&self, asset: usize) -> Result<Sound>;
 }
 
-/// Opens an `.nds` ROM or an extracted Switch game directory.
+/// Opens an NDS or 3DS ROM or an extracted Switch game directory.
 pub fn open(path: &Path) -> Result<Box<dyn Source>> {
     if path.is_dir() {
         return Ok(Box::new(SwitchSource::open(path)?));
     }
     match path.extension().and_then(|e| e.to_str()).map(str::to_lowercase).as_deref() {
         Some("nds" | "srl") => Ok(Box::new(NdsSource::open(path)?)),
+        Some("cia" | "3ds" | "cci" | "cxi" | "app") => Ok(Box::new(N3dsSource::open(path)?)),
         Some("trpfd" | "trpfs") => {
             let dir = path.parent().and_then(|p| p.parent()).unwrap_or(path);
             Ok(Box::new(SwitchSource::open(dir)?))
@@ -59,6 +61,9 @@ pub fn open(path: &Path) -> Result<Box<dyn Source>> {
         _ => bail!("Unbekanntes Dateiformat"),
     }
 }
+
+/// Extensions recognized when looking for games.
+const ROMS: [&str; 5] = ["nds", "cia", "3ds", "cci", "cxi"];
 
 /// Finds games below `dir`, e.g. in a `roms` folder next to the program.
 pub fn discover(dir: &Path) -> Vec<PathBuf> {
@@ -75,7 +80,7 @@ pub fn discover(dir: &Path) -> Vec<PathBuf> {
                 if depth < 3 {
                     stack.push((p, depth + 1));
                 }
-            } else if p.extension().is_some_and(|e| e.eq_ignore_ascii_case("nds")) {
+            } else if p.extension().is_some_and(|e| ROMS.iter().any(|r| e.eq_ignore_ascii_case(r))) {
                 found.push(p);
             }
         }

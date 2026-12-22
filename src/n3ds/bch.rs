@@ -1,0 +1,1017 @@
+//! BCH, the binary CTR H3D format of Nintendo's 3DS SDK: models, textures and
+//! animations. Geometry and textures are described by GPU command lists.
+//! The layout follows the documentation of the public domain SPICA project.
+
+use super::combiner::{Combiner, Unit, rgba};
+use crate::bytes::Bytes;
+use crate::scene::*;
+use anyhow::{Context, Result, bail};
+use glam::{EulerRot, Mat3, Mat4, Quat, Vec3};
+use std::collections::HashMap;
+
+/// A BCH file with all pointers made absolute.
+pub struct Bch {
+    d: Vec<u8>,
+    contents: usize,
+    commands: std::ops::Range<usize>,
+}
+
+/// Content tables in file order.
+#[derive(Clone, Copy)]
+pub enum Kind {
+    Model = 0,
+    Texture = 3,
+    Skeletal = 8,
+    Material = 9,
+    Visibility = 10,
+}
+
+impl Bch {
+    pub fn parse(src: &[u8]) -> Result<Self> {
+        if !src.magic(b"BCH\0") {
+            bail!("not a BCH file");
+        }
+        let version = src.u8_at(4)?;
+        let ext = version >= 0x21;
+        if version < 0x20 {
+            bail!("BCH version {version:#x} is not supported");
+        }
+        let at = |i: usize| src.u32_at(8 + 4 * i).map(|v| v as usize);
+        let (contents, strings, commands, raw) = (at(0)?, at(1)?, at(2)?, at(3)?);
+        let (raw_ext, reloc, sizes) = if ext { (at(4)?, at(5)?, 6) } else { (0, at(4)?, 5) };
+        let command_len = at(sizes + 2)?;
+        let reloc_len = at(sizes + if ext { 5 } else { 4 })?;
+        let mut d = src.to_vec();
+        for i in 0..reloc_len / 4 {
+            let v = src.u32_at(reloc + 4 * i)?;
+            let (mut p, target, source) = ((v & 0x1FF_FFFF) as usize, v >> 25 & 15, v >> 29);
+            if target != 1 {
+                p *= 4;
+            }
+            let base = match source {
+                0 => contents,
+                1 => strings,
+                2 | 3 => commands,
+                _ => continue,
+            };
+            let (add, wide) = match target {
+                0 => (contents, false),
+                1 => (strings, false),
+                2 | 3 => (commands, false),
+                4..=6 | 8 => (raw, false),
+                7 => (raw, true),
+                9..=11 | 13 => (raw_ext, false),
+                12 => (raw_ext, true),
+                _ => continue,
+            };
+            let p = base + p;
+            // The top bit marks 16-bit index buffers.
+            let new = (d.u32_at(p)?.wrapping_add(add as u32)) | if wide { 1 << 31 } else { 0 };
+            d[p..p + 4].copy_from_slice(&new.to_le_bytes());
+        }
+        Ok(Self { d, contents, commands: commands..commands + command_len })
+    }
+
+    fn ptr(&self, p: usize) -> Result<usize> {
+        Ok(self.d.u32_at(p)? as usize)
+    }
+    fn string(&self, p: usize) -> Result<String> {
+        let at = self.ptr(p)?;
+        if at == 0 {
+            return Ok(String::new());
+        }
+        let s = self.d.get(at..).context("string")?;
+        let end = s.iter().take(256).position(|&b| b == 0).unwrap_or(0);
+        Ok(String::from_utf8_lossy(&s[..end]).into_owned())
+    }
+    fn vec3(&self, p: usize) -> Result<Vec3> {
+        Ok(Vec3::new(self.d.f32_at(p)?, self.d.f32_at(p + 4)?, self.d.f32_at(p + 8)?))
+    }
+
+    pub fn count(&self, kind: Kind) -> usize {
+        self.d.u32_at(self.contents + 12 * kind as usize + 4).unwrap_or(0).min(4096) as usize
+    }
+    fn entry(&self, kind: Kind, i: usize) -> Result<usize> {
+        if i >= self.count(kind) {
+            bail!("no such entry");
+        }
+        self.ptr(self.ptr(self.contents + 12 * kind as usize)? + 4 * i)
+    }
+
+    pub fn model_names(&self) -> Vec<String> {
+        (0..self.count(Kind::Model)).filter_map(|i| self.string(self.entry(Kind::Model, i).ok()? + 132).ok()).collect()
+    }
+    pub fn texture_names(&self) -> Vec<String> {
+        (0..self.count(Kind::Texture)).filter_map(|i| self.string(self.entry(Kind::Texture, i).ok()? + 28).ok()).collect()
+    }
+
+    fn commands(&self, p: usize) -> Result<Vec<(u32, u32)>> {
+        let (at, words) = (self.ptr(p)?, self.d.u32_at(p + 4)? as usize);
+        commands(self.d.sub(at, words * 4)?)
+    }
+
+    // ------------------------------------------------------------ textures
+
+    pub fn texture(&self, i: usize) -> Result<Texture> {
+        let e = self.entry(Kind::Texture, i)?;
+        let name = self.string(e + 28)?;
+        let (mut size, mut at) = (0, 0);
+        for (reg, v) in self.commands(e)? {
+            match reg {
+                0x82 => size = v,
+                0x85 => at = v as usize,
+                _ => {}
+            }
+        }
+        let (w, h) = ((size >> 16 & 0x7FF) as usize, (size & 0x7FF) as usize);
+        if w == 0 || h == 0 || w % 8 != 0 || h % 8 != 0 {
+            bail!("{name}: size {w}x{h}");
+        }
+        let format = self.d.u8_at(e + 24)?;
+        let (rgba, label) = decode_texture(self.d.get(at..).context("texture data")?, w, h, format)?;
+        Ok(Texture { name, width: w as u32, height: h as u32, rgba, format: label.into() })
+    }
+
+    // -------------------------------------------------------------- models
+
+    /// `find` supplies textures that are stored elsewhere.
+    pub fn model(&self, i: usize, find: &mut dyn FnMut(&str) -> Option<Texture>) -> Result<Model> {
+        let m = self.entry(Kind::Model, i)?;
+        let name = self.string(m + 132)?;
+
+        let (bones, n) = (self.ptr(m + 112)?, self.d.u32_at(m + 116)?.min(1024) as usize);
+        let (mut joint_names, mut rest) = (Vec::new(), Vec::new());
+        let mut rig = TreeRig::default();
+        for b in (0..n).map(|k| bones + 100 * k) {
+            let r = self.vec3(b + 20)?;
+            let rot = Quat::from_euler(EulerRot::ZYX, r.z, r.y, r.x);
+            let parent = self.d.i16_at(b + 4)?;
+            joint_names.push(self.string(b + 92)?);
+            rest.push(Joint::new(self.vec3(b + 8)?, rot, self.vec3(b + 32)?));
+            rig.parents.push((parent >= 0 && (parent as usize) < n).then_some(parent as usize));
+            rig.scale_compensate.push(self.d.u32_at(b)? >> 22 & 1 != 0);
+        }
+        // Slots 0..n deform vertices given in the rest pose, n..2n move
+        // vertices given in the space of a bone.
+        let world = rig.world(&rest);
+        let inverse = |m: &Mat4| if m.determinant().abs() > 1e-12 { m.inverse() } else { Mat4::IDENTITY };
+        rig.skin = world.iter().enumerate().map(|(j, m)| (j, inverse(m))).collect();
+        rig.skin.extend((0..n).map(|j| (j, Mat4::IDENTITY)));
+
+        let mut known: HashMap<String, Option<Texture>> = HashMap::new();
+        let mut get = |name: &str| known.entry(name.to_owned()).or_insert_with(|| find(name)).clone();
+        let (list, count) = (self.ptr(m + 52)?, self.d.u32_at(m + 56)?.min(1024) as usize);
+        let (mut materials, mut textures) = (Vec::new(), Vec::new());
+        let mut vertex_colors = Vec::new();
+        for k in 0..count {
+            let (mut material, image, colored) = self.material(list + 44 * k, &mut get)?;
+            if let Some(t) = image {
+                // Materials often differ only in their lighting.
+                let same = |x: &Texture| x.name == t.name && x.rgba == t.rgba;
+                material.texture = Some(textures.iter().position(same).unwrap_or_else(|| {
+                    textures.push(t);
+                    textures.len() - 1
+                }));
+            }
+            materials.push(material);
+            vertex_colors.push(colored);
+        }
+        if materials.is_empty() {
+            materials.push(Material::default());
+        }
+
+        let node_names = self.names(self.ptr(m + 140)?).unwrap_or_default();
+        let (list, count) = (self.ptr(m + 64)?, self.d.u32_at(m + 68)?.min(4096) as usize);
+        let mut out = Model {
+            name, vertices: Vec::new(), indices: Vec::new(), meshes: Vec::new(), materials, textures, joint_names,
+            rest, rig: Rig::Tree(rig),
+        };
+        for k in 0..count {
+            self.mesh(list + 56 * k, n, &node_names, &mut out).with_context(|| format!("mesh {k}"))?;
+        }
+        for m in &out.meshes {
+            if vertex_colors.get(m.material) == Some(&false) {
+                for &i in &out.indices[m.indices.start as usize..m.indices.end as usize] {
+                    out.vertices[i as usize].color = [1.0; 4];
+                }
+            }
+        }
+        // Fully solid textures need no blending.
+        for m in &mut out.materials {
+            let clear = |t: usize| out.textures[t].rgba.chunks_exact(4).any(|p| p[3] < 250);
+            if m.alpha != Alpha::Opaque && !m.texture.is_some_and(clear) && m.color[3] > 0.99 {
+                m.alpha = Alpha::Opaque;
+            }
+        }
+        Ok(out)
+    }
+
+    /// Names stored in a Patricia tree, in index order.
+    fn names(&self, tree: usize) -> Result<Vec<String>> {
+        let (mut out, mut last, mut i) = (Vec::new(), 0, 0);
+        while tree != 0 && i <= last && i < 4096 {
+            let node = tree + 12 * i;
+            last = last.max(self.d.u16_at(node + 4)? as usize).max(self.d.u16_at(node + 6)? as usize);
+            if i > 0 {
+                out.push(self.string(node + 8)?);
+            }
+            i += 1;
+        }
+        Ok(out)
+    }
+
+    /// Returns the material, its flattened texture and whether vertex colors
+    /// contribute.
+    fn material(
+        &self, p: usize, get: &mut dyn FnMut(&str) -> Option<Texture>,
+    ) -> Result<(Material, Option<Texture>, bool)> {
+        let params = self.ptr(p)?;
+        let mapper = self.ptr(p + 24)?;
+        let wrap = |v: u8| match v {
+            0 | 1 => Wrap::Clamp,
+            2 => Wrap::Repeat,
+            _ => Wrap::Mirror,
+        };
+        let mut images: [Option<Texture>; 3] = [None, None, None];
+        let (mut uvs, mut wraps) = ([UvTransform::default(); 3], [[Wrap::Repeat; 2]; 3]);
+        for i in 0..3 {
+            let name = self.string(p + 28 + 4 * i)?;
+            let c = params + 12 + 24 * i;
+            uvs[i] = texture_matrix(
+                self.d.u8_at(c + 1)?,
+                [self.d.f32_at(c + 4)?, self.d.f32_at(c + 8)?],
+                self.d.f32_at(c + 12)?,
+                [self.d.f32_at(c + 16)?, self.d.f32_at(c + 20)?],
+            );
+            wraps[i] = [1, 2].map(|o| wrap(self.d.u8_at(mapper + 16 * i + o).unwrap_or(2)));
+            // Reflections and projected shadows have no place in the image.
+            let mapped = self.d.u8_at(c + 2)? == 0;
+            if mapped && !name.is_empty() {
+                images[i] = get(&name);
+            }
+        }
+        let mut m = Material { name: self.string(p + 40)?, cull: Cull::None, ..Default::default() };
+        let mut combiner = Combiner::default();
+        // The render state is a command list whose position depends on the
+        // converter version, so look for the first pointer to one.
+        let state = (164..240).step_by(4).map(|o| params + o).find(|&o| {
+            let at = self.d.u32_at(o).unwrap_or(0) as usize;
+            self.commands.contains(&at) && self.d.u32_at(o + 4).is_ok_and(|n| n > 0 && n < 4096)
+        });
+        let (mut test, mut blend, mut op) = (0, 0, 0);
+        for (reg, v) in state.map(|o| self.commands(o)).transpose()?.unwrap_or_default() {
+            match reg {
+                0x40 => {
+                    m.cull = match v & 3 {
+                        1 => Cull::Front,
+                        2 => Cull::Back,
+                        _ => Cull::None,
+                    }
+                }
+                0xC0..=0xFF => combiner.register(reg, v),
+                0x100 => op = v,
+                0x101 => blend = v,
+                0x104 => test = v,
+                _ => {}
+            }
+        }
+        // Source and destination color factors other than one and zero.
+        let blends = op >> 8 & 1 != 0 && (blend >> 16 & 0xFF) != 0x01;
+        m.alpha = match (blends, test & 1 != 0) {
+            (true, _) => Alpha::Blend,
+            (_, true) => Alpha::Mask,
+            _ => Alpha::Opaque,
+        };
+        // Constant colors are assigned to stages in the word before the
+        // polygon offset, which precedes the command list.
+        if let Some(o) = state {
+            let assigned = self.d.u32_at(o - 8)?;
+            for stage in 0..6 {
+                let slot = match assigned >> (4 * stage) & 15 {
+                    n @ 0..=5 => 5 + n,
+                    n @ 6..=10 => n - 6,
+                    _ => continue,
+                };
+                combiner.set_constant(stage, rgba(self.d.u32_at(params + 88 + 4 * slot as usize)?));
+            }
+        }
+        let main = (0..3).find(|&i| images[i].is_some() && combiner.uses_unit(i));
+        let main = main.or_else(|| (0..3).find(|&i| images[i].is_some()));
+        let mut baked = None;
+        if let Some(i) = main {
+            (m.unit, m.uv, m.wrap) = (i, uvs[i], wraps[i]);
+            let unit = |i: usize| images[i].as_ref().map(|image| Unit { image, wrap: wraps[i], uv: uvs[i] });
+            baked = combiner.bake(&[unit(0), unit(1), unit(2)], i);
+        }
+        if m.alpha == Alpha::Opaque {
+            baked.iter_mut().for_each(|t| t.rgba.chunks_exact_mut(4).for_each(|p| p[3] = 255));
+        }
+        Ok((m, baked, combiner.uses_vertex_color()))
+    }
+
+    fn mesh(&self, p: usize, bones: usize, nodes: &[String], out: &mut Model) -> Result<()> {
+        let material = (self.d.u16_at(p)? as usize).min(out.materials.len() - 1);
+        let node = self.d.u16_at(p + 4)? as usize;
+        let unit = out.materials[material].unit as u64;
+        let name = nodes.get(node).cloned().unwrap_or_else(|| format!("mesh_{node}"));
+
+        let (mut address, mut formats, mut layout, mut order) = (0usize, 0u64, 0u64, 0u64);
+        let (mut stride, mut total) = (0usize, 0usize);
+        let mut fixed = [[0u32; 3]; 16];
+        let mut slot = 0usize;
+        let mut uniforms = Uniforms::default();
+        for (reg, v) in self.commands(p + 8)? {
+            match reg {
+                0x201 => formats |= v as u64,
+                0x202 => formats |= (v as u64) << 32,
+                0x203 => address = v as usize,
+                0x204 => layout |= v as u64,
+                0x205 => {
+                    layout |= (v as u64 & 0xFFFF) << 32;
+                    stride = (v >> 16 & 0xFF) as usize;
+                }
+                0x232 => slot = (v & 15) as usize,
+                0x233..=0x235 => fixed[slot][reg as usize - 0x233] = v,
+                0x242 => total = (v & 15) as usize + 1,
+                0x2BB => order |= v as u64,
+                0x2BC => order |= (v as u64) << 32,
+                _ => uniforms.command(reg, v),
+            }
+        }
+        if stride == 0 {
+            return Ok(());
+        }
+        let (scale0, scale1, shift) = (uniforms.v[7], uniforms.v[8], uniforms.v[6]);
+        /// Vertex attribute: meaning, data type, element count and scale.
+        struct Attribute {
+            name: u64,
+            format: u64,
+            n: usize,
+            scale: f32,
+        }
+        let (mut attributes, mut constant) = (Vec::new(), Vec::new());
+        for i in 0..total {
+            if formats >> (48 + i) & 1 != 0 {
+                constant.push((order >> (4 * i) & 15, float24(fixed[i])));
+                continue;
+            }
+            let k = layout >> (4 * i) & 15;
+            let (name, f) = (order >> (4 * k) & 15, formats >> (4 * k) & 15);
+            let scale = match name {
+                0..=3 => scale0[name as usize],
+                4..=6 => scale1[name as usize - 4],
+                8 => scale1[3],
+                _ => 1.0,
+            };
+            attributes.push(Attribute { name, format: f & 3, n: (f >> 2) as usize + 1, scale });
+        }
+
+        let (list, count) = (self.ptr(p + 16)?, self.d.u32_at(p + 20)?.min(1024) as usize);
+        for s in (0..count).map(|k| list + 52 * k) {
+            let smooth = self.d.u8_at(s)? == 1;
+            let table = (0..20).map(|i| self.d.u16_at(s + 4 + 2 * i)).collect::<Result<Vec<_>>>()?;
+            let (mut at, mut n, mut mode) = (0u32, 0usize, 0);
+            for (reg, v) in self.commands(s + 44)? {
+                match reg {
+                    0x227 => at = v,
+                    0x228 => n = v as usize,
+                    0x25E => mode = v >> 8 & 3,
+                    _ => {}
+                }
+            }
+            let (wide, at) = (at >> 31 != 0, (at & 0x7FFF_FFFF) as usize);
+            let raw = (0..n)
+                .map(|i| {
+                    Ok(if wide { self.d.u16_at(at + 2 * i)? as u32 } else { self.d.u8_at(at + i)? as u32 })
+                })
+                .collect::<Result<Vec<u32>>>()?;
+            let mut map: HashMap<u32, u32> = HashMap::new();
+            let mut index = |i: u32| -> Result<u32> {
+                if let Some(&k) = map.get(&i) {
+                    return Ok(k);
+                }
+                let mut v = Vertex { weights: [0.0; 4], ..Default::default() };
+                let mut o = address + i as usize * stride;
+                let mut skin = [0usize; 4];
+                // Every texture unit reads its own coordinates if present.
+                let own = attributes.iter().any(|a| a.name == 4 + unit);
+                for a in &attributes {
+                    let mut e = [0.0f32; 4];
+                    if a.format >= 2 {
+                        o = address + (o - address).next_multiple_of(2);
+                    }
+                    for x in e.iter_mut().take(a.n) {
+                        let (value, size) = match a.format {
+                            0 => (self.d.u8_at(o)? as i8 as f32, 1),
+                            1 => (self.d.u8_at(o)? as f32, 1),
+                            2 => (self.d.i16_at(o)? as f32, 2),
+                            _ => (self.d.f32_at(o)?, 4),
+                        };
+                        *x = value * a.scale;
+                        o += size;
+                    }
+                    if !(4..=6).contains(&a.name) {
+                        set(&mut v, &mut skin, a.name, e, a.n);
+                    } else if a.name == 4 + if own { unit } else { 0 } {
+                        v.uv = [e[0], e[1]];
+                    }
+                }
+                for (name, e) in &constant {
+                    set(&mut v, &mut skin, *name, *e, 3);
+                }
+                v.pos = std::array::from_fn(|k| v.pos[k] + shift[k]);
+                v.uv[1] = 1.0 - v.uv[1];
+                let bone = |k: usize| table.get(skin[k]).copied().unwrap_or(0) as usize;
+                if bones == 0 {
+                    (v.joints, v.weights) = ([0; 4], [1.0, 0.0, 0.0, 0.0]);
+                } else if smooth {
+                    let sum: f32 = v.weights.iter().sum();
+                    if sum > 1e-3 {
+                        v.weights = v.weights.map(|w| w / sum);
+                    } else {
+                        v.weights = [1.0, 0.0, 0.0, 0.0];
+                    }
+                    v.joints = [0, 1, 2, 3].map(|k| bone(k).min(bones - 1) as u32);
+                } else {
+                    v.joints = [(bones + bone(0).min(bones - 1)) as u32, 0, 0, 0];
+                    v.weights = [1.0, 0.0, 0.0, 0.0];
+                }
+                out.vertices.push(v);
+                map.insert(i, out.vertices.len() as u32 - 1);
+                Ok(out.vertices.len() as u32 - 1)
+            };
+            let start = out.indices.len() as u32;
+            let mut triangles = Vec::with_capacity(raw.len());
+            match mode {
+                1 => raw.windows(3).enumerate().for_each(|(k, t)| {
+                    triangles.extend(if k % 2 == 0 { [t[0], t[1], t[2]] } else { [t[1], t[0], t[2]] });
+                }),
+                2 => (1..raw.len().saturating_sub(1)).for_each(|k| triangles.extend([raw[0], raw[k], raw[k + 1]])),
+                _ => triangles.extend(&raw[..raw.len() / 3 * 3]),
+            }
+            for i in triangles {
+                out.indices.push(index(i)?);
+            }
+            out.meshes.push(Mesh { name: name.clone(), material, indices: start..out.indices.len() as u32 });
+        }
+        Ok(())
+    }
+
+    // ---------------------------------------------------------- animations
+
+    pub fn clips(&self) -> Vec<(String, BchClip)> {
+        [Kind::Skeletal, Kind::Material, Kind::Visibility]
+            .into_iter()
+            .flat_map(|k| (0..self.count(k)).filter_map(move |i| self.clip(k, i).ok()))
+            .collect()
+    }
+
+    fn clip(&self, kind: Kind, i: usize) -> Result<(String, BchClip)> {
+        let a = self.entry(kind, i)?;
+        let mut clip = BchClip { frames: self.d.f32_at(a + 8)?, ..Default::default() };
+        if matches!(kind, Kind::Material) {
+            let (list, n) = (self.ptr(a + 24)?, self.d.u32_at(a + 28)?.min(1024) as usize);
+            clip.textures = (0..n).map(|k| self.string(list + 4 * k)).collect::<Result<_>>()?;
+        }
+        let (list, n) = (self.ptr(a + 12)?, self.d.u32_at(a + 16)?.min(8192) as usize);
+        for k in 0..n {
+            let e = self.ptr(list + 4 * k)?;
+            let name = self.string(e)?;
+            let (target, form) = (self.d.u16_at(e + 4)?, self.d.u16_at(e + 6)?);
+            let content = e + 8;
+            match (target, form) {
+                (0, 4) => {
+                    let flags = self.d.u32_at(content)?;
+                    let mut t = BoneTrack::default();
+                    for c in 0..9 {
+                        let constant = if c < 6 { 6 + c } else { 7 + c };
+                        let curve = self.curve(content + 4 + 4 * c, flags >> constant & 1 != 0, flags >> (16 + c) & 1 != 0)?;
+                        [&mut t.scale, &mut t.rot, &mut t.trans][c / 3][c % 3] = curve;
+                    }
+                    clip.bones.push((name, t));
+                }
+                (0, 7) => clip.dense.push((name, self.dense(content)?)),
+                (0, 9) => {
+                    let (at, n) = (self.ptr(content + 12)?, self.d.u32_at(content + 16)? as usize);
+                    let frames = (0..n.min(8192)).map(|f| self.matrix(at + 48 * f)).collect::<Result<Vec<_>>>()?;
+                    clip.dense.push((name, frames));
+                }
+                (13, 0 | 6) => clip.pattern.push((name, self.vector(content, 1)?.remove(0))),
+                (19..=27, _) => {
+                    let (unit, target) = ((target as usize - 19) / 3, 19 + (target - 19) % 3);
+                    let n = if target == 20 { 1 } else { 2 };
+                    let curves = self.vector(content, n)?;
+                    let i = clip.uv.iter().position(|u| u.0 == name && u.1 == unit).unwrap_or_else(|| {
+                        clip.uv.push((name, unit, Default::default()));
+                        clip.uv.len() - 1
+                    });
+                    for (k, c) in curves.into_iter().enumerate() {
+                        clip.uv[i].2[[0, 2, 3][target as usize - 19] + k] = c;
+                    }
+                }
+                (49, 8) => {
+                    let (at, n) = (self.ptr(content + 12)?, self.d.u32_at(content + 16)? as usize);
+                    let bits = (0..n.min(65536)).map(|b| Ok(self.d.u8_at(at + b / 8)? >> (b % 8) & 1 != 0));
+                    clip.visible.push((name, bits.collect::<Result<_>>()?));
+                }
+                _ => {}
+            }
+        }
+        Ok((self.string(a)?, clip))
+    }
+
+    fn vector(&self, p: usize, n: usize) -> Result<Vec<Curve>> {
+        let flags = self.d.u32_at(p)?;
+        (0..n).map(|i| self.curve(p + 4 + 4 * i, flags >> i & 1 != 0, flags >> (8 + i) & 1 != 0)).collect()
+    }
+
+    fn curve(&self, p: usize, constant: bool, missing: bool) -> Result<Curve> {
+        if missing {
+            return Ok(Curve::default());
+        }
+        if constant {
+            return Ok(Curve { keys: vec![Key { frame: 0.0, value: self.d.f32_at(p)?, slopes: [0.0; 2] }], mode: 0 });
+        }
+        let g = self.ptr(p)?;
+        let (mode, quant) = (self.d.u8_at(g + 12)?, self.d.u8_at(g + 13)?);
+        let n = self.d.u16_at(g + 14)? as usize;
+        let [scale, offset, step] = [16, 20, 24].map(|o| self.d.f32_at(g + o).unwrap_or(1.0));
+        let at = self.ptr(g + 32)?;
+        let keys = (0..n)
+            .map(|i| {
+                let mut k = self.key(at, i, quant)?;
+                k.frame *= step;
+                k.value = k.value * scale + offset;
+                Ok(k)
+            })
+            .collect::<Result<_>>()?;
+        Ok(Curve { keys, mode })
+    }
+
+    fn key(&self, base: usize, i: usize, quant: u8) -> Result<Key> {
+        let d = &self.d;
+        let signed12 = |v: u32| ((v << 20) as i32 >> 20) as f32 / 32.0;
+        let at = |size: usize| base + size * i;
+        let (frame, value, slopes) = match quant {
+            0 => (d.f32_at(at(16))?, d.f32_at(at(16) + 4)?, [d.f32_at(at(16) + 8)?, d.f32_at(at(16) + 12)?]),
+            1 => {
+                let v = d.u32_at(at(8))?;
+                let s = [4, 6].map(|o| d.i16_at(at(8) + o).unwrap_or(0) as f32 / 256.0);
+                ((v & 0xFFF) as f32, (v >> 12) as f32, s)
+            }
+            2 => {
+                let s = d.u16_at(at(6) + 3)? as u32 | (d.u8_at(at(6) + 5)? as u32) << 16;
+                (d.u8_at(at(6))? as f32, d.u16_at(at(6) + 1)? as f32, [signed12(s), signed12(s >> 12)])
+            }
+            3 => (d.f32_at(at(12))?, d.f32_at(at(12) + 4)?, [d.f32_at(at(12) + 8)?; 2]),
+            4 => {
+                let s = d.i16_at(at(6) + 4)? as f32 / 256.0;
+                (d.u16_at(at(6))? as f32 / 32.0, d.u16_at(at(6) + 2)? as f32, [s; 2])
+            }
+            5 => {
+                let v = d.u32_at(at(4))?;
+                ((v & 0xFF) as f32, (v >> 8 & 0xFFF) as f32, [signed12(v >> 20); 2])
+            }
+            6 => (d.f32_at(at(8))?, d.f32_at(at(8) + 4)?, [0.0; 2]),
+            7 => {
+                let v = d.u32_at(at(4))?;
+                ((v & 0xFFF) as f32, (v >> 12) as f32, [0.0; 2])
+            }
+            q => bail!("key format {q}"),
+        };
+        Ok(Key { frame, value, slopes })
+    }
+
+    /// Scale, rotation and translation stored for every frame.
+    fn dense(&self, p: usize) -> Result<Vec<Dense>> {
+        let flags = self.d.u32_at(p)?;
+        let mut out: Vec<Dense> = Vec::new();
+        for part in 0..3 {
+            if flags >> (5 - part) & 1 != 0 {
+                continue;
+            }
+            let mut at = self.ptr(p + 4 + 4 * part)?;
+            let mut n = 1;
+            if flags >> (2 - part) & 1 == 0 {
+                n = self.d.u32_at(at + 16)?.clamp(1, 8192) as usize;
+                at = self.ptr(at + 12)?;
+            }
+            if out.len() < n {
+                let last = out.last().copied().unwrap_or_default();
+                out.resize(n, last);
+            }
+            for (f, o) in out.iter_mut().enumerate() {
+                let f = f.min(n - 1);
+                match part {
+                    0 => o.scale = Some(self.vec3(at + 12 * f)?),
+                    1 => {
+                        let v = self.vec3(at + 16 * f)?;
+                        o.rot = Some(Quat::from_xyzw(v.x, v.y, v.z, self.d.f32_at(at + 16 * f + 12)?).normalize());
+                    }
+                    _ => o.trans = Some(self.vec3(at + 12 * f)?),
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    fn matrix(&self, p: usize) -> Result<Dense> {
+        let mut m = [[0.0f32; 4]; 3];
+        for (r, row) in m.iter_mut().enumerate() {
+            for (c, v) in row.iter_mut().enumerate() {
+                *v = self.d.f32_at(p + 16 * r + 4 * c)?;
+            }
+        }
+        let axis = |c: usize| Vec3::new(m[0][c], m[1][c], m[2][c]);
+        let (s, r) = {
+            let s = Vec3::new(axis(0).length(), axis(1).length(), axis(2).length());
+            let unit = |c: usize| axis(c).normalize_or(Vec3::AXES[c]);
+            (s, Quat::from_mat3(&Mat3::from_cols(unit(0), unit(1), unit(2))))
+        };
+        Ok(Dense { scale: Some(s), rot: Some(r), trans: Some(axis(3)) })
+    }
+}
+
+fn set(v: &mut Vertex, skin: &mut [usize; 4], name: u64, e: [f32; 4], n: usize) {
+    match name {
+        0 => v.pos = [e[0], e[1], e[2]],
+        1 => v.normal = [e[0], e[1], e[2]],
+        3 => v.color = [e[0], e[1], e[2], if n > 3 { e[3] } else { 1.0 }],
+        7 => (0..n.min(4)).for_each(|k| skin[k] = e[k].max(0.0) as usize),
+        8 => v.weights[..n.min(4)].copy_from_slice(&e[..n.min(4)]),
+        _ => {}
+    }
+}
+
+/// Flattens a PICA200 command list into (register, value) pairs. Repeated
+/// writes to one register appear once per value.
+fn commands(d: &[u8]) -> Result<Vec<(u32, u32)>> {
+    let words = d.len() / 4;
+    let mut out = Vec::with_capacity(words / 2);
+    let mut i = 0;
+    while i + 1 < words {
+        let (first, head) = (d.u32_at(4 * i)?, d.u32_at(4 * i + 4)?);
+        i += 2;
+        let (reg, extra, consecutive) = (head & 0xFFFF, head >> 20 & 0x7FF, head >> 31);
+        out.push((reg, first));
+        for k in 1..=extra {
+            if i >= words {
+                break;
+            }
+            out.push((reg + k * consecutive, d.u32_at(4 * i)?));
+            i += 1;
+        }
+        i = i.next_multiple_of(2);
+    }
+    Ok(out)
+}
+
+/// Vertex shader constants set through commands.
+struct Uniforms {
+    v: [[f32; 4]; 96],
+    index: usize,
+    full: bool,
+    pending: [u32; 3],
+}
+impl Default for Uniforms {
+    fn default() -> Self {
+        let mut v = [[0.0; 4]; 96];
+        (v[7], v[8]) = ([1.0; 4], [1.0; 4]);
+        Self { v, index: 0, full: false, pending: [0; 3] }
+    }
+}
+impl Uniforms {
+    fn command(&mut self, reg: u32, value: u32) {
+        match reg {
+            0x2C0 => (self.index, self.full) = (4 * (value & 0xFF) as usize, value >> 31 != 0),
+            0x2C1..=0x2C8 => {
+                let (u, k) = (self.index / 4, self.index % 4);
+                if u < 96 {
+                    if self.full {
+                        // Components arrive in reverse order.
+                        self.v[u][3 - k] = f32::from_bits(value);
+                    } else {
+                        self.pending[k.min(2)] = value;
+                        if k == 2 {
+                            self.v[u] = float24(self.pending);
+                            self.index += 1;
+                        }
+                    }
+                }
+                self.index += 1;
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Four 24-bit floats packed into three words, last component first.
+fn float24(w: [u32; 3]) -> [f32; 4] {
+    let f = |v: u32| {
+        let v = v & 0xFF_FFFF;
+        if v & 0x7F_FFFF == 0 {
+            return 0.0;
+        }
+        f32::from_bits((v >> 23) << 31 | ((v >> 16 & 0x7F) + 64) << 23 | (v & 0xFFFF) << 7)
+    };
+    [f(w[2]), f(w[2] >> 24 | w[1] << 8), f(w[1] >> 16 | w[0] << 16), f(w[0] >> 8)]
+}
+
+/// Texture coordinate transform of a DCC tool, adapted to V pointing down.
+fn texture_matrix(tool: u8, s: [f32; 2], r: f32, t: [f32; 2]) -> UvTransform {
+    let (sin, cos) = r.sin_cos();
+    let [sx, sy] = s;
+    let (m11, m12, m21, m22) = (sx * cos, sy * sin, sx * -sin, sy * cos);
+    let (m41, m42) = match tool {
+        0 => (sx * (0.5 * sin - 0.5 * cos + 0.5 - t[0]), sy * (-0.5 * sin - 0.5 * cos + 0.5 - t[1])),
+        1 => (sx * (-cos * t[0] - sin * t[1]), sy * (sin * t[0] - cos * t[1])),
+        _ => (
+            sx * cos * (-t[0] - 0.5) - sx * sin * (t[1] - 0.5) + 0.5,
+            sy * sin * (-t[0] - 0.5) + sy * cos * (t[1] - 0.5) + 0.5,
+        ),
+    };
+    UvTransform { x: [m11, -m21, m21 + m41], y: [-m12, m22, 1.0 - m22 - m42] }
+}
+
+fn decode_texture(d: &[u8], w: usize, h: usize, format: u8) -> Result<(Vec<u8>, &'static str)> {
+    let (bits, label) = match format {
+        0 => (32, "RGBA8"),
+        1 => (24, "RGB8"),
+        2 => (16, "RGBA5551"),
+        3 => (16, "RGB565"),
+        4 => (16, "RGBA4"),
+        5 => (16, "LA8"),
+        6 => (16, "HILO8"),
+        7 => (8, "L8"),
+        8 => (8, "A8"),
+        9 => (8, "LA4"),
+        10 => (4, "L4"),
+        11 => (4, "A4"),
+        12 => (4, "ETC1"),
+        13 => (8, "ETC1A4"),
+        f => bail!("texture format {f}"),
+    };
+    let d = d.sub(0, w * h * bits / 8)?;
+    let mut out = vec![0u8; w * h * 4];
+    let mut put = |x: usize, y: usize, c: [u8; 4]| out[4 * (y * w + x)..][..4].copy_from_slice(&c);
+    let tiles = (0..h / 8).flat_map(|ty| (0..w / 8).map(move |tx| (8 * tx, 8 * ty)));
+    if format >= 12 {
+        let step = if format == 13 { 16 } else { 8 };
+        for (t, (tx, ty)) in tiles.enumerate() {
+            for b in 0..4 {
+                let block = &d[(4 * t + b) * step..][..step];
+                let alpha = if step == 16 { block.u64_at(0)? } else { u64::MAX };
+                let texels = etc1(block.u64_at(step - 8)?);
+                for (i, c) in texels.iter().enumerate() {
+                    let (x, y) = (i % 4, i / 4);
+                    let a = (alpha >> (4 * (4 * x + y)) & 15) as u8;
+                    put(tx + 4 * (b % 2) + x, ty + 4 * (b / 2) + y, [c[0], c[1], c[2], a * 17]);
+                }
+            }
+        }
+        return Ok((out, label));
+    }
+    for (t, (tx, ty)) in tiles.enumerate() {
+        for i in 0..64 {
+            // Texels follow a Z-order curve inside each tile.
+            let (x, y) = ((i & 1) | (i >> 1 & 2) | (i >> 2 & 4), (i >> 1 & 1) | (i >> 2 & 2) | (i >> 3 & 4));
+            let n = 64 * t + i;
+            let p = &d[n * bits / 8..];
+            let v = if bits == 16 { u16::from_le_bytes([p[0], p[1]]) } else { 0 };
+            let e = |v: u16, bits: u32| (v as u32 * 255 / ((1 << bits) - 1)) as u8;
+            let nibble = if bits == 4 { (p[0] >> (4 * (n & 1)) & 15) * 17 } else { 0 };
+            let c = match format {
+                0 => [p[3], p[2], p[1], p[0]],
+                1 => [p[2], p[1], p[0], 255],
+                2 => [e(v >> 11, 5), e(v >> 6 & 31, 5), e(v >> 1 & 31, 5), (v & 1) as u8 * 255],
+                3 => [e(v >> 11, 5), e(v >> 5 & 63, 6), e(v & 31, 5), 255],
+                4 => [e(v >> 12, 4), e(v >> 8 & 15, 4), e(v >> 4 & 15, 4), e(v & 15, 4)],
+                5 => [p[1], p[1], p[1], p[0]],
+                6 => [p[1], p[0], 0, 255],
+                7 => [p[0], p[0], p[0], 255],
+                8 => [255, 255, 255, p[0]],
+                9 => [(p[0] >> 4) * 17, (p[0] >> 4) * 17, (p[0] >> 4) * 17, (p[0] & 15) * 17],
+                10 => [nibble, nibble, nibble, 255],
+                _ => [255, 255, 255, nibble],
+            };
+            put(tx + x, ty + y, c);
+        }
+    }
+    Ok((out, label))
+}
+
+/// Decodes a 4x4 ETC1 block given as a little-endian number, row by row.
+fn etc1(block: u64) -> [[u8; 3]; 16] {
+    const TABLE: [[i32; 2]; 8] = [[2, 8], [5, 17], [9, 29], [13, 42], [18, 60], [24, 80], [33, 106], [47, 183]];
+    let (low, high) = (block as u32, (block >> 32) as u32);
+    let (flip, diff) = (high & 1 != 0, high & 2 != 0);
+    let base: [[i32; 3]; 2] = if diff {
+        let a = [27, 19, 11].map(|s| (high >> s & 31) as i32);
+        let delta = [24, 16, 8].map(|s| ((high >> s & 7) << 29) as i32 >> 29);
+        let five = |v: i32| (v << 3 | v >> 2) & 255;
+        [a.map(five), std::array::from_fn(|k| five((a[k] + delta[k]) & 31))]
+    } else {
+        [[28, 20, 12], [24, 16, 8]].map(|s| s.map(|s| (high >> s & 15) as i32 * 17))
+    };
+    let tables = [high >> 5 & 7, high >> 2 & 7].map(|t| TABLE[t as usize]);
+    std::array::from_fn(|i| {
+        let (x, y) = (i % 4, i / 4);
+        let half = usize::from(if flip { y >= 2 } else { x >= 2 });
+        let bit = 4 * x + y;
+        let step = tables[half][(low >> bit & 1) as usize];
+        let step = if low >> (16 + bit) & 1 != 0 { -step } else { step };
+        base[half].map(|c| (c + step).clamp(0, 255) as u8)
+    })
+}
+
+// ------------------------------------------------------------- animation
+
+#[derive(Clone, Copy)]
+pub struct Key {
+    pub frame: f32,
+    pub value: f32,
+    /// Incoming and outgoing slope
+    pub slopes: [f32; 2],
+}
+
+/// Step (0), linear (1) or Hermite (2) interpolated values.
+#[derive(Default, Clone)]
+pub struct Curve {
+    pub keys: Vec<Key>,
+    pub mode: u8,
+}
+
+impl Curve {
+    pub fn at(&self, frame: f32) -> Option<f32> {
+        let i = self.keys.partition_point(|k| k.frame <= frame);
+        let (Some(a), Some(b)) = (self.keys.get(i.wrapping_sub(1)), self.keys.get(i)) else {
+            return if i == 0 { self.keys.first() } else { self.keys.last() }.map(|k| k.value);
+        };
+        let (d, span) = (frame - a.frame, (b.frame - a.frame).max(1e-6));
+        let t = d / span;
+        Some(match self.mode {
+            0 => a.value,
+            1 => a.value + (b.value - a.value) * t,
+            _ => {
+                a.value
+                    + (a.value - b.value) * (2.0 * t - 3.0) * t * t
+                    + d * (t - 1.0) * (a.slopes[1] * (t - 1.0) + b.slopes[0] * t)
+            }
+        })
+    }
+}
+
+#[derive(Default, Clone)]
+pub struct BoneTrack {
+    pub scale: [Curve; 3],
+    pub rot: [Curve; 3],
+    pub trans: [Curve; 3],
+}
+
+impl BoneTrack {
+    /// Overwrites the animated parts of a joint. `rest` holds the Euler
+    /// angles used for axes without a curve.
+    pub fn apply(&self, j: &mut Joint, frame: f32) {
+        for k in 0..3 {
+            if let Some(v) = self.scale[k].at(frame) {
+                j.scale[k] = v;
+            }
+            if let Some(v) = self.trans[k].at(frame) {
+                j.trans[k] = v;
+            }
+        }
+        if self.rot.iter().any(|c| !c.keys.is_empty()) {
+            let (z, y, x) = Quat::from_mat3(&j.rot).to_euler(EulerRot::ZYX);
+            let v = [x, y, z].iter().zip(&self.rot).map(|(d, c)| c.at(frame).unwrap_or(*d)).collect::<Vec<_>>();
+            j.rot = Mat3::from_quat(Quat::from_euler(EulerRot::ZYX, v[2], v[1], v[0]));
+        }
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+struct Dense {
+    scale: Option<Vec3>,
+    rot: Option<Quat>,
+    trans: Option<Vec3>,
+}
+
+#[derive(Default)]
+pub struct BchClip {
+    frames: f32,
+    bones: Vec<(String, BoneTrack)>,
+    dense: Vec<(String, Vec<Dense>)>,
+    visible: Vec<(String, Vec<bool>)>,
+    /// Material, texture unit and curves for scale x, scale y, rotation,
+    /// translation x, translation y
+    uv: Vec<(String, usize, [Curve; 5])>,
+    pattern: Vec<(String, Curve)>,
+    /// Texture names referred to by `pattern`.
+    pub textures: Vec<String>,
+}
+
+impl BchClip {
+    pub fn kind(&self) -> &'static str {
+        if !self.bones.is_empty() || !self.dense.is_empty() {
+            "Skelett"
+        } else if !self.visible.is_empty() {
+            "Sichtbarkeit"
+        } else {
+            "Material"
+        }
+    }
+}
+
+impl Clip for BchClip {
+    fn frames(&self) -> f32 {
+        self.frames.max(1.0)
+    }
+    fn fps(&self) -> f32 {
+        30.0
+    }
+    fn apply(&self, model: &Model, frame: f32, pose: &mut Pose) {
+        let joint = |n: &str| model.joint_names.iter().position(|j| j == n);
+        for (name, t) in &self.bones {
+            if let Some(j) = joint(name) {
+                t.apply(&mut pose.joints[j], frame);
+            }
+        }
+        for (name, frames) in &self.dense {
+            let (Some(j), Some(last)) = (joint(name), frames.len().checked_sub(1)) else { continue };
+            let (a, b) = (frames[(frame as usize).min(last)], frames[(frame as usize + 1).min(last)]);
+            let (t, j) = (frame.fract(), &mut pose.joints[j]);
+            if let (Some(a), Some(b)) = (a.scale, b.scale) {
+                j.scale = a.lerp(b, t);
+            }
+            if let (Some(a), Some(b)) = (a.rot, b.rot) {
+                j.rot = Mat3::from_quat(a.slerp(b, t));
+            }
+            if let (Some(a), Some(b)) = (a.trans, b.trans) {
+                j.trans = a.lerp(b, t);
+            }
+        }
+        for (name, v) in &self.visible {
+            let on = v.get(frame as usize).or(v.last()).copied().unwrap_or(true);
+            for (i, _) in model.meshes.iter().enumerate().filter(|(_, m)| m.name == *name) {
+                pose.mesh_visible[i] = on;
+            }
+        }
+        let material = |n: &str| model.materials.iter().position(|m| m.name == n);
+        for (name, unit, c) in &self.uv {
+            if let Some(m) = material(name).filter(|&m| model.materials[m].unit == *unit) {
+                let v = |k: usize, d: f32| c[k].at(frame).unwrap_or(d);
+                pose.uv[m] = texture_matrix(0, [v(0, 1.0), v(1, 1.0)], v(2, 0.0), [v(3, 0.0), v(4, 0.0)]);
+            }
+        }
+        for (name, c) in &self.pattern {
+            let index = c.at(frame).map(|v| v.round().max(0.0) as usize);
+            let texture = index.and_then(|i| self.textures.get(i));
+            let texture = texture.and_then(|n| model.textures.iter().position(|t| t.name == *n));
+            if let (Some(m), Some(t)) = (material(name), texture) {
+                pose.texture[m] = Some(t);
+            }
+        }
+    }
+    fn matches(&self, model: &Model) -> usize {
+        let joints = self.bones.iter().map(|b| &b.0).chain(self.dense.iter().map(|b| &b.0));
+        let materials = self.uv.iter().map(|u| &u.0).chain(self.pattern.iter().map(|p| &p.0));
+        joints.filter(|n| model.joint_names.contains(n)).count()
+            + materials.filter(|n| model.materials.iter().any(|m| m.name == **n)).count()
+            + self.visible.iter().filter(|(n, _)| model.meshes.iter().any(|m| m.name == *n)).count()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn command_lists_expand() {
+        let word = |v: u32| v.to_le_bytes();
+        // Two consecutive registers, then one repeated register.
+        let list = [7, 0x8010_0082, 9, 0, 1, 0x0020_02C1, 2, 3].map(word).concat();
+        assert_eq!(commands(&list).unwrap(), [(0x82, 7), (0x83, 9), (0x2C1, 1), (0x2C1, 2), (0x2C1, 3)]);
+    }
+
+    #[test]
+    fn packed_floats() {
+        // 1.0 is 0x3F0000 with a 7-bit exponent.
+        let one = 0x3F_0000u32;
+        let w = [one << 8 | one >> 16, one << 16 | one >> 8, one << 24 | one];
+        assert_eq!(float24(w), [1.0; 4]);
+        assert_eq!(float24([0; 3]), [0.0; 4]);
+    }
+
+    #[test]
+    fn hermite_hits_keys_and_slopes() {
+        let k = |frame, value, s| Key { frame, value, slopes: [s; 2] };
+        let c = Curve { keys: vec![k(0.0, 0.0, 1.0), k(10.0, 10.0, 1.0)], mode: 2 };
+        assert_eq!(c.at(0.0), Some(0.0));
+        assert!((c.at(5.0).unwrap() - 5.0).abs() < 1e-5);
+        assert_eq!(c.at(99.0), Some(10.0));
+    }
+
+    #[test]
+    fn identity_texture_matrix() {
+        assert_eq!(texture_matrix(0, [1.0; 2], 0.0, [0.0; 2]), UvTransform::default());
+    }
+}

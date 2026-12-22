@@ -12,3 +12,9 @@
 
 # Fertige Programme
 /dist/
+
+# 3DS
+*.cia
+*.3ds
+*.cci
+*.cxi

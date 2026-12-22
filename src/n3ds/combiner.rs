@@ -1,0 +1,241 @@
+//! Software version of the PICA200 texture combiners. It flattens the up to
+//! three textures and six stages of a material into one image, assuming even
+//! white light. The games' toon shading passes the amount of light in the red
+//! channel of the "secondary" light color and highlights in the others.
+
+use crate::scene::{Texture, UvTransform, Wrap};
+
+#[derive(Clone, Copy)]
+struct Stage {
+    source: u32,
+    operand: u32,
+    mode: u32,
+    color: [f32; 4],
+    scale: u32,
+}
+/// Passes the previous stage through.
+const PASS: Stage = Stage { source: 0x0F_000F, operand: 0, mode: 0, color: [1.0; 4], scale: 0 };
+
+pub struct Combiner {
+    stages: [Stage; 6],
+    buffer: [f32; 4],
+    update: u32,
+}
+impl Default for Combiner {
+    fn default() -> Self {
+        Self { stages: [PASS; 6], buffer: [0.0; 4], update: 0 }
+    }
+}
+
+pub struct Unit<'a> {
+    pub image: &'a Texture,
+    pub wrap: [Wrap; 2],
+    pub uv: UvTransform,
+}
+
+pub fn rgba(v: u32) -> [f32; 4] {
+    v.to_le_bytes().map(|b| b as f32 / 255.0)
+}
+
+impl Combiner {
+    /// Takes over a GPU register if it belongs to the combiners.
+    pub fn register(&mut self, reg: u32, v: u32) {
+        match reg {
+            0xE0 => self.update = v >> 8 & 0xFF,
+            0xFD => self.buffer = rgba(v),
+            0xC0..=0xDC | 0xF0..=0xFC => {
+                let i = (reg - 0xC0) as usize / 8;
+                let s = &mut self.stages[if i >= 6 { i - 2 } else { i }];
+                match reg & 7 {
+                    0 => s.source = v,
+                    1 => s.operand = v,
+                    2 => s.mode = v,
+                    3 => s.color = rgba(v),
+                    4 => s.scale = v,
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
+    }
+
+    pub fn set_constant(&mut self, stage: usize, color: [f32; 4]) {
+        self.stages[stage].color = color;
+    }
+
+    fn uses(&self, source: u32) -> bool {
+        self.stages.iter().any(|s| {
+            let inputs = if matches!(s.mode & 15, 0) { 1 } else { 3 };
+            (0..inputs).any(|k| s.source >> (4 * k) & 15 == source)
+        })
+    }
+    pub fn uses_vertex_color(&self) -> bool {
+        self.uses(0)
+    }
+    pub fn uses_unit(&self, unit: usize) -> bool {
+        self.uses(3 + unit as u32)
+    }
+
+    /// Missing textures (reflections, projections) have no effect.
+    fn eval(&self, textures: [Option<[f32; 4]>; 3]) -> [f32; 4] {
+        let (mut previous, mut buffer, mut next) = ([0.0; 4], self.buffer, self.buffer);
+        for (i, s) in self.stages.iter().enumerate() {
+            // Value that leaves the result of input `k` unchanged.
+            let neutral = |mode: u32, k: usize| match mode {
+                1 => 1.0,
+                3 => 0.5,
+                9 if k == 2 => 1.0,
+                0 => 1.0,
+                _ => 0.0,
+            };
+            let input = |shift: usize, mode: u32, k: usize| -> [f32; 4] {
+                match s.source >> shift & 15 {
+                    0 | 1 => [1.0; 4],
+                    2 => [1.0, 0.0, 0.0, 0.0],
+                    t @ 3..=5 => textures[t as usize - 3].unwrap_or([neutral(mode, k); 4]),
+                    13 => buffer,
+                    14 => s.color,
+                    15 => previous,
+                    _ => [1.0; 4],
+                }
+            };
+            let rgb: [[f32; 3]; 3] = std::array::from_fn(|k| {
+                let c = input(4 * k, s.mode & 15, k);
+                let op = s.operand >> (4 * k) & 15;
+                let v = match op >> 1 {
+                    // As a color, the secondary light is a highlight.
+                    0 if s.source >> (4 * k) & 15 == 2 => [0.0; 3],
+                    0 => [c[0], c[1], c[2]],
+                    1 => [c[3]; 3],
+                    2 => [c[0]; 3],
+                    4 => [c[1]; 3],
+                    _ => [c[2]; 3],
+                };
+                if op & 1 != 0 { v.map(|v| 1.0 - v) } else { v }
+            });
+            let a: [f32; 3] = std::array::from_fn(|k| {
+                let c = input(16 + 4 * k, s.mode >> 16 & 15, k);
+                let op = s.operand >> (12 + 4 * k) & 7;
+                let v = c[[3, 0, 1, 2][op as usize >> 1]];
+                if op & 1 != 0 { 1.0 - v } else { v }
+            });
+            let mix = |mode: u32, x: f32, y: f32, z: f32| match mode {
+                0 => x,
+                1 => x * y,
+                2 => x + y,
+                3 => x + y - 0.5,
+                4 => x * z + y * (1.0 - z),
+                5 => x - y,
+                8 => x * y + z,
+                9 => (x + y).min(1.0) * z,
+                _ => x,
+            };
+            let (mode, alpha_mode) = (s.mode & 15, s.mode >> 16 & 15);
+            let mut out = [0.0; 4];
+            if mode == 6 || mode == 7 {
+                let dot: f32 = (0..3).map(|c| (rgb[0][c] - 0.5) * (rgb[1][c] - 0.5) * 4.0).sum();
+                out[..3].fill(dot);
+            } else {
+                for c in 0..3 {
+                    out[c] = mix(mode, rgb[0][c], rgb[1][c], rgb[2][c]);
+                }
+            }
+            out[3] = if mode == 7 { out[0] } else { mix(alpha_mode, a[0], a[1], a[2]) };
+            let gain = [1.0, 2.0, 4.0, 1.0];
+            let (g, ga) = (gain[(s.scale & 3) as usize], gain[(s.scale >> 16 & 3) as usize]);
+            for c in 0..3 {
+                out[c] = (out[c] * g).clamp(0.0, 1.0);
+            }
+            out[3] = (out[3] * ga).clamp(0.0, 1.0);
+            previous = out;
+            buffer = next;
+            if self.update >> i & 1 != 0 && i < 4 {
+                next[..3].copy_from_slice(&out[..3]);
+            }
+            if self.update >> (4 + i) & 1 != 0 && i < 4 {
+                next[3] = out[3];
+            }
+        }
+        previous
+    }
+
+    /// Bakes the material in the texture space of unit `main`. Units without
+    /// ordinary texture coordinates are given as `None` and have no effect.
+    pub fn bake(&self, units: &[Option<Unit>; 3], main: usize) -> Option<Texture> {
+        let base = units[main].as_ref()?;
+        let (w, h) = (base.image.width, base.image.height);
+        // Maps coordinates of the main unit to those of another one.
+        let relative = |u: &Unit| -> [[f32; 3]; 2] {
+            let (m, t) = (&base.uv, &u.uv);
+            let det = m.x[0] * m.y[1] - m.x[1] * m.y[0];
+            if det.abs() < 1e-9 || m == t {
+                return [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]];
+            }
+            let inv = [[m.y[1] / det, -m.x[1] / det], [-m.y[0] / det, m.x[0] / det]];
+            [t.x, t.y].map(|r| {
+                let (a, b) = (r[0] * inv[0][0] + r[1] * inv[1][0], r[0] * inv[0][1] + r[1] * inv[1][1]);
+                [a, b, r[2] - a * m.x[2] - b * m.y[2]]
+            })
+        };
+        let maps: [Option<(&Unit, [[f32; 3]; 2])>; 3] =
+            std::array::from_fn(|i| units[i].as_ref().map(|u| (u, relative(u))));
+        let mut rgba = Vec::with_capacity((w * h * 4) as usize);
+        for y in 0..h {
+            for x in 0..w {
+                let (u, v) = ((x as f32 + 0.5) / w as f32, (y as f32 + 0.5) / h as f32);
+                let texels = std::array::from_fn(|i| match &maps[i] {
+                    Some((unit, m)) => Some(fetch(unit, [0, 1].map(|r| m[r][0] * u + m[r][1] * v + m[r][2]))),
+                    None => None,
+                });
+                rgba.extend(self.eval(texels).map(|v| (v * 255.0 + 0.5) as u8));
+            }
+        }
+        Some(Texture { rgba, ..base.image.clone() })
+    }
+}
+
+fn fetch(u: &Unit, uv: [f32; 2]) -> [f32; 4] {
+    let size = [u.image.width as i32, u.image.height as i32];
+    let p: [i32; 2] = std::array::from_fn(|i| {
+        let (n, v) = (size[i], (uv[i] * size[i] as f32).floor() as i32);
+        match u.wrap[i] {
+            Wrap::Clamp => v.clamp(0, n - 1),
+            Wrap::Repeat => v.rem_euclid(n),
+            Wrap::Mirror => {
+                let v = v.rem_euclid(2 * n);
+                if v < n { v } else { 2 * n - 1 - v }
+            }
+        }
+    });
+    let at = 4 * (p[1] * size[0] + p[0]) as usize;
+    std::array::from_fn(|c| u.image.rgba[at + c] as f32 / 255.0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn texture_times_constant() {
+        let mut c = Combiner::default();
+        // Stage 0: texture 0 modulated by the constant color.
+        c.register(0xC0, 0x00E3_00E3);
+        c.register(0xC2, 0x0001_0001);
+        c.register(0xC3, 0xFF00_80FF);
+        let image = Texture { width: 1, height: 1, rgba: vec![255, 255, 255, 128], ..Default::default() };
+        let unit = Unit { image: &image, wrap: [Wrap::Repeat; 2], uv: UvTransform::default() };
+        let out = c.bake(&[Some(unit), None, None], 0).unwrap();
+        assert_eq!(out.rgba, [255, 128, 0, 128]);
+        assert!(c.uses_unit(0) && !c.uses_unit(1) && !c.uses_vertex_color());
+    }
+
+    #[test]
+    fn missing_reflection_adds_nothing() {
+        let mut c = Combiner::default();
+        c.register(0xC0, 0x0003_0003);
+        // Stage 1: previous plus texture 1.
+        c.register(0xC8, 0x000F_004F);
+        c.register(0xCA, 2);
+        assert_eq!(c.eval([Some([0.25; 4]), None, None]), [0.25; 4]);
+    }
+}

@@ -53,6 +53,8 @@ pub struct Material {
     pub uv: UvTransform,
     /// Nearest filtering, matching the DS hardware.
     pub pixelated: bool,
+    /// Hardware texture unit `uv` belongs to, on systems with several.
+    pub unit: usize,
 }
 
 impl Default for Material {
@@ -68,6 +70,7 @@ impl Default for Material {
             unlit: false,
             uv: UvTransform::default(),
             pixelated: false,
+            unit: 0,
         }
     }
 }

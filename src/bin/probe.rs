@@ -1,6 +1,7 @@
 //! Developer tool: inspects archives and exercises the decoders without a GUI.
 
 use anyhow::{Context, Result};
+use pkm_rom_viewer::n3ds;
 use pkm_rom_viewer::nds::{self, nitro::{self, TexSet}, rom::{Rom, decompress, embedded, narc}};
 use pkm_rom_viewer::export;
 use pkm_rom_viewer::library::{self, Kind};
@@ -263,6 +264,44 @@ fn main() -> Result<()> {
                 }
             }
             println!("{} models, {:.0} MB, largest {} with {:.1} MB, notes {notes:?}", list.len(), total as f32 / 1e6, lib.assets()[largest.1].name, largest.0 as f32 / 1e6);
+        }
+        // tr-grep <arc> <text>...: files containing all texts, by pack
+        "tr-grep" => {
+            use rayon::prelude::*;
+            let fs = Trpfs::open(Path::new(arg(1)?))?;
+            let texts: Vec<&[u8]> = args[2..].iter().map(|s| s.as_bytes()).collect();
+            let skip = |n: &str| [".bntx.", ".trmdl.", "_nrm", ".trmbf."].iter().any(|e| n.contains(e));
+            let hits: Vec<String> = (0..fs.packs.len() as u32).into_par_iter().filter(|&p| !skip(&fs.packs[p as usize].name)).flat_map_iter(|p| {
+                let mut out = Vec::new();
+                for (h, d) in fs.unpack(p).iter().flat_map(|f| f.iter()).filter(|(_, d)| !d.starts_with(b"BNTX")) {
+                    if texts.iter().all(|t| d.windows(t.len()).any(|w| w == *t)) {
+                        let at = d.windows(texts[0].len()).position(|w| w == texts[0]).unwrap();
+                        let ctx = String::from_utf8_lossy(&d[at.saturating_sub(60)..(at + 90).min(d.len())]).replace(|c: char| c.is_control(), ".");
+                        out.push(format!("{} {h:016x} {} {ctx}", fs.packs[p as usize].name, d.len()));
+                    }
+                }
+                out
+            }).collect();
+            println!("{} hits", hits.len());
+            hits.iter().for_each(|h| println!("{h}"));
+        }
+        // ctr <rom> <archive> <member>...: structure of 3DS archive members
+        "ctr" => {
+            let rom = n3ds::rom::Rom::open(Path::new(arg(1)?))?;
+            let g = n3ds::rom::Garc::parse(rom.data(rom.find(arg(2)?).context("no such file")?))?;
+            for i in &args[3..] {
+                println!("#{i}\n{}", n3ds::source::describe(&g.get(i.parse()?), 0));
+            }
+        }
+        // materials <game> <model> <out dir>: materials and textures of a model
+        "materials" => {
+            let lib = library::open(Path::new(arg(1)?))?;
+            let i = lib.assets().iter().position(|a| a.kind == Kind::Model && (a.name.contains(arg(2).unwrap()) || a.path == args[2])).context("no such model")?;
+            let m = lib.load_model(i, 0)?.model;
+            for x in &m.materials { println!("{:18} {:?} {:?} {:?} tex {:?} uv {:?}", x.name, x.alpha, x.cull, x.wrap, x.texture.map(|t| &m.textures[t].name), x.uv); }
+            for x in &m.meshes { println!("mesh {} -> {}", x.name, m.materials[x.material].name); }
+            std::fs::create_dir_all(arg(3)?)?;
+            for t in &m.textures { image::RgbaImage::from_raw(t.width, t.height, t.rgba.clone()).context("size")?.save(Path::new(arg(3)?).join(format!("{}.png", t.name.replace('/', "_"))))?; println!("{} {}x{} {}", t.name, t.width, t.height, t.format); }
         }
         // frames <game> <model> <out dir> <clip[*repeats]>...: 1280x720 PNGs at 60 fps
         "frames" => {

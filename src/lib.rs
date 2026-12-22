@@ -2,6 +2,7 @@ pub mod audio;
 pub mod bytes;
 pub mod export;
 pub mod library;
+pub mod n3ds;
 pub mod nds;
 pub mod render;
 pub mod scene;
