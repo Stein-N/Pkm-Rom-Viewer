@@ -415,3 +415,89 @@ impl ModelView {
         self.current.as_ref()?.data.model.textures.get(i).cloned()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ui::testing::Driver;
+    use eframe::egui::{PointerButton, pos2};
+    use pkm_rom_viewer::scene::{Clip, Material, Model, NamedClip, Rig, TreeRig};
+    use std::sync::Arc;
+
+    struct Still(f32);
+    impl Clip for Still {
+        fn frames(&self) -> f32 {
+            self.0
+        }
+        fn fps(&self) -> f32 {
+            30.0
+        }
+        fn apply(&self, _: &Model, _: f32, _: &mut Pose) {}
+        fn matches(&self, _: &Model) -> usize {
+            1
+        }
+    }
+
+    fn current() -> Current {
+        let model = Model {
+            name: "m".into(), vertices: Vec::new(), indices: Vec::new(), meshes: Vec::new(),
+            materials: vec![Material::default()], textures: Vec::new(), joint_names: Vec::new(), rest: Vec::new(),
+            rig: Rig::Tree(TreeRig::default()),
+        };
+        let clip = |name: &str, kind, n| NamedClip { name: name.into(), kind, clip: Arc::new(Still(n)) };
+        let clips = vec![clip("a", "Skelett", 30.0), clip("b", "Skelett", 60.0), clip("c", "Material", 90.0)];
+        Current {
+            data: LoadedModel { model, clips, variants: Vec::new() },
+            name: "m".into(), path: "p".into(), variant: 0, camera: Camera::default(), framed: true,
+            active: BTreeMap::new(), time: 0.0, playing: false, thumbs: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn clips_of_different_kinds_run_together() {
+        let mut c = current();
+        let mut d = Driver::new();
+        let mut search = String::new();
+        let row = |i: usize| pos2(100.0, 13.0 + 26.0 * i as f32);
+        for i in [0, 1, 2] {
+            d.click(row(i), &mut |ui| clip_list(ui, &mut c, &mut search));
+        }
+        // "b" replaced "a"; "c" is another kind and was added.
+        assert_eq!(c.active.values().copied().collect::<Vec<_>>(), [2, 1]);
+        assert_eq!(c.main_clip(), Some(2));
+        assert!(c.playing);
+        d.click(row(2), &mut |ui| clip_list(ui, &mut c, &mut search));
+        assert_eq!(c.main_clip(), Some(1));
+    }
+
+    #[test]
+    fn dragging_orbits_and_pans() {
+        let mut cam = Camera::default();
+        let start = cam;
+        let mut d = Driver::new();
+        let view = |cam: &mut Camera, ui: &mut Ui| {
+            let r = ui.allocate_rect(ui.max_rect(), Sense::click_and_drag());
+            navigate(ui, &r, cam);
+        };
+        d.drag(pos2(100.0, 100.0), pos2(200.0, 100.0), PointerButton::Primary, &mut |ui| view(&mut cam, ui));
+        assert!((cam.yaw - start.yaw).abs() > 0.3 && cam.target == start.target);
+        let turned = cam;
+        d.drag(pos2(100.0, 100.0), pos2(200.0, 100.0), PointerButton::Secondary, &mut |ui| view(&mut cam, ui));
+        assert!(cam.yaw == turned.yaw && cam.target != turned.target);
+    }
+
+    #[test]
+    fn playback_loops_or_stops() {
+        for looping in [true, false] {
+            let mut c = current();
+            c.active.insert("Skelett", 0);
+            c.playing = true;
+            let mut d = Driver::new();
+            for _ in 0..70 {
+                d.frame(vec![], &mut |ui| advance(ui, &mut c, 1.0, looping));
+            }
+            assert_eq!(c.playing, looping);
+            assert!(c.time < 1.0);
+        }
+    }
+}

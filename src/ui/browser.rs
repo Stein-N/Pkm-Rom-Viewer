@@ -159,3 +159,82 @@ impl Browser {
         items.get(at.clamp(0, items.len() as i64 - 1) as usize).copied()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ui::testing::Driver;
+    use eframe::egui::{Key, pos2};
+
+    fn assets() -> Vec<Asset> {
+        let asset = |kind, group: &str, name: &str| Asset {
+            kind, group: group.into(), name: name.into(), path: format!("path/{name}"),
+        };
+        vec![
+            asset(Kind::Model, "Karten", "map"),
+            asset(Kind::Model, "Pokémon", "eins"),
+            asset(Kind::Model, "Pokémon", "zwei"),
+            asset(Kind::Sound, "Musik", "lied"),
+        ]
+    }
+
+    fn names(b: &Browser, assets: &[Asset]) -> Vec<String> {
+        b.rows
+            .iter()
+            .map(|r| match r {
+                Row::Group { name, .. } => name.clone(),
+                Row::Asset(i) => assets[*i].name.clone(),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn click_keys_and_groups() {
+        let assets = assets();
+        let mut b = Browser::new(&assets);
+        let mut d = Driver::new();
+        let mut picked = Vec::new();
+        macro_rules! ui {
+            () => {
+                &mut |ui: &mut Ui| {
+                    picked.extend(b.show(ui, &assets));
+                }
+            };
+        }
+        d.frame(vec![], ui!());
+        d.frame(vec![], ui!());
+        assert_eq!(names(&b, &assets), ["Pokémon", "eins", "zwei", "Karten"]);
+
+        // Segmented control, search field and gaps end at about 90 points.
+        let row = |i: usize| pos2(100.0, 95.0 + 26.0 * i as f32);
+        d.click(row(1), ui!());
+        assert_eq!(picked, [1]);
+        d.key(Key::ArrowDown, ui!());
+        assert_eq!(picked, [1, 2]);
+        d.click(row(0), ui!());
+        assert_eq!(names(&b, &assets), ["Pokémon", "Karten"]);
+    }
+
+    #[test]
+    fn search_unfolds_matches() {
+        let assets = assets();
+        let mut b = Browser::new(&assets);
+        b.search = "MAP".into();
+        Driver::new().frame(vec![], &mut |ui| {
+            b.show(ui, &assets);
+        });
+        assert_eq!(names(&b, &assets), ["Karten", "map"]);
+    }
+
+    #[test]
+    fn switching_the_kind_changes_the_list() {
+        let assets = assets();
+        let mut b = Browser::new(&assets);
+        let mut d = Driver::new();
+        d.click(pos2(340.0, 20.0), &mut |ui| {
+            b.show(ui, &assets);
+        });
+        assert!(b.kind == Kind::Sound);
+        assert_eq!(names(&b, &assets), ["Musik", "lied"]);
+    }
+}
