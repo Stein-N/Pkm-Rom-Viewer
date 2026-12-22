@@ -103,6 +103,20 @@ in den Projektordner legen, Godot importiert sie von selbst.
 - Der Knoten `Material_Animation` ist unsichtbar und steuert die
   Texturanimationen. Bitte nicht löschen.
 
+## Spielfigur aus Karmesin
+
+Unter „Spielfigur & Kleidung“ stehen vier Einträge „Spielfigur · …“. Sie setzen
+Körper, Gesicht, Haare, Schuluniform und Tasche zusammen und enthalten alle 918
+Animationen: zu Fuß, auf Koraidon, auf Miraidon und in Zwischensequenzen. Die
+Auswahl der Variante wechselt zwischen zwei Frisuren mit passender Uniform.
+
+- `additiv_…` sind Zusätze wie Nicken oder Kurvenneigung. Sie gehören auf eine
+  andere Animation, in Godot mit einem `Add2`-Knoten im `AnimationTree`.
+- `unbenannt_…` sind Bewegungen, deren Name im Spiel nirgends steht.
+- Animationen in Schleife bleiben auf der Stelle, die Fortbewegung ist entfernt.
+- Die Hautfarbe legt das Spiel erst zur Laufzeit fest, der Viewer nimmt einen
+  festen Ton.
+
 ## Bekannte Grenzen
 
 - Switch-Materialien sind angenähert. Spezialeffekte wie Feuer, Wasser und

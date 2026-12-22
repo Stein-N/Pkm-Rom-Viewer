@@ -214,6 +214,13 @@ fn main() -> Result<()> {
             let m = lib.load_model(i, args.get(6).and_then(|s| s.parse().ok()).unwrap_or(0))?;
             println!("{} ({}) loaded in {:?}: {} verts, {} joints, {} clips, variants {:?}", lib.assets()[i].name, lib.assets()[i].path, t.elapsed(), m.model.vertices.len(), m.model.rest.len(), m.clips.len(), m.variants);
             for c in m.clips.iter() { println!("  {} [{}] {} frames, {} matches", c.name, c.kind, c.clip.frames(), c.clip.matches(&m.model)); }
+            // BASE: part of the name of a clip to put below, for additive ones
+            let mut m = m;
+            if let Some(b) = std::env::var("BASE").ok().and_then(|b| m.clips.iter().find(|x| x.name.contains(&b))) {
+                let mut p = m.model.rest_pose();
+                b.clip.apply(&m.model, 0.0, &mut p);
+                m.model.rest = p.joints;
+            }
             let clip = args.get(4).filter(|c| *c != "-").and_then(|c| m.clips.iter().find(|x| x.name.contains(c.as_str())));
             shoot(&m.model, clip.map(|c| &*c.clip), args.get(5).and_then(|s| s.parse().ok()).unwrap_or(0.0), arg(3)?)?;
         }

@@ -42,6 +42,10 @@ const PLAYER_LOOKS: [(&str, [&str; 7]); 2] = [
     ]),
 ];
 
+/// The file of the school shoes holds two pairs, black and brown, of which the
+/// game shows one.
+const PLAYER_SPARE: &str = "ftw00_shoes00_mesh_shape";
+
 /// Movements that no file of the game mentions, found by trying names.
 const PLAYER_UNLISTED: [&str; 17] = [
     "p0_00_00010_def01_idle01",
@@ -161,7 +165,8 @@ impl SwitchSource {
         let (_, prefix) = PLAYER_MOTIONS.get(motions).context("motions")?;
         let (_, parts) = PLAYER_LOOKS.get(look).unwrap_or(&PLAYER_LOOKS[0]);
         let loaded: Result<Vec<Model>> = parts.par_iter().map(|p| model::load(&self.fs, &player_part(p), None)).collect();
-        let model = model::join_parts("Spielfigur", loaded?);
+        let mut model = model::join_parts("Spielfigur", loaded?);
+        model.meshes.retain(|m| m.name != PLAYER_SPARE);
 
         // Body, face, hair and bag have a file each for the same movement.
         // Only the state machine of the body names them all.
@@ -210,7 +215,8 @@ impl SwitchSource {
                     }
                 }
                 let clip = whole.filter(|c| c.matches(&model) > 0)?;
-                let name = name.strip_prefix("p0_").unwrap_or(name).to_owned();
+                let name = name.strip_prefix("p0_").unwrap_or(name);
+                let name = if clip.is_additive() { format!("additiv_{name}") } else { name.to_owned() };
                 Some(NamedClip { name, kind: "Skelett", clip: Arc::new(clip) })
             })
             .collect();

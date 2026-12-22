@@ -78,6 +78,24 @@ struct BoneTrack {
     scale: Option<Track<Vec3>>,
     rot: Option<Track<Quat>>,
     trans: Option<Track<Vec3>>,
+    /// The values are changes on top of another pose, like a nod.
+    additive: bool,
+}
+
+impl BoneTrack {
+    fn apply(&self, frame: f32, j: &mut Joint) {
+        let mix = |a: Vec3, b: Vec3, t: f32| a.lerp(b, t);
+        if let Some(s) = self.scale.as_ref().and_then(|t| t.sample(frame, mix)) {
+            j.scale = if self.additive { j.scale + s } else { s };
+        }
+        if let Some(r) = self.rot.as_ref().and_then(|t| t.sample(frame, |a, b, t| a.slerp(b, t))) {
+            let r = Mat3::from_quat(r);
+            j.rot = if self.additive { j.rot * r } else { r };
+        }
+        if let Some(p) = self.trans.as_ref().and_then(|t| t.sample(frame, mix)) {
+            j.trans = if self.additive { j.trans + p } else { p };
+        }
+    }
 }
 
 struct MaterialTrack {
@@ -125,6 +143,12 @@ impl TrinityClip {
         });
     }
 
+    /// Whether the clip only makes sense on top of another one. Parts added
+    /// by `extend` do not count.
+    pub fn is_additive(&self) -> bool {
+        self.bones.get("origin").is_some_and(|b| b.additive)
+    }
+
     fn read_bones(&mut self, d: &[u8]) -> Result<()> {
         let root = flat::root(d)?;
         if let Some(info) = root.table(0) {
@@ -138,8 +162,15 @@ impl TrinityClip {
                 scale: track(&t, 1, 12, vec3),
                 rot: track(&t, 3, 6, quat),
                 trans: track(&t, 5, 12, vec3),
+                additive: false,
             };
             self.bones.insert(name.to_owned(), bone);
+        }
+        // Changes instead of poses have a scale of zero nearly everywhere. A
+        // single joint of that size is just hidden.
+        let scales = || self.bones.values().filter_map(|b| b.scale.as_ref()?.values.first());
+        if scales().filter(|s| s.abs().max_element() < 1e-6).count() * 2 > scales().count() {
+            self.bones.values_mut().for_each(|b| b.additive = true);
         }
         // Walk cycles carry the character forward through this bone, which
         // would make the preview jump back at the end of every loop.
@@ -206,16 +237,7 @@ impl Clip for TrinityClip {
     fn apply(&self, model: &Model, frame: f32, pose: &mut Pose) {
         for (i, name) in model.joint_names.iter().enumerate() {
             let Some(t) = self.bones.get(name) else { continue };
-            let j = &mut pose.joints[i];
-            if let Some(s) = t.scale.as_ref().and_then(|t| t.sample(frame, |a, b, t| a.lerp(b, t))) {
-                j.scale = s;
-            }
-            if let Some(r) = t.rot.as_ref().and_then(|t| t.sample(frame, |a, b, t| a.slerp(b, t))) {
-                j.rot = Mat3::from_quat(r);
-            }
-            if let Some(p) = t.trans.as_ref().and_then(|t| t.sample(frame, |a, b, t| a.lerp(b, t))) {
-                j.trans = p;
-            }
+            t.apply(frame, &mut pose.joints[i]);
         }
         for (i, m) in model.materials.iter().enumerate() {
             let Some(t) = self.materials.get(&m.name) else { continue };
@@ -248,6 +270,25 @@ impl Clip for TrinityClip {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn additive_clips_change_the_pose_below() {
+        let still = |v| Some(Track { times: vec![0.0], values: vec![v] });
+        let turn = Quat::from_rotation_x(0.5);
+        let bone = |additive, scale| BoneTrack {
+            scale: still(Vec3::splat(scale)),
+            rot: Some(Track { times: vec![0.0], values: vec![turn] }),
+            trans: still(Vec3::ZERO),
+            additive,
+        };
+        let below = Joint::new(Vec3::ONE, Quat::from_rotation_y(1.0), Vec3::X);
+        let mut j = below;
+        bone(true, 0.0).apply(0.0, &mut j);
+        assert_eq!((j.scale, j.trans), (below.scale, below.trans));
+        assert!(j.rot.abs_diff_eq(below.rot * Mat3::from_quat(turn), 1e-5));
+        bone(false, 2.0).apply(0.0, &mut j);
+        assert_eq!((j.scale, j.trans), (Vec3::splat(2.0), Vec3::ZERO));
+    }
 
     #[test]
     fn walk_cycles_keep_only_vertical_motion() {
