@@ -1,0 +1,11 @@
+# ROMs, Schlüssel und daraus extrahierte Daten niemals einchecken
+/roms/
+*.nds
+*.nsp
+*.xci
+*.nca
+*.keys
+/export/
+
+# Rust
+/target/
