@@ -1,8 +1,8 @@
 //! 3D preview with animation controls.
 
-use super::theme;
+use super::{Viewport, floating, theme};
 use eframe::egui::{self, Rect, Sense, Ui, vec2};
-use eframe::{egui_wgpu, wgpu};
+use eframe::egui_wgpu;
 use pkm_rom_viewer::library::LoadedModel;
 use pkm_rom_viewer::render::{Camera, Renderer, ViewOptions};
 use pkm_rom_viewer::scene::Pose;
@@ -18,7 +18,7 @@ enum Tab {
 
 pub struct ModelView {
     renderer: Renderer,
-    texture: Option<egui::TextureId>,
+    viewport: Viewport,
     options: ViewOptions,
     current: Option<Current>,
     tab: Tab,
@@ -90,7 +90,7 @@ impl ModelView {
     pub fn new(state: &egui_wgpu::RenderState) -> Self {
         Self {
             renderer: Renderer::new(state.device.clone(), state.queue.clone()),
-            texture: None,
+            viewport: Viewport::default(),
             options: ViewOptions::default(),
             current: None,
             tab: Tab::Clips,
@@ -183,34 +183,10 @@ impl ModelView {
         let size = [(rect.width() * scale) as u32, (rect.height() * scale) as u32];
         let pose = c.pose();
         let (view, recreated) = self.renderer.render(&c.data.model, &pose, &c.camera, &self.options, size);
-        let mut egui_renderer = state.renderer.write();
-        let id = match self.texture {
-            Some(id) => {
-                if recreated {
-                    egui_renderer.update_egui_texture_from_wgpu_texture(
-                        &state.device, view, wgpu::FilterMode::Linear, id,
-                    );
-                }
-                id
-            }
-            None => egui_renderer.register_native_texture(&state.device, view, wgpu::FilterMode::Linear),
-        };
-        drop(egui_renderer);
-        self.texture = Some(id);
-        let uv = Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
-        ui.painter().image(id, rect, uv, egui::Color32::WHITE);
+        self.viewport.paint(ui, rect, state, view, recreated);
 
         let mut action = None;
-        let place = |ui: &mut Ui, id: &str, align: egui::Align2, add: &mut dyn FnMut(&mut Ui)| {
-            let offset = -align.to_sign() * 12.0;
-            egui::Area::new(ui.scope_id().with(id))
-                .order(egui::Order::Middle)
-                .constrain_to(rect)
-                .pivot(align)
-                .fixed_pos(align.pos_in_rect(&rect) + offset)
-                .show(ui.ctx(), |ui| theme::overlay().show(ui, |ui| add(ui)));
-        };
-        place(ui, "view_options", egui::Align2::RIGHT_TOP, &mut |ui| {
+        floating(ui, rect, "view_options", egui::Align2::RIGHT_TOP, &mut |ui| {
             ui.horizontal(|ui| {
                 let o = &mut self.options;
                 theme::toggle(ui, &mut o.textures, "Texturen");
@@ -222,29 +198,18 @@ impl ModelView {
                     c.framed = false;
                 }
                 if ui.button("Als PNG").clicked() {
-                    action = Some(Action::Message(save_png(&self.renderer, &c.name)));
+                    action = Some(Action::Message(super::save_png(&self.renderer, &c.name)));
                 }
             });
         });
         if let Some(main) = c.main_clip() {
             let width = (rect.width() - 48.0).clamp(300.0, 760.0);
-            place(ui, "timeline", egui::Align2::CENTER_BOTTOM, &mut |ui| {
+            floating(ui, rect, "timeline", egui::Align2::CENTER_BOTTOM, &mut |ui| {
                 ui.set_width(width);
                 timeline(ui, c, main, &mut self.speed, &mut self.looping);
             });
         }
         action
-    }
-}
-
-fn save_png(r: &Renderer, name: &str) -> String {
-    let Some(path) = rfd::FileDialog::new().set_file_name(format!("{name}.png")).add_filter("PNG", &["png"]).save_file()
-    else {
-        return String::new();
-    };
-    match r.read_back().and_then(|i| Ok(i.save(&path)?)) {
-        Ok(()) => format!("Gespeichert: {}", path.display()),
-        Err(e) => format!("Fehler: {e:#}"),
     }
 }
 

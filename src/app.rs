@@ -5,22 +5,25 @@ use crate::ui::model_view::{Action, ModelView};
 use crate::ui::sound_view::SoundView;
 use crate::ui::texture_view::TextureView;
 use crate::ui::theme;
+use crate::ui::world_view::{self, WorldView};
 use eframe::egui::{self, Ui};
 use pkm_rom_viewer::audio::Sound;
 use pkm_rom_viewer::export;
 use pkm_rom_viewer::library::{self, Kind, LoadedModel, Source};
 use pkm_rom_viewer::scene::Texture;
+use pkm_rom_viewer::world::World;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::Instant;
 
-/// `pkm-rom-viewer [game] [--select <name>] [--clip <name>] [--screenshot <png>]`
+/// `pkm-rom-viewer [game] [--select <name>] [--clip <name>] [--place <name>] [--screenshot <png>]`
 #[derive(Default)]
 pub struct Args {
     game: Option<PathBuf>,
     select: Option<String>,
     clip: Option<String>,
+    place: Option<String>,
     screenshot: Option<PathBuf>,
 }
 
@@ -31,6 +34,7 @@ impl Args {
             match s.as_str() {
                 "--select" => a.select = it.next(),
                 "--clip" => a.clip = it.next(),
+                "--place" => a.place = it.next(),
                 "--screenshot" => a.screenshot = it.next().map(Into::into),
                 _ => a.game = Some(s.into()),
             }
@@ -44,6 +48,7 @@ enum Loaded {
     Model(Box<LoadedModel>, usize),
     Textures(Vec<Texture>),
     Sound(Sound),
+    World(Box<World>, usize),
     /// Finished background work without a view
     Done(String),
 }
@@ -66,6 +71,7 @@ enum View {
     Model,
     Texture,
     Sound,
+    World,
 }
 
 pub struct App {
@@ -75,6 +81,7 @@ pub struct App {
     models: ModelView,
     textures: TextureView,
     sounds: SoundView,
+    worlds: WorldView,
     tx: Sender<Reply>,
     rx: Receiver<Reply>,
     /// Number of the latest request; older replies are ignored.
@@ -97,6 +104,7 @@ impl App {
             models: ModelView::new(state),
             textures: TextureView::default(),
             sounds: SoundView::new(),
+            worlds: WorldView::new(),
             tx,
             rx,
             job: 0,
@@ -133,6 +141,7 @@ impl App {
     fn open(&mut self, ctx: &egui::Context, path: PathBuf) {
         self.sounds.clear();
         self.models.clear();
+        self.worlds.clear();
         self.view = View::Empty;
         self.game = None;
         if !self.games.contains(&path) {
@@ -154,6 +163,7 @@ impl App {
                 Kind::Model => Loaded::Model(Box::new(source.load_model(asset, variant)?), variant),
                 Kind::Texture => Loaded::Textures(source.load_textures(asset)?),
                 Kind::Sound => Loaded::Sound(source.load_sound(asset)?),
+                Kind::World => Loaded::World(Box::new(source.load_world(asset, variant)?), variant),
             })
         });
     }
@@ -221,6 +231,13 @@ impl App {
                 Loaded::Sound(s) => {
                     self.sounds.set(a.name.clone(), a.group.clone(), s);
                     self.view = View::Sound;
+                }
+                Loaded::World(w, variant) => {
+                    self.worlds.set(*w, a.path.clone(), variant);
+                    if let Some(p) = self.args.place.take() {
+                        self.worlds.visit(&p);
+                    }
+                    self.view = View::World;
                 }
                 Loaded::Game(_) | Loaded::Done(_) => {}
             }
@@ -365,18 +382,20 @@ impl eframe::App for App {
         }
 
         let mut action = None;
+        let mut world_action = None;
         let mut message = None;
-        if matches!(self.view, View::Model | View::Texture) {
+        if matches!(self.view, View::Model | View::Texture | View::World) {
             let side = egui::Panel::right("details").default_size(330.0).size_range(260.0..=560.0);
             side.frame(theme::panel(theme::PANEL, 12)).show(ui, |ui| match self.view {
                 View::Model => action = self.models.show_side(ui),
+                View::World => world_action = self.worlds.show_side(ui),
                 _ => message = self.textures.show_side(ui),
             });
         }
         egui::CentralPanel::default().frame(theme::panel(theme::BG, 0)).show(ui, |ui| match self.view {
             View::Empty if self.game.is_none() && self.busy.is_none() => self.welcome(ui),
             View::Empty => {
-                let text = if self.busy.is_some() { "" } else { "Wähle links ein Modell, eine Textur oder einen Sound." };
+                let text = if self.busy.is_some() { "" } else { "Wähle links ein Modell, eine Textur, einen Sound oder eine Karte." };
                 ui.centered_and_justified(|ui| ui.label(theme::muted(text)));
             }
             View::Model => {
@@ -384,9 +403,19 @@ impl eframe::App for App {
                     action = action.take().or(self.models.show(ui, state));
                 }
             }
+            View::World => {
+                if let Some(state) = frame.wgpu_render_state() {
+                    world_action = world_action.take().or(self.worlds.show(ui, state));
+                }
+            }
             View::Texture => self.textures.show(ui),
             View::Sound => message = self.sounds.show(ui),
         });
+        let action = match world_action {
+            Some(world_view::Action::Variant(v)) => Some(Action::Variant(v)),
+            Some(world_view::Action::Message(m)) => Some(Action::Message(m)),
+            None => action,
+        };
         match action {
             Some(Action::Variant(v)) => {
                 if let Some(i) = self.game.as_ref().and_then(|g| g.browser.selected) {

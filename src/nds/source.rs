@@ -2,11 +2,12 @@
 
 use super::nitro::{self, TexSet};
 use super::rom::{Rom, decompress, embedded, narc};
-use super::{anim, g2d, sdat::Sdat};
+use super::{anim, g2d, sdat::Sdat, world::Atlas};
 use crate::audio::Sound;
 use crate::library::{Asset, Kind, LoadedModel, Source};
 use crate::scene::NamedClip;
 use crate::text;
+use crate::world::World;
 use anyhow::{Context, Result, bail};
 use rayon::prelude::*;
 use std::collections::HashMap;
@@ -23,6 +24,8 @@ enum Loc {
     Sequence(usize, usize),
     Wave(usize, usize, usize),
     Stream(usize, usize),
+    /// Map matrix
+    World(usize),
 }
 
 pub struct NdsSource {
@@ -32,6 +35,7 @@ pub struct NdsSource {
     sounds: Vec<Sdat>,
     /// Texture name -> texture sets containing it.
     texture_index: HashMap<String, Vec<(usize, usize, usize)>>,
+    atlas: Option<Atlas>,
 }
 
 /// What a scan of one archive found.
@@ -85,7 +89,13 @@ impl NdsSource {
                 sounds.push(s);
             }
         }
-        Ok(Self { rom, assets, locs, sounds, texture_index })
+        let atlas = if bw { Atlas::read(&rom).ok() } else { None };
+        for e in atlas.iter().flat_map(Atlas::entries) {
+            let path = format!("a/0/0/9#{}", e.matrix);
+            assets.push(Asset { kind: Kind::World, group: e.group.into(), name: e.name, path });
+            locs.push(Loc::World(e.matrix));
+        }
+        Ok(Self { rom, assets, locs, sounds, texture_index, atlas })
     }
 
     fn with_embedded<T>(&self, file: usize, member: usize, f: impl FnOnce(&[&[u8]]) -> Result<T>) -> Result<T> {
@@ -332,6 +342,13 @@ impl Source for NdsSource {
             }
             _ => bail!("not a texture"),
         }
+    }
+
+    fn load_world(&self, asset: usize, season: usize) -> Result<World> {
+        let (Some(&Loc::World(matrix)), Some(atlas)) = (self.locs.get(asset), &self.atlas) else { bail!("not a map") };
+        let mut world = atlas.load(&self.rom, matrix, season)?;
+        world.name = self.assets[asset].name.clone();
+        Ok(world)
     }
 
     fn load_sound(&self, asset: usize) -> Result<Sound> {

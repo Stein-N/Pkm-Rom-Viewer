@@ -3,6 +3,54 @@ pub mod model_view;
 pub mod sound_view;
 pub mod texture_view;
 pub mod theme;
+pub mod world_view;
+
+use eframe::egui::{self, Rect, Ui};
+use eframe::{egui_wgpu, wgpu};
+use pkm_rom_viewer::render::Renderer;
+
+/// Shows the output of a [`Renderer`] as an image.
+#[derive(Default)]
+pub struct Viewport(Option<egui::TextureId>);
+
+impl Viewport {
+    pub fn paint(
+        &mut self, ui: &Ui, rect: Rect, state: &egui_wgpu::RenderState, view: &wgpu::TextureView, recreated: bool,
+    ) {
+        let mut renderer = state.renderer.write();
+        let filter = wgpu::FilterMode::Linear;
+        let id = *self.0.get_or_insert_with(|| renderer.register_native_texture(&state.device, view, filter));
+        if recreated {
+            renderer.update_egui_texture_from_wgpu_texture(&state.device, view, filter, id);
+        }
+        drop(renderer);
+        let uv = Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
+        ui.painter().image(id, rect, uv, egui::Color32::WHITE);
+    }
+}
+
+/// A panel over the viewport, in one of its corners.
+pub fn floating(ui: &Ui, rect: Rect, id: &str, align: egui::Align2, add: &mut dyn FnMut(&mut Ui)) {
+    let offset = -align.to_sign() * 12.0;
+    egui::Area::new(ui.scope_id().with(id))
+        .order(egui::Order::Middle)
+        .constrain_to(rect)
+        .pivot(align)
+        .fixed_pos(align.pos_in_rect(&rect) + offset)
+        .show(ui.ctx(), |ui| theme::overlay().show(ui, |ui| add(ui)));
+}
+
+/// Asks for a file and saves the last rendered image.
+pub fn save_png(r: &Renderer, name: &str) -> String {
+    let Some(path) = rfd::FileDialog::new().set_file_name(format!("{name}.png")).add_filter("PNG", &["png"]).save_file()
+    else {
+        return String::new();
+    };
+    match r.read_back().and_then(|i| Ok(i.save(&path)?)) {
+        Ok(()) => format!("Gespeichert: {}", path.display()),
+        Err(e) => format!("Fehler: {e:#}"),
+    }
+}
 
 /// Drives widgets with simulated input, without a window or GPU.
 #[cfg(test)]

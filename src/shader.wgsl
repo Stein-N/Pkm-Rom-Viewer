@@ -1,5 +1,6 @@
 struct Scene {
     view_proj: mat4x4<f32>,
+    // w: strength of highlights
     eye: vec4<f32>,
     key: vec4<f32>,
 }
@@ -90,7 +91,7 @@ fn fs(v: VsOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
     let h = normalize(scene.key.xyz + to_eye);
     let spec = pow(max(dot(n, h), 0.0), 40.0) * 0.06;
     let rim = pow(1.0 - max(dot(n, to_eye), 0.0), 4.0) * 0.10;
-    let lit = base * (sky + wrap * vec3<f32>(0.78, 0.76, 0.72)) + spec + rim * sky;
+    let lit = base * (sky + wrap * vec3<f32>(0.78, 0.76, 0.72)) + (spec + rim * sky) * scene.eye.w;
     return vec4<f32>(lit, alpha);
 }
 

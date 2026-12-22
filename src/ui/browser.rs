@@ -5,6 +5,8 @@ use eframe::egui::{self, Ui};
 use pkm_rom_viewer::library::{Asset, Kind};
 use std::collections::HashSet;
 
+const KINDS: [Kind; 4] = [Kind::Model, Kind::Texture, Kind::Sound, Kind::World];
+
 enum Row {
     Group { name: String, count: usize, open: bool },
     Asset(usize),
@@ -15,7 +17,7 @@ pub struct Browser {
     pub search: String,
     pub selected: Option<usize>,
     open: HashSet<(Kind, String)>,
-    counts: [usize; 3],
+    counts: [usize; 4],
     rows: Vec<Row>,
     dirty: bool,
     reveal: bool,
@@ -23,12 +25,12 @@ pub struct Browser {
 
 impl Browser {
     pub fn new(assets: &[Asset]) -> Self {
-        let counts = [Kind::Model, Kind::Texture, Kind::Sound].map(|k| assets.iter().filter(|a| a.kind == k).count());
+        let counts = KINDS.map(|k| assets.iter().filter(|a| a.kind == k).count());
         let mut open = HashSet::new();
-        for k in [Kind::Model, Kind::Texture, Kind::Sound] {
+        for k in KINDS {
             // Start with the most interesting group unfolded.
             let mut groups = assets.iter().filter(|a| a.kind == k).map(|a| &a.group);
-            let first = groups.clone().find(|g| g.starts_with("Pokémon") || *g == "Musik").or(groups.next());
+            let first = groups.clone().find(|g| g.starts_with("Pokémon") || matches!(g.as_str(), "Musik" | "Overworld")).or(groups.next());
             open.extend(first.map(|g| (k, g.clone())));
         }
         Self {
@@ -62,7 +64,7 @@ impl Browser {
             }
         }
         // Named categories first, generic archives last.
-        groups.sort_by_key(|(n, _)| (n.starts_with("Archiv "), !n.starts_with("Pokémon"), n.to_lowercase()));
+        groups.sort_by_key(|(n, _)| (n.starts_with("Archiv "), !n.starts_with("Pokémon") && n != "Overworld", n.to_lowercase()));
         self.rows.clear();
         for (name, items) in groups {
             let open = !needles.is_empty() || self.open.contains(&(self.kind, name.clone()));
@@ -76,11 +78,15 @@ impl Browser {
 
     /// Returns the asset the user picked in this frame.
     pub fn show(&mut self, ui: &mut Ui, assets: &[Asset]) -> Option<usize> {
-        let labels = [
+        let mut labels = vec![
             (Kind::Model, format!("Modelle {}", self.counts[0])),
             (Kind::Texture, format!("Texturen {}", self.counts[1])),
             (Kind::Sound, format!("Sounds {}", self.counts[2])),
         ];
+        if self.counts[3] > 0 {
+            labels.iter_mut().for_each(|l| l.1.truncate(l.1.find(' ').unwrap_or(0)));
+            labels.push((Kind::World, "Welt".into()));
+        }
         self.dirty |= theme::segmented(ui, &mut self.kind, &labels);
         ui.add_space(2.0);
         let edit = egui::TextEdit::singleline(&mut self.search)

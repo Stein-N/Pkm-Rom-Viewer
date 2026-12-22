@@ -265,6 +265,56 @@ fn main() -> Result<()> {
             }
             println!("{} models, {:.0} MB, largest {} with {:.1} MB, notes {notes:?}", list.len(), total as f32 / 1e6, lib.assets()[largest.1].name, largest.0 as f32 / 1e6);
         }
+        // world <game> <name> <out.png> [season] [place] [distance] [pitch] [yaw] [w] [seconds]
+        "world" => {
+            let lib = library::open(Path::new(arg(1)?))?;
+            let i = lib.assets().iter().position(|a| a.kind == Kind::World && (a.name.contains(&args[2]) || a.path.ends_with(&args[2]))).context("no such map")?;
+            let num = |i: usize, d: f32| args.get(i).and_then(|s| s.parse().ok()).unwrap_or(d);
+            let t = Instant::now();
+            let w = lib.load_world(i, num(4, 0.0) as usize)?;
+            println!("{} loaded in {:?}: {} cells, {} objects, {} triangles, {} batches, {} materials, {} textures, {} motions, {} places, {:?}, bounds {:?}", w.name, t.elapsed(), w.cells.len(), w.objects, w.triangles(), w.cells.iter().map(|c| c.batches.len()).sum::<usize>(), w.materials.len(), w.textures.len(), w.motions.len(), w.places.len(), w.variants, w.bounds());
+            for c in &w.cells {
+                for b in c.batches.iter().filter(|b| w.materials[b.material].texture.is_none()) {
+                    let at = c.vertices[c.indices[b.indices.start as usize] as usize].pos;
+                    println!("  untextured {:?} {} triangles at {at:?} color {:?}", b.layer, b.indices.len() / 3, w.materials[b.material].color);
+                }
+            }
+            let mut cam = Camera::frame(w.bounds(), 1.5);
+            if let Some(p) = args.get(5).and_then(|n| w.places.iter().find(|p| p.name == *n)) { cam.target = p.position; }
+            cam.distance = num(6, cam.distance);
+            (cam.pitch, cam.yaw) = (num(7, 1.0), num(8, 0.0));
+            let mut r = render::headless()?;
+            r.set_world(Some(&w));
+            let width = num(9, 1200.0) as u32;
+            let size = [width, width * 2 / 3];
+            let opts = render::WorldOptions::default();
+            let cells = r.render_world(&w, &cam, &opts, num(10, 0.0), size).2;
+            r.read_back()?.save(arg(3)?)?;
+            let t = Instant::now();
+            for k in 0..30 { r.render_world(&w, &cam, &opts, k as f32 / 30.0, size); }
+            r.read_back()?;
+            println!("{cells} cells in view, {:?} per frame", t.elapsed() / 30);
+        }
+        // worlds <game>: loads every map
+        "worlds" => {
+            use rayon::prelude::*;
+            let lib = library::open(Path::new(arg(1)?))?;
+            let list: Vec<usize> = (0..lib.assets().len()).filter(|&i| lib.assets()[i].kind == Kind::World).collect();
+            let bad: Vec<String> = list.par_iter().filter_map(|&i| {
+                let t = Instant::now();
+                let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| lib.load_world(i, 0)));
+                let name = &lib.assets()[i].name;
+                if t.elapsed().as_millis() > 700 { return Some(format!("{name}: took {:?}", t.elapsed())); }
+                match r {
+                    Ok(Ok(w)) if w.cells.is_empty() => Some(format!("{name}: empty")),
+                    Ok(Ok(w)) => { let n = w.materials.iter().filter(|m| m.texture.is_none()).count(); (n > 2).then(|| format!("{name}: {n} of {} materials without texture", w.materials.len())) }
+                    Ok(Err(e)) => Some(format!("{name}: {e:#}")),
+                    Err(_) => Some(format!("{name}: panic")),
+                }
+            }).collect();
+            println!("{} maps, {} notes", list.len(), bad.len());
+            bad.iter().for_each(|b| println!("{b}"));
+        }
         // find <game> <text>: assets with the text in their name or path
         "find" => {
             let lib = library::open(Path::new(arg(1)?))?;

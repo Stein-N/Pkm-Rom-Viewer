@@ -5,6 +5,7 @@ use crate::n3ds::source::N3dsSource;
 use crate::nds::source::NdsSource;
 use crate::scene::{Model, NamedClip, Texture};
 use crate::switch::source::SwitchSource;
+use crate::world::World;
 use anyhow::{Result, bail};
 use std::path::{Path, PathBuf};
 
@@ -13,6 +14,7 @@ pub enum Kind {
     Model,
     Texture,
     Sound,
+    World,
 }
 
 #[derive(Clone, Debug)]
@@ -41,6 +43,9 @@ pub trait Source: Send + Sync {
     fn load_model(&self, asset: usize, variant: usize) -> Result<LoadedModel>;
     fn load_textures(&self, asset: usize) -> Result<Vec<Texture>>;
     fn load_sound(&self, asset: usize) -> Result<Sound>;
+    fn load_world(&self, _asset: usize, _variant: usize) -> Result<World> {
+        bail!("Für dieses Spiel gibt es noch keine Weltansicht.")
+    }
 }
 
 /// Opens an NDS or 3DS ROM or an extracted Switch game directory.

@@ -7,6 +7,9 @@ use eframe::wgpu::{self, util::DeviceExt};
 use glam::{Mat4, Vec3, camera};
 use std::collections::HashMap;
 
+mod world;
+pub use world::WorldOptions;
+
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 const FORMAT_SRGB: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
@@ -54,6 +57,11 @@ impl Camera {
         let near = (self.distance * 0.01).max(far * 1e-5);
         camera::rh::proj::directx::perspective(Self::FOV, aspect, near, far)
             * camera::rh::view::look_at_mat4(self.eye(), self.target, Vec3::Y)
+    }
+    /// Position in the image, from 0 to 1, of a point in front of the camera.
+    pub fn project(&self, p: Vec3, aspect: f32) -> Option<[f32; 2]> {
+        let c = self.view_proj(aspect) * p.extend(1.0);
+        (c.w > 0.0).then(|| [c.x / c.w * 0.5 + 0.5, 0.5 - c.y / c.w * 0.5])
     }
     /// Moves the target along the view plane; `delta` is in viewport heights.
     pub fn pan(&mut self, delta: [f32; 2]) {
@@ -140,6 +148,7 @@ pub struct Renderer {
     white: wgpu::TextureView,
     target: Option<Target>,
     model: Option<GpuModel>,
+    world: Option<world::GpuWorld>,
 }
 
 const VERTEX_ATTRS: [wgpu::VertexAttribute; 6] = wgpu::vertex_attr_array![
@@ -309,7 +318,7 @@ impl Renderer {
         let white = upload(&device, &queue, &[255; 4], 1, 1, true);
         Self {
             device, queue, scene_layout, mat_layout, tex_layout, pipelines, wire, lines, overlay,
-            scene, samplers, white, target: None, model: None,
+            scene, samplers, white, target: None, model: None, world: None,
         }
     }
 
@@ -339,26 +348,7 @@ impl Renderer {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let scene_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: None,
-            layout: &self.scene_layout,
-            entries: &[
-                wgpu::BindGroupEntry { binding: 0, resource: self.scene.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 1, resource: palette.as_entire_binding() },
-            ],
-        });
-        let mat_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: None,
-            layout: &self.mat_layout,
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
-                    buffer: &materials,
-                    offset: 0,
-                    size: wgpu::BufferSize::new(size_of::<MatUniform>() as u64),
-                }),
-            }],
-        });
+        let (scene_group, mat_group) = (self.scene_group(&palette), self.mat_group(&materials));
         let normals: Vec<usize> = m.materials.iter().filter_map(|m| m.normal_map).collect();
         let views = m
             .textures
@@ -378,6 +368,32 @@ impl Renderer {
             views,
             groups: HashMap::new(),
         }
+    }
+
+    fn scene_group(&self, palette: &wgpu::Buffer) -> wgpu::BindGroup {
+        self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: None,
+            layout: &self.scene_layout,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: self.scene.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 1, resource: palette.as_entire_binding() },
+            ],
+        })
+    }
+
+    fn mat_group(&self, materials: &wgpu::Buffer) -> wgpu::BindGroup {
+        self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: None,
+            layout: &self.mat_layout,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                    buffer: materials,
+                    offset: 0,
+                    size: wgpu::BufferSize::new(size_of::<MatUniform>() as u64),
+                }),
+            }],
+        })
     }
 
     fn ensure_target(&mut self, size: [u32; 2]) -> bool {
@@ -438,23 +454,7 @@ impl Renderer {
         }
         let mut mats = vec![0u8; model.materials.len() * MAT_STRIDE as usize];
         for (i, m) in model.materials.iter().enumerate() {
-            let cutoff = match m.alpha {
-                Alpha::Opaque => -1.0,
-                Alpha::Mask => 0.5,
-                Alpha::Blend => 0.004,
-            };
-            let on = |b: bool| if b { 1.0 } else { 0.0 };
-            let u = MatUniform {
-                color: pose.color[i],
-                uv_x: [pose.uv[i].x[0], pose.uv[i].x[1], pose.uv[i].x[2], 0.0],
-                uv_y: [pose.uv[i].y[0], pose.uv[i].y[1], pose.uv[i].y[2], 0.0],
-                flags: [
-                    on(m.unlit && opts.textures),
-                    cutoff,
-                    on(m.normal_map.is_some_and(|n| n < gpu.views.len())),
-                    on(!opts.textures),
-                ],
-            };
+            let u = material_uniform(m, pose.color[i], &pose.uv[i], gpu.views.len(), opts.textures);
             let at = i * MAT_STRIDE as usize;
             mats[at..at + size_of::<MatUniform>()].copy_from_slice(bytemuck::bytes_of(&u));
         }
@@ -465,21 +465,8 @@ impl Renderer {
             let tex = pose.texture[i].filter(|t| *t < gpu.views.len());
             gpu.groups.entry((i, tex)).or_insert_with(|| {
                 let view = |t: Option<usize>| t.and_then(|t| gpu.views.get(t)).unwrap_or(&self.white);
-                self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-                    label: None,
-                    layout: &self.tex_layout,
-                    entries: &[
-                        wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(view(tex)) },
-                        wgpu::BindGroupEntry {
-                            binding: 1,
-                            resource: wgpu::BindingResource::TextureView(view(m.normal_map)),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 2,
-                            resource: wgpu::BindingResource::Sampler(&self.samplers[&(m.wrap, m.pixelated)]),
-                        },
-                    ],
-                })
+                let sampler = &self.samplers[&(m.wrap, m.pixelated)];
+                texture_group(&self.device, &self.tex_layout, view(tex), view(m.normal_map), sampler)
             });
         }
 
@@ -508,25 +495,7 @@ impl Renderer {
         let resolve = t.output.create_view(&wgpu::TextureViewDescriptor { format: Some(FORMAT_SRGB), ..Default::default() });
         let mut enc = self.device.create_command_encoder(&Default::default());
         {
-            let [r, g, b] = opts.background.map(f64::from);
-            let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("model"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &t.msaa,
-                    depth_slice: None,
-                    resolve_target: Some(&resolve),
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color { r, g, b, a: 1.0 }),
-                        store: wgpu::StoreOp::Discard,
-                    },
-                })],
-                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                    view: &t.depth,
-                    depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(1.0), store: wgpu::StoreOp::Discard }),
-                    stencil_ops: None,
-                }),
-                ..Default::default()
-            });
+            let mut pass = begin_pass(&mut enc, t, &resolve, opts.background);
             let default_group = gpu.groups.values().next();
             pass.set_bind_group(0, &gpu.scene_group, &[]);
             pass.set_bind_group(1, &gpu.mat_group, &[0]);
@@ -602,6 +571,61 @@ impl Renderer {
         let px = data.chunks_exact(stride as usize).flat_map(|r| &r[..w as usize * 4]).copied().collect();
         image::RgbaImage::from_raw(w, h, px).context("image size mismatch")
     }
+}
+
+fn material_uniform(m: &Material, color: [f32; 4], uv: &UvTransform, textures: usize, textured: bool) -> MatUniform {
+    let cutoff = match m.alpha {
+        Alpha::Opaque => -1.0,
+        Alpha::Mask => 0.5,
+        Alpha::Blend => 0.004,
+    };
+    let on = |b: bool| if b { 1.0 } else { 0.0 };
+    MatUniform {
+        color,
+        uv_x: [uv.x[0], uv.x[1], uv.x[2], 0.0],
+        uv_y: [uv.y[0], uv.y[1], uv.y[2], 0.0],
+        flags: [on(m.unlit && textured), cutoff, on(m.normal_map.is_some_and(|n| n < textures)), on(!textured)],
+    }
+}
+
+fn texture_group(
+    device: &wgpu::Device, layout: &wgpu::BindGroupLayout, color: &wgpu::TextureView, normal: &wgpu::TextureView,
+    sampler: &wgpu::Sampler,
+) -> wgpu::BindGroup {
+    let entry = |binding, resource| wgpu::BindGroupEntry { binding, resource };
+    device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: None,
+        layout,
+        entries: &[
+            entry(0, wgpu::BindingResource::TextureView(color)),
+            entry(1, wgpu::BindingResource::TextureView(normal)),
+            entry(2, wgpu::BindingResource::Sampler(sampler)),
+        ],
+    })
+}
+
+fn begin_pass<'e>(
+    enc: &'e mut wgpu::CommandEncoder, t: &Target, resolve: &wgpu::TextureView, background: [f32; 3],
+) -> wgpu::RenderPass<'e> {
+    let [r, g, b] = background.map(f64::from);
+    enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: Some("viewport"),
+        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+            view: &t.msaa,
+            depth_slice: None,
+            resolve_target: Some(resolve),
+            ops: wgpu::Operations {
+                load: wgpu::LoadOp::Clear(wgpu::Color { r, g, b, a: 1.0 }),
+                store: wgpu::StoreOp::Discard,
+            },
+        })],
+        depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+            view: &t.depth,
+            depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(1.0), store: wgpu::StoreOp::Discard }),
+            stencil_ops: None,
+        }),
+        ..Default::default()
+    })
 }
 
 fn grid_lines(radius: f32, out: &mut Vec<LineVertex>) {

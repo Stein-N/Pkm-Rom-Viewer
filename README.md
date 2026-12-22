@@ -49,6 +49,28 @@ Bei NDS-Modellen lassen sich mehrere Animationsarten gleichzeitig aktivieren,
 zum Beispiel Skelett und Textur-UV. Ansichten und Texturen lassen sich als PNG
 speichern, Sounds als WAV.
 
+## Weltansicht
+
+Der Reiter „Welt“ setzt bei Pokémon Schwarz und Weiß die ganze Overworld aus
+ihren Kartenteilen zusammen, mit Gebäuden, Türen, bewegtem Wasser und den vier
+Jahreszeiten. Höhlen, Brücken und Innenräume sind eigene Karten in derselben
+Liste. Ein Klick auf einen Ort fliegt dorthin.
+
+| Aktion | Eingabe |
+| --- | --- |
+| Über die Karte bewegen | Ziehen mit der linken Maustaste |
+| Drehen und neigen | Rechte Maustaste oder Umschalt + Ziehen |
+| Zoomen | Mausrad |
+| Fliegen, schneller fliegen | W A S D, mit Umschalt |
+| Tiefer, höher | Q, E |
+| Übersicht | Doppelklick |
+
+- Personen und Gegenstände, die das Spiel erst per Ereignis setzt (zum Beispiel
+  die Schiffe in Marea City), fehlen.
+- Städte wie Stratos City sind im Spiel eigene Karten und stehen deshalb nicht
+  auf der großen Karte. Die Lücken zwischen den Teilen gibt es auch im Spiel.
+- Für Omega Rubin und Karmesin gibt es noch keine Weltansicht.
+
 ## Export nach Godot
 
 Die Schaltfläche „Als GLB exportieren (Godot)“ schreibt das angezeigte Modell
@@ -91,6 +113,7 @@ in den Projektordner legen, Godot importiert sie von selbst.
 - `src/cast.rs`: Namen der Charaktere
 - `src/switch`: TRPFS-Archive, Trinity-Formate, BNTX, Wwise
 - `src/scene.rs`, `src/render.rs`: gemeinsames Modell und Renderer
+- `src/world.rs`, `src/render/world.rs`: zusammengesetzte Karten und ihre Darstellung
 - `src/export.rs`: GLB-Export
 - `src/ui`, `src/app.rs`: Oberfläche
 - `src/bin/probe.rs`: Kommandozeilenwerkzeug zum Untersuchen und Testen
