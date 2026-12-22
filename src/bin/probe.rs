@@ -2,6 +2,7 @@
 
 use anyhow::{Context, Result};
 use pkm_rom_viewer::nds::{self, nitro::{self, TexSet}, rom::{Rom, decompress, embedded, narc}};
+use pkm_rom_viewer::export;
 use pkm_rom_viewer::library::{self, Kind};
 use pkm_rom_viewer::render::{self, Camera, ViewOptions};
 use pkm_rom_viewer::scene::{Clip, Model, Pose};
@@ -210,6 +211,58 @@ fn main() -> Result<()> {
             for c in m.clips.iter() { println!("  {} [{}] {} frames, {} matches", c.name, c.kind, c.clip.frames(), c.clip.matches(&m.model)); }
             let clip = args.get(4).filter(|c| *c != "-").and_then(|c| m.clips.iter().find(|x| x.name.contains(c.as_str())));
             shoot(&m.model, clip.map(|c| &*c.clip), args.get(5).and_then(|s| s.parse().ok()).unwrap_or(0.0), arg(3)?)?;
+        }
+        // export <game> <model> <out.glb> [variant] [json]: `json` also writes the
+        // viewer's vertex bounds at sample times, to compare importers with
+        "export" => {
+            let lib = library::open(Path::new(arg(1)?))?;
+            let i = lib.assets().iter().position(|a| a.kind == Kind::Model && (a.name.contains(arg(2).unwrap()) || a.path.contains(arg(2).unwrap()))).context("no such model")?;
+            let m = lib.load_model(i, args.get(4).and_then(|s| s.parse().ok()).unwrap_or(0))?;
+            let t = Instant::now();
+            let out = export::glb(&m, &Path::new(arg(3)?).file_stem().unwrap_or_default().to_string_lossy(), lib.unit())?;
+            println!("{}: {} animations of {} clips, {:.1} MB in {:?} {:?}", lib.assets()[i].name, out.animations, m.clips.len(), out.glb.len() as f32 / 1e6, t.elapsed(), out.notes);
+            std::fs::write(arg(3)?, &out.glb)?;
+            let mut names = std::collections::HashMap::<&str, usize>::new();
+            m.clips.iter().for_each(|c| *names.entry(c.name.split(" (").next().unwrap()).or_default() += 1);
+            let mut checks = Vec::new();
+            for c in &m.clips {
+                // Joined clips have no single counterpart to compare with.
+                let name = c.name.split(" (").next().unwrap();
+                if names[name] > 1 { continue; }
+                for part in [0.0, 0.37, 0.8] {
+                    let frame = ((c.clip.frames() - 1.0) * part).round();
+                    let mut p = m.model.rest_pose();
+                    c.clip.apply(&m.model, frame, &mut p);
+                    let (lo, hi) = m.model.bounds(&p);
+                    checks.push(serde_json::json!({"clip": name, "time": frame / c.clip.fps(), "lo": (lo * lib.unit()).to_array(), "hi": (hi * lib.unit()).to_array()}));
+                }
+            }
+            if args.get(5).is_none() { return Ok(()); }
+            std::fs::write(format!("{}.json", arg(3)?), serde_json::Value::from(checks).to_string())?;
+        }
+        // exports <game> <every nth>: exports models to memory
+        "exports" => {
+            use rayon::prelude::*;
+            let lib = library::open(Path::new(arg(1)?))?;
+            let n: usize = arg(2)?.parse()?;
+            let list: Vec<usize> = (0..lib.assets().len()).filter(|&i| lib.assets()[i].kind == Kind::Model).step_by(n).collect();
+            let sizes: Vec<_> = list.par_iter().map(|&i| {
+                let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| export::glb(&lib.load_model(i, 0)?, "Modell", lib.unit())));
+                (i, r.unwrap_or_else(|_| Err(anyhow::anyhow!("panic"))))
+            }).collect();
+            let mut notes = std::collections::BTreeMap::<String, usize>::new();
+            let (mut total, mut largest) = (0, (0, 0));
+            for (i, r) in &sizes {
+                match r {
+                    Ok(e) => {
+                        total += e.glb.len();
+                        largest = largest.max((e.glb.len(), *i));
+                        e.notes.iter().for_each(|n| *notes.entry(n.split('„').next().unwrap().into()).or_default() += 1);
+                    }
+                    Err(e) => println!("ERR {}: {e:#}", lib.assets()[*i].name),
+                }
+            }
+            println!("{} models, {:.0} MB, largest {} with {:.1} MB, notes {notes:?}", list.len(), total as f32 / 1e6, lib.assets()[largest.1].name, largest.0 as f32 / 1e6);
         }
         // frames <game> <model> <out dir> <clip[*repeats]>...: 1280x720 PNGs at 60 fps
         "frames" => {

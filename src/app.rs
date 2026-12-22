@@ -7,6 +7,7 @@ use crate::ui::texture_view::TextureView;
 use crate::ui::theme;
 use eframe::egui::{self, Ui};
 use pkm_rom_viewer::audio::Sound;
+use pkm_rom_viewer::export;
 use pkm_rom_viewer::library::{self, Kind, LoadedModel, Source};
 use pkm_rom_viewer::scene::Texture;
 use std::path::{Path, PathBuf};
@@ -43,6 +44,8 @@ enum Loaded {
     Model(Box<LoadedModel>, usize),
     Textures(Vec<Texture>),
     Sound(Sound),
+    /// Finished background work without a view
+    Done(String),
 }
 
 struct Reply {
@@ -155,6 +158,28 @@ impl App {
         });
     }
 
+    fn export(&mut self, ctx: &egui::Context, model: Arc<LoadedModel>, name: &str) {
+        let Some(scale) = self.game.as_ref().map(|g| g.source.unit()) else { return };
+        let file: String = name.chars().map(|c| if r#"<>:"/\|?*"#.contains(c) { '_' } else { c }).collect();
+        let dialog = rfd::FileDialog::new().set_file_name(format!("{file}.glb")).add_filter("glTF (GLB)", &["glb"]);
+        let Some(path) = dialog.save_file() else { return };
+        self.spawn(ctx, format!("{name} wird exportiert …"), 0, move || {
+            let node = path.file_stem().map_or(file.clone(), |s| s.to_string_lossy().into_owned());
+            let out = export::glb(&model, &node, scale)?;
+            std::fs::write(&path, &out.glb)?;
+            let mut text = format!(
+                "Exportiert: {} ({} Animationen, {:.1} MB)",
+                path.display(),
+                out.animations,
+                out.glb.len() as f32 / 1e6
+            );
+            for n in &out.notes {
+                text += &format!("\nHinweis: {n}");
+            }
+            Ok(Loaded::Done(text))
+        });
+    }
+
     fn receive(&mut self, ctx: &egui::Context) {
         while let Ok(r) = self.rx.try_recv() {
             if r.job != self.job {
@@ -175,6 +200,10 @@ impl App {
                 self.apply_selection(ctx);
                 continue;
             }
+            if let Loaded::Done(text) = loaded {
+                self.toast = Some((text, false, Instant::now()));
+                continue;
+            }
             let Some(g) = &self.game else { continue };
             let a = &g.source.assets()[r.asset];
             match loaded {
@@ -193,7 +222,7 @@ impl App {
                     self.sounds.set(a.name.clone(), a.group.clone(), s);
                     self.view = View::Sound;
                 }
-                Loaded::Game(_) => {}
+                Loaded::Game(_) | Loaded::Done(_) => {}
             }
         }
     }
@@ -370,6 +399,7 @@ impl eframe::App for App {
                     self.view = View::Texture;
                 }
             }
+            Some(Action::Export(model, name)) => self.export(&ctx, model, &name),
             Some(Action::Message(m)) => message = Some(m),
             None => {}
         }

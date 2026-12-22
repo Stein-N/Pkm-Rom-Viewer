@@ -171,6 +171,9 @@ fn describe(path: &str, species: &[String]) -> (String, String) {
 }
 
 impl Source for SwitchSource {
+    fn unit(&self) -> f32 {
+        1.0
+    }
     fn title(&self) -> String {
         self.title.clone()
     }

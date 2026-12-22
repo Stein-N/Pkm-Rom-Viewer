@@ -32,6 +32,8 @@ pub struct LoadedModel {
 }
 
 pub trait Source: Send + Sync {
+    /// Length of one model unit in meters.
+    fn unit(&self) -> f32;
     fn title(&self) -> String;
     fn platform(&self) -> &'static str;
     fn assets(&self) -> &[Asset];

@@ -236,6 +236,10 @@ fn list_sounds(
 }
 
 impl Source for NdsSource {
+    /// Maps use 16 units per walkable tile, which becomes one meter.
+    fn unit(&self) -> f32 {
+        1.0 / 16.0
+    }
     fn title(&self) -> String {
         format!("{} [{}]", self.rom.title, self.rom.code)
     }

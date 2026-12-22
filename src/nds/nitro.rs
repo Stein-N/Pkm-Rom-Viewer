@@ -129,10 +129,11 @@ impl TexSet {
         let names = ["", "A3I5", "4 Farben", "16 Farben", "256 Farben", "4x4", "A5I3", "RGB555"];
         match format {
             1 | 6 => {
-                translucent = true;
                 let (bits, max) = if format == 1 { (5, 7) } else { (3, 31) };
                 for (i, &b) in d.sub(base, w * h)?.iter().enumerate() {
                     let a = (b >> bits) as u32 * 255 / max;
+                    // Many solid textures use these formats for their shades.
+                    translucent |= a > 0 && a < 255;
                     put(i, color((b & ((1 << bits) - 1)) as usize), a as u8);
                 }
             }
@@ -207,6 +208,37 @@ pub struct NitroRig {
 }
 
 impl NitroRig {
+    /// Parent and scale compensation per joint, as used by the matrix ops.
+    pub fn hierarchy(&self, joints: usize) -> (Vec<Option<usize>>, Vec<bool>) {
+        let (mut parents, mut compensated) = (vec![None; joints], vec![false; joints]);
+        for op in &self.ops {
+            if let Op::Node { base, node, compensate, .. } = op
+                && *node < joints
+            {
+                parents[*node] = match &self.ops[*base] {
+                    Op::Node { node: p, .. } if p != node => Some(*p),
+                    _ => None,
+                };
+                compensated[*node] = *compensate;
+            }
+        }
+        (parents, compensated)
+    }
+
+    /// Joints and weights behind every palette slot; empty means static.
+    pub fn influences(&self) -> Vec<Vec<(usize, f32)>> {
+        let single = |i: usize| match &self.ops[i] {
+            Op::Node { node, .. } => Some(*node),
+            _ => None,
+        };
+        (0..self.ops.len())
+            .map(|i| match &self.ops[i] {
+                Op::Mix(parts) => parts.iter().filter_map(|(src, node, w)| Some((single(*src).unwrap_or(*node), *w))).collect(),
+                _ => single(i).map(|n| (n, 1.0)).into_iter().collect(),
+            })
+            .collect()
+    }
+
     pub fn resolve(&self, pose: &Pose) -> Resolved {
         let mut palette: Vec<Mat4> = Vec::with_capacity(self.ops.len());
         let mut node_pos: Vec<Option<Vec3>> = vec![None; pose.joints.len()];
