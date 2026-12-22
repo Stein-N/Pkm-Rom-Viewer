@@ -45,3 +45,10 @@ debug = "line-tables-only"
 
 [dev-dependencies]
 gltf = "1.4.1"
+
+# Small standalone program to pass on: cargo build --profile dist
+[profile.dist]
+inherits = "release"
+debug = false
+strip = true
+lto = "thin"

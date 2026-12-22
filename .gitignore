@@ -9,3 +9,6 @@
 
 # Rust
 /target/
+
+# Fertige Programme
+/dist/
