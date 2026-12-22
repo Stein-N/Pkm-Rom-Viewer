@@ -578,6 +578,8 @@ fn load_materials(d: &[u8], set: Option<&TexSet>) -> Result<Materials> {
             name,
             texture,
             normal_map: None,
+            second: None,
+            hidden: false,
             wrap: [wrap(16, 18), wrap(17, 19)],
             // Alpha 0 means wireframe on the DS; show it solid instead.
             color: [rgb[0], rgb[1], rgb[2], if alpha == 0.0 { 1.0 } else { alpha }],

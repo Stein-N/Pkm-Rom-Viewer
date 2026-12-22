@@ -7,6 +7,7 @@ use eframe::wgpu::{self, util::DeviceExt};
 use glam::{Mat4, Vec3, camera};
 use std::collections::HashMap;
 
+mod ground;
 mod world;
 pub use world::WorldOptions;
 
@@ -93,6 +94,7 @@ struct SceneUniform {
     view_proj: [[f32; 4]; 4],
     eye: [f32; 4],
     key: [f32; 4],
+    fog: [f32; 4],
 }
 
 #[repr(C)]
@@ -140,6 +142,9 @@ pub struct Renderer {
     mat_layout: wgpu::BindGroupLayout,
     tex_layout: wgpu::BindGroupLayout,
     pipelines: HashMap<(bool, Cull), wgpu::RenderPipeline>,
+    /// The same for models in many places
+    prop_pipelines: HashMap<(bool, Cull), wgpu::RenderPipeline>,
+    ground: Option<ground::GroundPipelines>,
     wire: wgpu::RenderPipeline,
     lines: wgpu::RenderPipeline,
     overlay: wgpu::RenderPipeline,
@@ -154,6 +159,8 @@ pub struct Renderer {
 const VERTEX_ATTRS: [wgpu::VertexAttribute; 6] = wgpu::vertex_attr_array![
     0 => Float32x3, 1 => Float32x3, 2 => Float32x2, 3 => Float32x4, 4 => Uint32x4, 5 => Float32x4
 ];
+const SPOT_ATTRS: [wgpu::VertexAttribute; 3] =
+    wgpu::vertex_attr_array![6 => Float32x4, 7 => Float32x4, 8 => Float32x4];
 const LINE_ATTRS: [wgpu::VertexAttribute; 2] = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x4];
 
 impl Renderer {
@@ -214,11 +221,19 @@ impl Renderer {
         }
         let make = |s: Spec| {
             let line = s.vs == "vs_line";
-            let buffers = [Some(wgpu::VertexBufferLayout {
-                array_stride: if line { size_of::<LineVertex>() } else { size_of::<Vertex>() } as u64,
-                step_mode: wgpu::VertexStepMode::Vertex,
-                attributes: if line { &LINE_ATTRS } else { &VERTEX_ATTRS },
-            })];
+            let buffers = [
+                Some(wgpu::VertexBufferLayout {
+                    array_stride: if line { size_of::<LineVertex>() } else { size_of::<Vertex>() } as u64,
+                    step_mode: wgpu::VertexStepMode::Vertex,
+                    attributes: if line { &LINE_ATTRS } else { &VERTEX_ATTRS },
+                }),
+                Some(wgpu::VertexBufferLayout {
+                    array_stride: size_of::<world::Spot>() as u64,
+                    step_mode: wgpu::VertexStepMode::Instance,
+                    attributes: &SPOT_ATTRS,
+                }),
+            ];
+            let buffers = if s.vs == "vs_prop" { &buffers[..] } else { &buffers[..1] };
             // Destination alpha stays 1 so the UI never shows through.
             let blend = wgpu::BlendState {
                 color: wgpu::BlendState::ALPHA_BLENDING.color,
@@ -235,7 +250,7 @@ impl Renderer {
                     module: &shader,
                     entry_point: Some(s.vs),
                     compilation_options: Default::default(),
-                    buffers: &buffers,
+                    buffers,
                 },
                 primitive: wgpu::PrimitiveState {
                     topology: s.topology,
@@ -269,14 +284,16 @@ impl Renderer {
             })
         };
         use wgpu::{CompareFunction as Cmp, PrimitiveTopology as Topo};
-        let mut pipelines = HashMap::new();
+        let (mut pipelines, mut prop_pipelines) = (HashMap::new(), HashMap::new());
         for blend in [false, true] {
             for cull in [Cull::None, Cull::Back, Cull::Front] {
-                let spec = Spec {
-                    vs: "vs", fs: "fs", topology: Topo::TriangleList,
-                    blend, write: !blend, compare: Cmp::LessEqual, cull, bias: 0,
-                };
-                pipelines.insert((blend, cull), make(spec));
+                for (vs, list) in [("vs", &mut pipelines), ("vs_prop", &mut prop_pipelines)] {
+                    let spec = Spec {
+                        vs, fs: "fs", topology: Topo::TriangleList,
+                        blend, write: !blend, compare: Cmp::LessEqual, cull, bias: 0,
+                    };
+                    list.insert((blend, cull), make(spec));
+                }
             }
         }
         let line = |vs, fs, compare| Spec {
@@ -317,7 +334,7 @@ impl Renderer {
         });
         let white = upload(&device, &queue, &[255; 4], 1, 1, true);
         Self {
-            device, queue, scene_layout, mat_layout, tex_layout, pipelines, wire, lines, overlay,
+            device, queue, scene_layout, mat_layout, tex_layout, pipelines, prop_pipelines, ground: None, wire, lines, overlay,
             scene, samplers, white, target: None, model: None, world: None,
         }
     }
@@ -441,6 +458,7 @@ impl Renderer {
             view_proj: camera.view_proj(aspect).to_cols_array_2d(),
             eye: eye.extend(1.0).to_array(),
             key: key.extend(0.0).to_array(),
+            fog: [0.0; 4],
         };
         self.queue.write_buffer(&self.scene, 0, bytemuck::bytes_of(&scene));
 
@@ -580,11 +598,14 @@ fn material_uniform(m: &Material, color: [f32; 4], uv: &UvTransform, textures: u
         Alpha::Blend => 0.004,
     };
     let on = |b: bool| if b { 1.0 } else { 0.0 };
+    let second = m.second.filter(|(t, _)| *t < textures);
+    let scale = second.map_or([1.0; 2], |s| s.1);
+    let extra = if second.is_some() { 2.0 } else { on(m.normal_map.is_some_and(|n| n < textures)) };
     MatUniform {
         color,
-        uv_x: [uv.x[0], uv.x[1], uv.x[2], 0.0],
-        uv_y: [uv.y[0], uv.y[1], uv.y[2], 0.0],
-        flags: [on(m.unlit && textured), cutoff, on(m.normal_map.is_some_and(|n| n < textures)), on(!textured)],
+        uv_x: [uv.x[0], uv.x[1], uv.x[2], scale[0]],
+        uv_y: [uv.y[0], uv.y[1], uv.y[2], scale[1]],
+        flags: [on(m.unlit && textured), cutoff, extra, on(!textured)],
     }
 }
 

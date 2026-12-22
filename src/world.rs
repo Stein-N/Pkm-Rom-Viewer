@@ -4,7 +4,7 @@
 //! whole region draws with a few batches per cell.
 
 use crate::scene::*;
-use glam::{Mat3, Mat4, Vec3};
+use glam::{Mat3, Mat4, Vec2, Vec3};
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::ops::Range;
@@ -90,6 +90,68 @@ impl Place {
     }
 }
 
+/// Ground made of square tiles with a height map and blended materials.
+#[derive(Default)]
+pub struct Terrain {
+    /// Edge length of a tile in world units
+    pub size: f32,
+    /// Height of the largest value in a height map
+    pub height: f32,
+    pub tiles: Vec<Tile>,
+    /// Ground textures of equal size
+    pub layers: Vec<Texture>,
+    /// World units covered by one repetition of each layer
+    pub repeat: Vec<f32>,
+}
+
+pub struct Tile {
+    /// Corner with the smallest coordinates
+    pub corner: Vec2,
+    /// Samples per side; neighbors share their edge samples.
+    pub samples: u32,
+    pub heights: Vec<u16>,
+    pub blend_size: u32,
+    /// Two layers, their mixture and an unused byte per pixel
+    pub blend: Vec<u8>,
+}
+
+impl Terrain {
+    /// Height of the ground, if there is any.
+    pub fn at(&self, x: f32, z: f32) -> Option<f32> {
+        let t = self.tiles.iter().find(|t| {
+            let d = Vec2::new(x, z) - t.corner;
+            d.min_element() >= 0.0 && d.max_element() < self.size
+        })?;
+        let n = t.samples as usize;
+        let p = (Vec2::new(x, z) - t.corner) / self.size * (n - 1) as f32;
+        let (i, j) = ((p.x as usize).min(n - 2), (p.y as usize).min(n - 2));
+        let (u, v) = (p.x - i as f32, p.y - j as f32);
+        let h = |a: usize, b: usize| t.heights[b * n + a] as f32 * self.height / 65535.0;
+        let (near, far) = (h(i, j) * (1.0 - u) + h(i + 1, j) * u, h(i, j + 1) * (1.0 - u) + h(i + 1, j + 1) * u);
+        Some(near * (1.0 - v) + far * v)
+    }
+}
+
+/// Geometry of one level of detail.
+#[derive(Default)]
+pub struct Level {
+    pub vertices: Vec<Vertex>,
+    pub indices: Vec<u32>,
+    pub batches: Vec<(usize, Range<u32>)>,
+}
+
+/// A model that stands in many places.
+pub struct Prop {
+    pub name: String,
+    pub layer: Layer,
+    /// From fine to coarse
+    pub levels: Vec<Level>,
+    pub spots: Vec<Mat4>,
+    /// Bounding sphere in model space
+    pub middle: Vec3,
+    pub radius: f32,
+}
+
 #[derive(Default)]
 pub struct World {
     pub name: String,
@@ -97,6 +159,10 @@ pub struct World {
     pub materials: Vec<Material>,
     pub motions: Vec<Motion>,
     pub cells: Vec<Cell>,
+    pub terrain: Terrain,
+    pub props: Vec<Prop>,
+    /// Height of the sea around the land
+    pub sea: Option<f32>,
     pub places: Vec<Place>,
     /// Alternative looks such as seasons
     pub variants: Vec<String>,
@@ -106,7 +172,20 @@ pub struct World {
 
 impl World {
     pub fn bounds(&self) -> (Vec3, Vec3) {
-        let all = self.cells.iter().filter_map(|c| c.bounds);
+        let t = &self.terrain;
+        let tiles = t.tiles.iter().filter_map(|i| {
+            let (lo, hi) = (*i.heights.iter().min()?, *i.heights.iter().max()?);
+            let y = |h: u16| h as f32 * t.height / 65535.0;
+            let far = i.corner + t.size;
+            Some((Vec3::new(i.corner.x, y(lo), i.corner.y), Vec3::new(far.x, y(hi), far.y)))
+        });
+        let props = self.props.iter().filter(|_| t.tiles.is_empty()).flat_map(|p| {
+            p.spots.iter().map(|m| {
+                let c = m.transform_point3(p.middle);
+                (c - p.radius, c + p.radius)
+            })
+        });
+        let all = self.cells.iter().filter_map(|c| c.bounds).chain(tiles).chain(props);
         all.reduce(|a, b| (a.0.min(b.0), a.1.max(b.1))).unwrap_or((Vec3::NEG_ONE, Vec3::ONE))
     }
 
@@ -115,7 +194,10 @@ impl World {
     }
 
     pub fn triangles(&self) -> usize {
-        self.cells.iter().map(|c| c.indices.len() / 3).sum()
+        let cells: usize = self.cells.iter().map(|c| c.indices.len() / 3).sum();
+        let tiles: usize = self.terrain.tiles.iter().map(|t| 2 * (t.samples as usize - 1).pow(2)).sum();
+        let props = self.props.iter().map(|p| p.levels.first().map_or(0, |l| l.indices.len() / 3) * p.spots.len());
+        cells + tiles + props.sum::<usize>()
     }
 }
 
@@ -205,6 +287,29 @@ impl Builder {
         }
     }
 
+    /// Adds a model with levels of detail in many places. All levels use the
+    /// materials and textures of the first one.
+    pub fn prop(&mut self, levels: Vec<Model>, spots: Vec<Mat4>, layer: Layer) {
+        let mut levels = levels.into_iter();
+        let Some(first) = levels.next() else { return };
+        let name = first.name.clone();
+        let piece = |model| Piece { backdrop: Vec::new(), model, motions: Vec::new(), transform: Mat4::IDENTITY, layer };
+        let mut first = piece(first);
+        let materials = self.materials(&mut first);
+        let levels = std::iter::once(first).chain(levels.map(piece));
+        let levels: Vec<Level> = levels.map(|p| level(p, &materials)).filter(|l| !l.indices.is_empty()).collect();
+        let Some(fine) = levels.first() else { return };
+        let points = || fine.vertices.iter().map(|v| Vec3::from(v.pos)).filter(|p| p.is_finite());
+        let (lo, hi) = points().fold((Vec3::MAX, Vec3::MIN), |a, p| (a.0.min(p), a.1.max(p)));
+        if spots.is_empty() || lo.x > hi.x {
+            return;
+        }
+        let middle = (lo + hi) * 0.5;
+        let radius = points().map(|p| p.distance(middle)).fold(0.0, f32::max);
+        self.world.objects += spots.len();
+        self.world.props.push(Prop { name, layer, levels, spots, middle, radius });
+    }
+
     fn materials(&mut self, p: &mut Piece) -> Vec<usize> {
         let textures: Vec<usize> = std::mem::take(&mut p.model.textures)
             .into_iter()
@@ -224,6 +329,7 @@ impl Builder {
                 name: String::new(),
                 texture: shared(m.texture),
                 normal_map: shared(m.normal_map),
+                second: m.second.and_then(|(t, s)| Some((shared(Some(t))?, s))),
                 expressions: None,
                 ..m.clone()
             };
@@ -251,6 +357,31 @@ impl Builder {
     pub fn finish(self) -> World {
         self.world
     }
+}
+
+/// Bakes a model into one level, with a batch for each material.
+fn level(p: Piece, materials: &[usize]) -> Level {
+    let palette = p.model.resolve(&p.model.rest_pose()).palette;
+    let mut lists: std::collections::BTreeMap<usize, Vec<u32>> = Default::default();
+    for m in &p.model.meshes {
+        let range = m.indices.start as usize..m.indices.end as usize;
+        let list = lists.entry(materials.get(m.material).copied().unwrap_or(0)).or_default();
+        list.extend(p.model.indices.get(range).unwrap_or(&[]));
+    }
+    let mut out = Level {
+        vertices: p.model.vertices.iter().map(|v| {
+            // Vertex colors hold the share of the second texture here.
+            let share = (v.color[0].clamp(0.0, 1.0) * 255.0) as u32;
+            Vertex { joints: [share, 0, 0, 0], color: [1.0; 4], ..place(v, &palette, &p.transform) }
+        }).collect(),
+        ..Default::default()
+    };
+    for (material, list) in lists.into_iter().filter(|(_, l)| !l.is_empty()) {
+        let start = out.indices.len() as u32;
+        out.indices.extend(list);
+        out.batches.push((material, start..out.indices.len() as u32));
+    }
+    out
 }
 
 /// Applies the resting pose and the placement to a vertex.
@@ -315,6 +446,25 @@ mod tests {
         let mut list = ["Route 10", "Orion City", "Route 9", "Avenitia"].map(place);
         Place::sort(&mut list);
         assert_eq!(list.map(|p| p.name), ["Avenitia", "Orion City", "Route 9", "Route 10"]);
+    }
+
+    #[test]
+    fn terrain_heights_are_interpolated() {
+        let tile = Tile {
+            corner: Vec2::new(100.0, 0.0), samples: 2, heights: vec![0, 65535, 0, 65535], blend_size: 0, blend: Vec::new(),
+        };
+        let t = Terrain { size: 10.0, height: 50.0, tiles: vec![tile], ..Default::default() };
+        assert_eq!([t.at(105.0, 3.0), t.at(100.0, 9.0), t.at(50.0, 3.0)], [Some(25.0), Some(0.0), None]);
+    }
+
+    #[test]
+    fn props_keep_their_levels() {
+        let mut b = Builder::default();
+        let spots = vec![Mat4::IDENTITY, Mat4::from_translation(Vec3::X * 5.0)];
+        b.prop(vec![quad(1), quad(1)], spots, Layer::Objects);
+        let w = b.finish();
+        assert_eq!((w.props[0].levels.len(), w.objects, w.textures.len()), (2, 2, 1));
+        assert_eq!(w.bounds().1.x, 5.5 + w.props[0].radius);
     }
 
     #[test]

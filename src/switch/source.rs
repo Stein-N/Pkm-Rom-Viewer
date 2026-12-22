@@ -3,12 +3,13 @@
 use super::anim::TrinityClip;
 use super::model::{dir_of, join};
 use super::trpfs::{Trpfs, hash_path};
-use super::{bntx, flat, model, wwise};
+use super::{bntx, flat, model, world, wwise};
 use crate::audio::Sound;
 use crate::cast::{Cast, readable};
 use crate::library::{Asset, Kind, LoadedModel, Source};
 use crate::scene::*;
 use crate::text;
+use crate::world::World;
 use anyhow::{Context, Result};
 use rayon::prelude::*;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -90,6 +91,9 @@ impl SwitchSource {
                 name: format!("{}", e.id),
                 path: format!("{}#{i}", e.file_name()),
             });
+        }
+        for (i, r) in world::REGIONS.iter().enumerate().filter(|(_, r)| r.exists(&fs)) {
+            assets.push(Asset { kind: Kind::World, group: "Overworld".into(), name: r.name.into(), path: format!("region#{i}") });
         }
         Ok(Self { title, fs, assets, audio, motions })
     }
@@ -261,6 +265,14 @@ impl Source for SwitchSource {
 
     fn load_textures(&self, asset: usize) -> Result<Vec<Texture>> {
         bntx::load(&self.fs.read(&self.assets.get(asset).context("asset")?.path)?)
+    }
+
+    fn load_world(&self, asset: usize, _variant: usize) -> Result<World> {
+        let a = self.assets.get(asset).context("asset")?;
+        let region = a.path.strip_prefix("region#").and_then(|i| world::REGIONS.get(i.parse::<usize>().ok()?));
+        let mut world = region.context("not a map")?.load(&self.fs)?;
+        world.name = a.name.clone();
+        Ok(world)
     }
 
     fn load_sound(&self, asset: usize) -> Result<Sound> {

@@ -13,33 +13,87 @@ pub fn load(d: &[u8]) -> Result<Vec<Texture>> {
     (0..count).map(|i| texture(d, d.u64_at(table + 8 * i)? as usize)).collect()
 }
 
-fn texture(d: &[u8], o: usize) -> Result<Texture> {
+/// A texture before decoding, in rows of pixels or compression blocks.
+pub struct Raw {
+    pub name: String,
+    pub width: u32,
+    pub height: u32,
+    /// Format number without the numeric type
+    pub format: u32,
+    pub data: Vec<u8>,
+    swizzle: [u8; 4],
+}
+
+/// The first texture of a file without decoding, e.g. for height maps.
+pub fn raw(d: &[u8]) -> Result<Raw> {
+    if !d.magic(b"BNTX") {
+        bail!("not a BNTX file");
+    }
+    read(d, first(d)?, 0, 0)
+}
+
+fn first(d: &[u8]) -> Result<usize> {
+    if !d.magic(b"BNTX") {
+        bail!("not a BNTX file");
+    }
+    Ok(d.u64_at(d.u64_at(0x28)? as usize)? as usize)
+}
+
+/// The first texture in the largest stored size within `limit` pixels.
+pub fn load_small(d: &[u8], limit: u32) -> Result<Texture> {
+    let o = first(d)?;
+    let size = d.u32_at(o + 0x24)?.max(d.u32_at(o + 0x28)?);
+    let levels = d.u16_at(o + 0x16)?.max(1) as u32;
+    let level = (0..levels).find(|l| size >> l <= limit).unwrap_or(levels - 1);
+    decode(read(d, o, level, 0)?)
+}
+
+/// All layers of a texture array.
+pub fn load_layers(d: &[u8]) -> Result<Vec<Texture>> {
+    use rayon::prelude::*;
+    let o = first(d)?;
+    (0..d.u32_at(o + 0x30)?).into_par_iter().map(|l| decode(read(d, o, 0, l)?)).collect()
+}
+
+fn read(d: &[u8], o: usize, level: u32, layer: u32) -> Result<Raw> {
     if !d.get(o..).unwrap_or(&[]).magic(b"BRTI") {
         bail!("missing BRTI block");
     }
     let linear = d.u16_at(o + 0x12)? == 1;
     let format = d.u32_at(o + 0x1C)?;
     let (width, height) = (d.u32_at(o + 0x24)?, d.u32_at(o + 0x28)?);
+    let (width, height) = if level > 0 { ((width >> level).max(1), (height >> level).max(1)) } else { (width, height) };
     let block_height = 1usize << d.u32_at(o + 0x34)?.min(5);
-    let swizzle = d.sub(o + 0x58, 4)?;
+    let swizzle = *d.sub(o + 0x58, 4)?.first_chunk().context("swizzle")?;
     let name_at = d.u64_at(o + 0x60)? as usize;
     let name = d.fixed_str(name_at + 2, d.u16_at(name_at)? as usize)?;
-    let data_at = d.u64_at(d.u64_at(o + 0x70)? as usize)? as usize;
+    // One address per level; layers follow each other at equal distance.
+    let data_at = d.u64_at(d.u64_at(o + 0x70)? as usize + 8 * level as usize)? as usize;
+    let layers = d.u32_at(o + 0x30)?.max(1);
+    let data_at = data_at + (d.u32_at(o + 0x50)? / layers * layer) as usize;
     if width == 0 || height == 0 || width > 16384 || height > 16384 {
         bail!("{name}: implausible size {width}x{height}");
     }
-
     let f = Format::from_id(format >> 8).with_context(|| format!("{name}: format {format:#x}"))?;
     let (bw, bh) = (width.div_ceil(f.bw) as usize, height.div_ceil(f.bh) as usize);
     let src = d.get(data_at..).context("texture data out of range")?;
-    let blocks = if linear {
+    let data = if linear {
         src.sub(0, bw * bh * f.bpb)?.to_vec()
     } else {
         deswizzle(src, bw, bh, f.bpb, block_height)
     };
-    let mut rgba = f.decode(&blocks, width as usize, height as usize)?;
-    apply_swizzle(&mut rgba, swizzle);
-    Ok(Texture { name, width, height, rgba, format: f.name.into() })
+    Ok(Raw { name, width, height, format: format >> 8, data, swizzle })
+}
+
+fn texture(d: &[u8], o: usize) -> Result<Texture> {
+    decode(read(d, o, 0, 0)?)
+}
+
+fn decode(t: Raw) -> Result<Texture> {
+    let f = Format::from_id(t.format).context("format")?;
+    let mut rgba = f.decode(&t.data, t.width as usize, t.height as usize)?;
+    apply_swizzle(&mut rgba, &t.swizzle);
+    Ok(Texture { name: t.name, width: t.width, height: t.height, rgba, format: f.name.into() })
 }
 
 fn apply_swizzle(rgba: &mut [u8], sel: &[u8]) {
@@ -114,6 +168,7 @@ impl Format {
                 let e = |v: u32, m: u32| (v * 255 / m) as u8;
                 [e(v & 31, 31), e(v >> 5 & 63, 63), e(v >> 11, 31), 255]
             }),
+            0x0A => raw("R16", 2, |p| [p[1], p[1], p[1], 255]),
             0x09 => raw("RG8", 2, |p| [p[0], p[1], 0, 255]),
             0x0B => raw("RGBA8", 4, |p| [p[0], p[1], p[2], p[3]]),
             0x0C => raw("BGRA8", 4, |p| [p[2], p[1], p[0], p[3]]),

@@ -1,8 +1,10 @@
 //! Drawing of [`World`]s: culled cells with shared materials.
 
+use super::ground::GpuGround;
 use super::*;
-use crate::world::{Layer, World};
-use glam::{Vec3Swizzles, Vec4};
+use crate::world::{Layer, Prop, World};
+use glam::{Vec3Swizzles, Vec4, Vec4Swizzles};
+use std::ops::Range;
 
 #[derive(Clone, Copy, PartialEq)]
 pub struct WorldOptions {
@@ -33,7 +35,33 @@ struct GpuCell {
     wire: wgpu::Buffer,
 }
 
+/// Rows of an instance's matrix
+pub(super) type Spot = [[f32; 4]; 3];
+
+/// Geometry of many models in one buffer
+struct Pool {
+    vertices: wgpu::Buffer,
+    indices: wgpu::Buffer,
+}
+
+struct GpuProp {
+    /// Pool, first vertex and first index of each level
+    levels: Vec<(usize, i32, u32)>,
+    spots: Vec<(Vec3, f32, Spot)>,
+}
+
+/// Instances of one level of a prop in this frame
+struct Draw {
+    prop: usize,
+    level: usize,
+    spots: Range<u32>,
+}
+
 pub(super) struct GpuWorld {
+    ground: Option<GpuGround>,
+    pools: Vec<Pool>,
+    props: Vec<GpuProp>,
+    spots: Option<wgpu::Buffer>,
     cells: Vec<GpuCell>,
     materials: wgpu::Buffer,
     scene_group: wgpu::BindGroup,
@@ -45,7 +73,7 @@ pub(super) struct GpuWorld {
 }
 
 /// Whether a box is at least partly in view.
-fn visible(view_proj: &Mat4, (lo, hi): (Vec3, Vec3)) -> bool {
+pub(super) fn visible(view_proj: &Mat4, (lo, hi): (Vec3, Vec3)) -> bool {
     let corners: [Vec4; 8] = std::array::from_fn(|i| {
         let pick = |k: usize| if i >> k & 1 == 0 { lo[k] } else { hi[k] };
         *view_proj * Vec4::new(pick(0), pick(1), pick(2), 1.0)
@@ -58,9 +86,79 @@ fn visible(view_proj: &Mat4, (lo, hi): (Vec3, Vec3)) -> bool {
         || outside(|c| c.z < 0.0))
 }
 
+/// Distance of a sphere to the edges of the view, as planes.
+fn planes(m: &Mat4) -> [Vec4; 5] {
+    let r = |i| m.row(i);
+    let all = [r(3) + r(0), r(3) - r(0), r(3) + r(1), r(3) - r(1), r(2)];
+    all.map(|p| p / p.xyz().length().max(1e-9))
+}
+
+impl GpuProp {
+    fn new(p: &Prop) -> Self {
+        let spots = p.spots.iter().map(|m| {
+            let scale = m.x_axis.length().max(m.y_axis.length()).max(m.z_axis.length());
+            (m.transform_point3(p.middle), p.radius * scale, [0, 1, 2].map(|i| m.row(i).to_array()))
+        });
+        Self { levels: Vec::new(), spots: spots.collect() }
+    }
+
+    /// Sorts the visible instances by level of detail.
+    fn choose(&self, eye: Vec3, planes: &[Vec4; 5], out: &mut [Vec<Spot>]) {
+        // Share of the view a model has to cover for each level, and at all
+        const LEVELS: [f32; 3] = [0.10, 0.035, 0.014];
+        const LEAST: f32 = 0.0028;
+        for (middle, radius, rows) in &self.spots {
+            let size = radius / middle.distance(eye).max(1e-3);
+            if size < LEAST || planes.iter().any(|p| p.dot(middle.extend(1.0)) < -radius) {
+                continue;
+            }
+            let level = LEVELS.iter().position(|l| size > *l).unwrap_or(LEVELS.len());
+            out[level.min(self.levels.len() - 1)].push(*rows);
+        }
+    }
+}
+
 impl Renderer {
+    fn upload_props(&self, props: &[Prop]) -> (Vec<Pool>, Vec<GpuProp>) {
+        // Well below the usual limit for one buffer
+        const FULL: usize = 1_500_000;
+        let (mut vertices, mut indices): (Vec<Vertex>, Vec<u32>) = (Vec::new(), Vec::new());
+        let mut pools = Vec::new();
+        let close = |v: &mut Vec<Vertex>, i: &mut Vec<u32>| {
+            let init = |usage, contents: &[u8]| {
+                self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("props"), contents, usage })
+            };
+            let pool = Pool {
+                vertices: init(wgpu::BufferUsages::VERTEX, bytemuck::cast_slice(v)),
+                indices: init(wgpu::BufferUsages::INDEX, bytemuck::cast_slice(i)),
+            };
+            (v.clear(), i.clear());
+            pool
+        };
+        let mut out = Vec::new();
+        for p in props {
+            let mut g = GpuProp::new(p);
+            for l in &p.levels {
+                if vertices.len() + l.vertices.len() > FULL && !vertices.is_empty() {
+                    pools.push(close(&mut vertices, &mut indices));
+                }
+                g.levels.push((pools.len(), vertices.len() as i32, indices.len() as u32));
+                vertices.extend_from_slice(&l.vertices);
+                indices.extend_from_slice(&l.indices);
+            }
+            out.push(g);
+        }
+        if !vertices.is_empty() {
+            pools.push(close(&mut vertices, &mut indices));
+        }
+        (pools, out)
+    }
+
     /// Uploads a world; it stays current until the next call.
     pub fn set_world(&mut self, world: Option<&World>) {
+        if self.ground.is_none() && world.is_some_and(|w| !w.terrain.tiles.is_empty()) {
+            self.ground = Some(self.ground_pipelines());
+        }
         self.world = world.map(|w| self.upload_world(w));
     }
 
@@ -91,7 +189,13 @@ impl Renderer {
             .enumerate()
             .map(|(i, t)| upload(&self.device, &self.queue, &t.rgba, t.width, t.height, !normals.contains(&i)))
             .collect();
+        let ground = self.ground.as_ref().filter(|_| !w.terrain.tiles.is_empty());
+        let (pools, props) = self.upload_props(&w.props);
         GpuWorld {
+            ground: ground.map(|p| self.upload_ground(p, &w.terrain, w.sea.is_some())),
+            pools,
+            props,
+            spots: None,
             cells: cells.collect(),
             scene_group: self.scene_group(&palette),
             mat_group: self.mat_group(&materials),
@@ -113,10 +217,14 @@ impl Renderer {
         let eye = camera.eye();
         // Afternoon sun. A zero in `eye.w` turns off highlights.
         let sun = Vec3::new(-0.45, 0.8, 0.4).normalize();
+        // Haze over large landscapes, never so thick that it hides the target
+        let haze = if w.terrain.tiles.is_empty() { 0.0 } else { 1.0 / (camera.distance * 5.0).max(6000.0) };
+        let [r, g, b] = opts.background;
         let scene = SceneUniform {
             view_proj: view_proj.to_cols_array_2d(),
             eye: eye.extend(0.0).to_array(),
-            key: sun.extend(0.0).to_array(),
+            key: sun.extend(haze).to_array(),
+            fog: [r, g, b, 0.0],
         };
         self.queue.write_buffer(&self.scene, 0, bytemuck::bytes_of(&scene));
         let Some(gpu) = self.world.as_mut().filter(|g| g.cells.len() == w.cells.len()) else {
@@ -139,7 +247,7 @@ impl Renderer {
             gpu.groups.entry((i, looks[i])).or_insert_with(|| {
                 let view = |t: Option<usize>| t.and_then(|t| gpu.views.get(t)).unwrap_or(&self.white);
                 let sampler = &self.samplers[&(m.wrap, m.pixelated)];
-                texture_group(&self.device, &self.tex_layout, view(looks[i]), view(m.normal_map), sampler)
+                texture_group(&self.device, &self.tex_layout, view(looks[i]), view(m.second.map(|s| s.0).or(m.normal_map)), sampler)
             });
         }
 
@@ -154,6 +262,34 @@ impl Renderer {
             .collect();
         order.sort_by(|a, b| a.0.total_cmp(&b.0));
 
+        let mut in_view = order.len();
+        if let Some(g) = &mut gpu.ground {
+            in_view += g.prepare(&self.queue, &w.terrain, eye, &view_proj, w.sea, opts.textures);
+        }
+        let edges = planes(&view_proj);
+        let (mut draws, mut spots): (Vec<Draw>, Vec<Spot>) = (Vec::new(), Vec::new());
+        let mut levels: [Vec<Spot>; 4] = Default::default();
+        for (i, p) in gpu.props.iter().enumerate().filter(|(i, _)| opts.shows(w.props[*i].layer)) {
+            p.choose(eye, &edges, &mut levels);
+            for (level, list) in levels.iter_mut().enumerate().filter(|(_, l)| !l.is_empty()) {
+                let start = spots.len() as u32;
+                spots.append(list);
+                draws.push(Draw { prop: i, level, spots: start..spots.len() as u32 });
+            }
+        }
+        if !spots.is_empty() {
+            let bytes: &[u8] = bytemuck::cast_slice(&spots);
+            if gpu.spots.as_ref().is_none_or(|b| b.size() < bytes.len() as u64) {
+                gpu.spots = Some(self.device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("spots"),
+                    size: (bytes.len() as u64 * 3 / 2).next_multiple_of(16),
+                    usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                }));
+            }
+            self.queue.write_buffer(gpu.spots.as_ref().unwrap(), 0, bytes);
+        }
+
         let t = self.target.as_ref().unwrap();
         let resolve = t.output.create_view(&wgpu::TextureViewDescriptor { format: Some(FORMAT_SRGB), ..Default::default() });
         let mut enc = self.device.create_command_encoder(&Default::default());
@@ -161,7 +297,34 @@ impl Renderer {
             let mut pass = begin_pass(&mut enc, t, &resolve, opts.background);
             pass.set_bind_group(0, &gpu.scene_group, &[]);
             let n = order.len();
+            if let (Some(g), Some(p)) = (&gpu.ground, &self.ground) {
+                g.draw(&mut pass, p);
+            }
             for blend in [false, true] {
+                if let (true, Some(g), Some(p)) = (blend, &gpu.ground, &self.ground) {
+                    g.draw_sea(&mut pass, p);
+                }
+                if let Some(s) = &gpu.spots {
+                    pass.set_vertex_buffer(1, s.slice(..));
+                }
+                for d in &draws {
+                    let (pool, vertex, index) = gpu.props[d.prop].levels[d.level];
+                    let mut bound = false;
+                    for (material, range) in &w.props[d.prop].levels[d.level].batches {
+                        let m = &w.materials[*material];
+                        if (m.alpha == Alpha::Blend || m.color[3] < 0.99) != blend {
+                            continue;
+                        }
+                        if !std::mem::replace(&mut bound, true) {
+                            pass.set_vertex_buffer(0, gpu.pools[pool].vertices.slice(..));
+                            pass.set_index_buffer(gpu.pools[pool].indices.slice(..), wgpu::IndexFormat::Uint32);
+                        }
+                        pass.set_pipeline(&self.prop_pipelines[&(blend, m.cull)]);
+                        pass.set_bind_group(1, &gpu.mat_group, &[(*material as u64 * MAT_STRIDE) as u32]);
+                        pass.set_bind_group(2, &gpu.groups[&(*material, looks[*material])], &[]);
+                        pass.draw_indexed(index + range.start..index + range.end, vertex, d.spots.clone());
+                    }
+                }
                 for k in 0..n {
                     // Solid parts front to back, translucent ones back to front.
                     let i = order[if blend { n - 1 - k } else { k }].1;
@@ -193,7 +356,7 @@ impl Renderer {
             }
         }
         self.queue.submit([enc.finish()]);
-        (&self.target.as_ref().unwrap().output_view, recreated, order.len())
+        (&self.target.as_ref().unwrap().output_view, recreated, in_view)
     }
 }
 

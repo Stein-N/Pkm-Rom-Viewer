@@ -44,6 +44,11 @@ pub struct Material {
     pub name: String,
     pub texture: Option<usize>,
     pub normal_map: Option<usize>,
+    /// Second color texture and its scale, mixed in by the first channel of
+    /// the vertex colors. Only the world view shows it.
+    pub second: Option<(usize, [f32; 2])>,
+    /// Geometry with this material is a helper, e.g. for shadows.
+    pub hidden: bool,
     pub wrap: [Wrap; 2],
     pub color: [f32; 4],
     pub alpha: Alpha,
@@ -102,6 +107,8 @@ impl Default for Material {
             name: String::new(),
             texture: None,
             normal_map: None,
+            second: None,
+            hidden: false,
             wrap: [Wrap::Repeat; 2],
             color: [1.0; 4],
             alpha: Alpha::Opaque,
@@ -185,7 +192,7 @@ pub enum Rig {
 }
 
 /// Ordinary joint hierarchy with inverse bind matrices.
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub struct TreeRig {
     pub parents: Vec<Option<usize>>,
     /// Joint ignores its parent's scale.

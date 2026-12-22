@@ -68,13 +68,86 @@ pub fn load(fs: &Trpfs, path: &str, materials: Option<&str>) -> Result<Model> {
     };
     let msh_path = join(dir, mesh_file);
     load_meshes(fs, &msh_path, &mut model, &mut skel)?;
+    // Vertex colors only control how materials mix.
+    model.vertices.iter_mut().for_each(|v| v.color = [1.0; 4]);
     model.joint_names = skel.names;
     model.rest = skel.rest;
     model.rig = Rig::Tree(skel.rig);
     Ok(model)
 }
 
-#[derive(Default)]
+/// Largest side of textures in the open world
+const WORLD_TEXTURE: u32 = 256;
+
+/// A model for the open world: small textures and all levels of detail, as
+/// models that share the materials of the first one.
+pub fn load_levels(fs: &Trpfs, path: &str) -> Result<Vec<Model>> {
+    let dir = dir_of(path);
+    let data = fs.read(path)?;
+    let mdl = flat::root(&data)?;
+    let mut skeleton = Skeleton::default();
+    if let Some(name) = mdl.table(2).and_then(|t| t.str(0)) {
+        skeleton.append(&fs.read(&join(dir, name))?)?;
+    }
+    let mtr = join(dir, mdl.vec(3).str(0).context("model has no material")?);
+    let (mut materials, textures) = load_materials_sized(fs, &mtr, Some(WORLD_TEXTURE))?;
+    materials.iter_mut().filter(|m| is_water(&m.name)).for_each(|m| {
+        // The game computes water from waves and depth, not from a color.
+        (m.texture, m.second, m.alpha) = (None, None, Alpha::Blend);
+        m.color = [0.13, 0.45, 0.62, 0.9];
+    });
+    let mut out: Vec<Model> = Vec::new();
+    for file in mdl.vec(1).tables().filter_map(|t| t.str(0)) {
+        let mut model = Model {
+            name: path[dir.len()..].trim_end_matches(".trmdl").to_owned(),
+            vertices: Vec::new(),
+            indices: Vec::new(),
+            meshes: Vec::new(),
+            materials: materials.clone(),
+            textures: if out.is_empty() { textures.clone() } else { Vec::new() },
+            joint_names: Vec::new(),
+            rest: Vec::new(),
+            rig: Rig::Tree(TreeRig::default()),
+        };
+        let mut skel = skeleton.clone();
+        let count = out.len();
+        match load_meshes(fs, &join(dir, file), &mut model, &mut skel) {
+            Ok(()) => {}
+            Err(e) if out.is_empty() => return Err(e),
+            Err(_) => break,
+        }
+        (model.joint_names, model.rest, model.rig) = (skel.names, skel.rest, Rig::Tree(skel.rig));
+        if count > 0 {
+            cross(&mut model);
+        }
+        out.push(model);
+    }
+    Ok(out)
+}
+
+/// Far trees are pictures that turn to the camera in the game. A second one
+/// at a right angle looks solid from all sides without turning.
+fn cross(m: &mut Model) {
+    let picture = |i: &Mesh| m.materials[i.material].name.contains("_lod_");
+    for mesh in m.meshes.iter().filter(|i| picture(i)).cloned().collect::<Vec<_>>() {
+        let range = mesh.indices.start as usize..mesh.indices.end as usize;
+        let (first, start) = (m.vertices.len() as u32, m.indices.len() as u32);
+        let list = m.indices[range].to_vec();
+        for (k, i) in list.iter().enumerate() {
+            let mut v = m.vertices[*i as usize];
+            (v.pos, v.normal) = ([v.pos[2], v.pos[1], -v.pos[0]], [v.normal[2], v.normal[1], -v.normal[0]]);
+            m.vertices.push(v);
+            m.indices.push(first + k as u32);
+        }
+        m.meshes.push(Mesh { indices: start..m.indices.len() as u32, ..mesh });
+    }
+}
+
+fn is_water(material: &str) -> bool {
+    ["water", "sea01", "lake", "river"].iter().any(|w| material.contains(w)) && !material.contains("cliff")
+}
+
+#[derive(Default, Clone)]
 struct Skeleton {
     names: Vec<String>,
     rest: Vec<Joint>,
@@ -173,6 +246,10 @@ fn load_meshes(fs: &Trpfs, path: &str, model: &mut Model, skel: &mut Skeleton) -
             }
             let mat = part.str(3).unwrap_or_default();
             let material = *by_name.get(mat).unwrap_or(&0);
+            if model.materials.get(material).is_some_and(|m| m.hidden) {
+                model.indices.truncate(start as usize);
+                continue;
+            }
             model.meshes.push(Mesh {
                 name: shape_name.clone(),
                 material,
@@ -230,6 +307,7 @@ fn read_vertices(layout: &Table, streams: flat::Vector) -> Result<(Vec<Vertex>, 
             match usage {
                 1 => v.pos = [e[0], e[1], e[2]],
                 2 => v.normal = [e[0], e[1], e[2]],
+                5 => v.color = e,
                 6 => v.uv = [e[0], 1.0 - e[1]],
                 7 => v.joints = e.map(|x| x as u32),
                 8 => v.weights = e,
@@ -274,12 +352,18 @@ struct RawMaterial {
     normal: Option<String>,
     mask: Option<String>,
     ao: Option<String>,
+    second: Option<(String, [f32; 2])>,
     layers: [([f32; 3], f32); 4],
     layered: bool,
     base: [f32; 3],
 }
 
 fn load_materials(fs: &Trpfs, path: &str) -> Result<(Vec<Material>, Vec<Texture>)> {
+    load_materials_sized(fs, path, None)
+}
+
+/// With a size limit, normal maps are left out as well.
+fn load_materials_sized(fs: &Trpfs, path: &str, limit: Option<u32>) -> Result<(Vec<Material>, Vec<Texture>)> {
     let dir = dir_of(path).to_owned();
     let data = fs.read(path)?;
     let raws: Vec<RawMaterial> = flat::root(&data)?.vec(1).tables().map(|m| parse_material(&m)).collect();
@@ -288,8 +372,11 @@ fn load_materials(fs: &Trpfs, path: &str) -> Result<(Vec<Material>, Vec<Texture>
         .into_par_iter()
         .map(|r| {
             let get = |n: &Option<String>| {
-                let p = join(&dir, n.as_ref()?);
-                bntx::load(&fs.read(&p).ok()?).ok()?.into_iter().next()
+                let data = fs.read(&join(&dir, n.as_ref()?)).ok()?;
+                match limit {
+                    Some(l) => bntx::load_small(&data, l).ok(),
+                    None => bntx::load(&data).ok()?.into_iter().next(),
+                }
             };
             let mut textures = Vec::new();
             let mut mat = r.mat.clone();
@@ -303,9 +390,15 @@ fn load_materials(fs: &Trpfs, path: &str) -> Result<(Vec<Material>, Vec<Texture>
                 }
                 mat.texture = Some(0);
             }
-            if let Some(n) = get(&r.normal) {
+            if let Some(n) = get(&r.normal.filter(|_| limit.is_none())) {
                 mat.normal_map = Some(textures.len());
                 textures.push(n);
+            }
+            if let Some((name, scale)) = r.second.filter(|_| limit.is_some())
+                && let Some(t) = get(&Some(name))
+            {
+                mat.second = Some((textures.len(), scale));
+                textures.push(t);
             }
             (mat, textures)
         })
@@ -315,6 +408,7 @@ fn load_materials(fs: &Trpfs, path: &str) -> Result<(Vec<Material>, Vec<Texture>
     for (mut m, t) in baked {
         m.texture = m.texture.map(|i| i + textures.len());
         m.normal_map = m.normal_map.map(|i| i + textures.len());
+        m.second = m.second.map(|(i, s)| (i + textures.len(), s));
         textures.extend(t);
         materials.push(m);
     }
@@ -335,7 +429,9 @@ fn parse_material(m: &Table) -> RawMaterial {
         m.vec(1).tables().flat_map(|s| s.vec(1).tables()).find(|o| o.str(0) == Some(name)).and_then(|o| o.str(1))
     };
     let mode = m.str(15).unwrap_or("Opaque");
+    let cutout = option("EnableAlphaTest") == Some("True") || option("BillboardType").is_some_and(|b| b != "Disable");
     let alpha = match mode {
+        "Opaque" if cutout => Alpha::Mask,
         "Opaque" => Alpha::Opaque,
         "AlphaTest" | "Cutout" => Alpha::Mask,
         _ => Alpha::Blend,
@@ -354,8 +450,15 @@ fn parse_material(m: &Table) -> RawMaterial {
     });
     let base = vec4("BaseColor").unwrap_or([1.0; 4]);
     let so = vec4("UVScaleOffset").unwrap_or([1.0, 1.0, 0.0, 0.0]);
+    let layered = option("NumMaterialLayer").is_some_and(|n| n != "0" && n != "1");
+    let second = tex("BaseColorMap1").filter(|_| layered && option("LayerMaskSource") == Some("VertexColor"));
+    let own = vec4("UVScaleOffset1").unwrap_or([1.0, 1.0, 0.0, 0.0]);
+    let technique = m.vec(1).table(0).and_then(|s| s.str(0)).unwrap_or_default();
     RawMaterial {
+        second: second.map(|t| (t, [own[0] / so[0].abs().max(1e-3), own[1] / so[1].abs().max(1e-3)])),
         mat: Material {
+            // The last one is a pale sheet over the sea near the coast.
+            hidden: technique.starts_with("Shadow") || m.str(0) == Some("objects_un_sea01_water03"),
             name: m.str(0).unwrap_or_default().to_owned(),
             wrap,
             alpha,
@@ -367,7 +470,7 @@ fn parse_material(m: &Table) -> RawMaterial {
         normal: tex("NormalMap"),
         mask: tex("LayerMaskMap"),
         ao: tex("AOMap").or_else(|| tex("OcclusionMap")),
-        layered: option("NumMaterialLayer").is_some_and(|n| n != "0" && n != "1"),
+        layered,
         layers,
         base: [base[0], base[1], base[2]],
     }

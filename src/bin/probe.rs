@@ -27,8 +27,12 @@ fn main() -> Result<()> {
         }
         "tr-dump" => {
             let fs = Trpfs::open(Path::new(arg(1)?))?;
-            let d = fs.read(arg(2)?)?;
-            println!("{} bytes, pack {}", d.len(), fs.packs[fs.pack_of(arg(2)?).unwrap() as usize].name);
+            // A path or "#<hash>"
+            let d = match arg(2)?.strip_prefix('#') {
+                Some(h) => fs.read_hash(u64::from_str_radix(h, 16)?)?,
+                None => fs.read(arg(2)?)?,
+            };
+            println!("{} bytes", d.len());
             println!("{}", flat::dump(&d, 8, args.get(3).and_then(|s| s.parse().ok()).unwrap_or(3)));
         }
         // Lists a pack's files, naming them through strings found in the pack.
@@ -279,6 +283,18 @@ fn main() -> Result<()> {
                     println!("  untextured {:?} {} triangles at {at:?} color {:?}", b.layer, b.indices.len() / 3, w.materials[b.material].color);
                 }
             }
+            // "near:x,z": ground and models around a position
+            if let Some((x, z)) = args.get(5).and_then(|n| n.strip_prefix("near:")).and_then(|n| n.split_once(',')) {
+                let at = glam::Vec2::new(x.parse()?, z.parse()?);
+                println!("ground {:?}", w.terrain.at(at.x, at.y));
+                for p in &w.props {
+                    for m in &p.spots {
+                        let near = p.levels[0].vertices.iter().map(|v| m.transform_point3(v.pos.into())).filter(|v| glam::Vec2::new(v.x, v.z).distance(at) < 60.0);
+                        let (lo, hi, n) = near.fold((f32::MAX, f32::MIN, 0), |a, v| (a.0.min(v.y), a.1.max(v.y), a.2 + 1));
+                        if n > 0 { println!("  {} {n} vertices y {lo:.1}..{hi:.1} materials {:?}", p.name, p.levels[0].batches.iter().map(|b| (w.materials[b.0].texture, w.materials[b.0].color)).take(3).collect::<Vec<_>>()); }
+                    }
+                }
+            }
             // "what:x,z" names the textures around a position
             if let Some((x, z)) = args.get(5).and_then(|n| n.strip_prefix("what:")).and_then(|n| n.split_once(',')) {
                 let (x, z): (f32, f32) = (x.parse()?, z.parse()?);
@@ -292,19 +308,43 @@ fn main() -> Result<()> {
             if let Some(p) = args.get(5).and_then(|n| w.places.iter().find(|p| p.name == *n)) { cam.target = p.position; }
             // Or a position as "x,z"
             if let Some((x, z)) = args.get(5).and_then(|n| n.split_once(',')) { cam.target = [x.parse()?, 0.0, z.parse()?].into(); }
+            cam.target.y = w.terrain.at(cam.target.x, cam.target.z).unwrap_or(cam.target.y);
             cam.distance = num(6, cam.distance);
             (cam.pitch, cam.yaw) = (num(7, 1.0), num(8, 0.0));
             let mut r = render::headless()?;
             r.set_world(Some(&w));
             let width = num(9, 1200.0) as u32;
             let size = [width, width * 2 / 3];
-            let opts = render::WorldOptions::default();
+            let opts = render::WorldOptions { objects: std::env::var("BARE").is_err(), ..Default::default() };
+            if std::env::var("PROPS").is_ok() {
+                let mut list: Vec<_> = w.props.iter().map(|p| (p.radius * p.spots[0].x_axis.length(), p)).collect();
+                list.sort_by(|a, b| b.0.total_cmp(&a.0));
+                let wanted = std::env::var("PROPS").unwrap_or_default();
+                for (r, p) in list.iter().filter(|l| wanted.len() < 2 || l.1.name.contains(&wanted)).take(60) { println!("  {} radius {r:.0} at {:?} x{}", p.name, p.spots[0].transform_point3(p.middle), p.spots.len()); }
+                for t in w.terrain.tiles.iter().filter(|_| wanted == "tiles") { println!("  tile {:?} heights {:?}..{:?}", t.corner, t.heights.iter().min(), t.heights.iter().max()); }
+            }
             let cells = r.render_world(&w, &cam, &opts, num(10, 0.0), size).2;
             r.read_back()?.save(arg(3)?)?;
             let t = Instant::now();
             for k in 0..30 { r.render_world(&w, &cam, &opts, k as f32 / 30.0, size); }
             r.read_back()?;
             println!("{cells} cells in view, {:?} per frame", t.elapsed() / 30);
+        }
+        // islands <game> <model>: connected flat parts with height and extent
+        "islands" => {
+            let lib = library::open(Path::new(arg(1)?))?;
+            let i = lib.assets().iter().position(|a| a.kind == Kind::Model && a.name.contains(&args[2])).context("no such model")?;
+            let m = lib.load_model(i, 0)?.model;
+            let mut found = std::collections::BTreeMap::<(String, i32), (glam::Vec3, glam::Vec3, usize)>::new();
+            for x in &m.meshes {
+                for t in m.indices[x.indices.start as usize..x.indices.end as usize].as_chunks::<3>().0 {
+                    let p = t.map(|i| glam::Vec3::from(m.vertices[i as usize].pos));
+                    let e = found.entry((m.materials[x.material].name.clone(), p[0].y.round() as i32)).or_insert((glam::Vec3::MAX, glam::Vec3::MIN, 0));
+                    for q in p { *e = (e.0.min(q), e.1.max(q), e.2); }
+                    e.2 += 1;
+                }
+            }
+            for ((name, y), (lo, hi, n)) in found.iter().filter(|f| f.1.2 > 20) { println!("{name} y {y}: {n} triangles x {:.0}..{:.0} z {:.0}..{:.0}", lo.x, hi.x, lo.z, hi.z); }
         }
         // overhang <game> <group>: parts of map models that reach far outside
         "overhang" => {
@@ -352,6 +392,64 @@ fn main() -> Result<()> {
             for a in lib.assets().iter().filter(|a| a.name.contains(&args[2]) || a.path.contains(&args[2])) {
                 println!("{:?} | {} | {} | {}", a.kind, a.group, a.name, a.path);
             }
+        }
+        // tr-split <arc> <pack name part> <dir>: writes the files of a pack, named by hash
+        "tr-split" => {
+            let fs = Trpfs::open(Path::new(arg(1)?))?;
+            let p = fs.packs.iter().position(|p| p.name.contains(&args[2])).context("no such pack")?;
+            println!("{}", fs.packs[p].name);
+            std::fs::create_dir_all(arg(3)?)?;
+            for (h, d) in fs.unpack(p as u32)?.iter() { std::fs::write(Path::new(arg(3)?).join(format!("{h:016x}")), &**d)?; }
+        }
+        // tr-scene <arc> <path or #hash> [entries]: objects of a scene with their data
+        "tr-scene" => {
+            let fs = Trpfs::open(Path::new(arg(1)?))?;
+            let d = match arg(2)?.strip_prefix('#') { Some(h) => fs.read_hash(u64::from_str_radix(h, 16)?)?, None => fs.read(arg(2)?)? };
+            fn walk(t: &flat::Table, depth: usize) {
+                println!("{}{}", "  ".repeat(depth), t.str(0).unwrap_or("?"));
+                for l in flat::dump(t.vec(1).bytes(), 6, 6).lines() { println!("{}| {l}", "  ".repeat(depth)); }
+                t.vec(2).tables().for_each(|c| walk(&c, depth + 1));
+            }
+            let n = args.get(3).and_then(|s| s.parse().ok()).unwrap_or(1);
+            let r = flat::root(&d)?;
+            println!("{} objects", r.vec(4).len);
+            r.vec(4).tables().take(n).for_each(|t| walk(&t, 0));
+        }
+        // tr-bntx <arc> <path> [out.png]: format and value range of a texture
+        "tr-bntx" => {
+            let fs = Trpfs::open(Path::new(arg(1)?))?;
+            for path in arg(2)?.split(',') {
+                let d = fs.read(path)?;
+                let head = |o: usize| u32::from_le_bytes(d[o..o + 4].try_into().unwrap());
+                let brti = head(head(0x28) as usize) as usize;
+                println!("{path}: format {:#x} size {}x{} mips {} layers {} block {}", head(brti + 0x1C), head(brti + 0x24), head(brti + 0x28), head(brti + 0x16) & 0xFFFF, head(brti + 0x30), head(brti + 0x34));
+                match pkm_rom_viewer::switch::bntx::load(&d) {
+                    Ok(t) => { let t = &t[0]; println!("  {} {}", t.name, t.format); if let Ok(o) = arg(3) { image::RgbaImage::from_raw(t.width, t.height, t.rgba.iter().enumerate().map(|(i, v)| if i % 4 == 3 { 255 } else { *v }).collect()).unwrap().save(o)?; } }
+                    Err(e) => println!("  {e:#}"),
+                }
+            }
+        }
+        // tr-survey <arc>: amounts of objects in the open world
+        "tr-survey" => print!("{}", pkm_rom_viewer::switch::world::survey(&Trpfs::open(Path::new(arg(1)?))?)?),
+        // tr-any <arc> <pack name part> <text>: like tr-grep, in packs of every kind
+        "tr-any" => {
+            use rayon::prelude::*;
+            let fs = Trpfs::open(Path::new(arg(1)?))?;
+            let text = arg(3)?.as_bytes();
+            let packs: Vec<u32> = (0..fs.packs.len() as u32).filter(|&p| fs.packs[p as usize].name.starts_with(&args[2])).collect();
+            println!("{} packs", packs.len());
+            let hits: Vec<String> = packs.par_iter().flat_map_iter(|&p| {
+                let mut out = Vec::new();
+                for (h, d) in fs.unpack(p).iter().flat_map(|f| f.iter()).filter(|(_, d)| !d.starts_with(b"BNTX")) {
+                    if let Some(at) = memchr(d, text) {
+                        let ctx = String::from_utf8_lossy(&d[at.saturating_sub(40)..(at + 80).min(d.len())]).replace(|c: char| c.is_control(), ".");
+                        out.push(format!("{} {h:016x} {} {ctx}", fs.packs[p as usize].name, d.len()));
+                    }
+                }
+                out
+            }).collect();
+            println!("{} hits", hits.len());
+            hits.iter().for_each(|h| println!("{h}"));
         }
         // tr-grep <arc> <text>...: files containing all texts, by pack
         "tr-grep" => {
@@ -476,6 +574,11 @@ fn main() -> Result<()> {
         c => anyhow::bail!("unknown command {c}"),
     }
     Ok(())
+}
+
+fn memchr(d: &[u8], text: &[u8]) -> Option<usize> {
+    let first = *text.first()?;
+    d.iter().enumerate().filter(|(_, b)| **b == first).map(|(i, _)| i).find(|&i| d[i..].starts_with(text))
 }
 
 fn shoot(m: &Model, clip: Option<&dyn Clip>, frame: f32, out: &str) -> Result<()> {
