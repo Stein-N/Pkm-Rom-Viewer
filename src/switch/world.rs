@@ -6,7 +6,8 @@
 use super::flat::{self, Table};
 use super::trpfs::{Trpfs, hash_path};
 use super::{bntx, model};
-use crate::world::{Builder, Layer, Terrain, Tile, World};
+use crate::bytes::Bytes;
+use crate::world::{Builder, Layer, Place, Terrain, Tile, World};
 use anyhow::{Context, Result, bail};
 use glam::{Mat4, Quat, Vec2, Vec3};
 use rayon::prelude::*;
@@ -26,12 +27,14 @@ pub struct Region {
     layers: &'static str,
     /// Models without a scene in that directory, placed at the origin
     extra: &'static [&'static str],
+    /// Shape of an area that only exists here
+    area: &'static [u8],
 }
 
 pub const REGIONS: [Region; 3] = [
-    Region { name: "Paldea", scenes: "unity_output/", tiles: 0..10, layers: "terrain_splat_tex", extra: &["objects_un_water01", "objects_un_sea01"] },
-    Region { name: "Kitakami", scenes: "unity_output_1/", tiles: 10..14, layers: "terrain_splat_tex_1", extra: &[] },
-    Region { name: "Blaubeer-Terrarium", scenes: "unity_output_2/", tiles: 20..24, layers: "terrain_splat_tex_2", extra: &[] },
+    Region { name: "Paldea", scenes: "unity_output/", tiles: 0..10, layers: "terrain_splat_tex", extra: &["objects_un_water01", "objects_un_sea01"], area: b"/world_area_01_col" },
+    Region { name: "Kitakami", scenes: "unity_output_1/", tiles: 10..14, layers: "terrain_splat_tex_1", extra: &[], area: b"/sub_area_su01center_col" },
+    Region { name: "Blaubeer-Terrarium", scenes: "unity_output_2/", tiles: 20..24, layers: "terrain_splat_tex_2", extra: &[], area: b"/subarea_su0201_01_col" },
 ];
 
 fn terrain_path(x: u32, y: u32) -> String {
@@ -79,8 +82,76 @@ impl Region {
         }
         let mut world = b.finish();
         world.terrain = Terrain { size: TILE, height: 1000.0, tiles, layers: bntx::load_layers(&layers)?, repeat: vec![5.0; 256] };
+        world.places = self.places(fs, &world.terrain).unwrap_or_default();
         Ok(world)
     }
+
+    /// Named areas. A name may cover several shapes; the largest one counts.
+    fn places(&self, fs: &Trpfs, terrain: &Terrain) -> Result<Vec<Place>> {
+        let names = super::source::messages(fs, "place_name")?;
+        let pack = fs.unpack(fs.pack_of(SAMPLE).context("no open world")?)?;
+        let holds = |d: &[u8]| d.windows(self.area.len()).any(|w| w == self.area);
+        let scene = pack.par_iter().map(|(_, d)| d).find_any(|d| {
+            flat::root(d).is_ok_and(|r| r.str(0) == Some("resident_area_collision")) && holds(d)
+        });
+        let mut found: BTreeMap<String, Place> = BTreeMap::new();
+        for object in flat::root(scene.context("no areas")?)?.vec(4).tables() {
+            let Some((name, (lo, hi))) = area(fs, &object) else { continue };
+            // The seas wrap around the land, so their middle is not in the water.
+            if ["a_w24", "a_w25", "a_w26", "a_w27"].contains(&&*name) {
+                continue;
+            }
+            let Some(name) = label_keys(&name).iter().find_map(|k| names.get(k)) else { continue };
+            let (middle, size) = ((lo + hi) * 0.5, hi - lo);
+            let Some(height) = terrain.at(middle.x, middle.z) else { continue };
+            let place = Place {
+                name: name.clone(),
+                position: middle.with_y(height),
+                radius: size.x.max(size.z) * 0.5,
+            };
+            if found.get(name).is_none_or(|p| p.radius < place.radius) {
+                found.insert(name.clone(), place);
+            }
+        }
+        let mut places: Vec<Place> = found.into_values().collect();
+        Place::sort(&mut places);
+        Ok(places)
+    }
+}
+
+/// Labels under which the name of an area may be stored.
+fn label_keys(area: &str) -> [String; 4] {
+    [
+        format!("PLACENAME_{area}_01"),
+        format!("PLACENAME_{}_01", area.replacen("a_su01", "a_su1", 1)),
+        format!("PLACENAME_{}_01", area.replacen("a_", "subarea_", 1)),
+        format!("PLACENAME_dungeon_{area}_01"),
+    ]
+}
+
+/// Internal name of an area and the box around its shape.
+fn area(fs: &Trpfs, object: &Table) -> Option<(String, (Vec3, Vec3))> {
+    let (_, data) = content(object)?;
+    let shape = object.vec(2).tables().find_map(|c| match content(&c)? {
+        ("trinity_CollisionComponent", d) => Some(d.table(1)?.table(1)?.str(0)?.to_owned()),
+        _ => None,
+    })?;
+    Some((data.str(0)?.to_owned(), shape_box(&fs.read(&shape).ok()?)?))
+}
+
+/// The box around a collision shape: the first pair of opposite corners.
+fn shape_box(d: &[u8]) -> Option<(Vec3, Vec3)> {
+    let corner = |at: usize| -> Option<(Vec3, u32)> {
+        let v = |i: usize| d.f32_at(at + 4 * i).ok();
+        Some((Vec3::new(v(0)?, v(1)?, v(2)?), d.u32_at(at + 12).ok()?))
+    };
+    (0x80..d.len().saturating_sub(32)).step_by(16).find_map(|at| {
+        let ((lo, a), (hi, b)) = (corner(at)?, corner(at + 16)?);
+        let size = hi - lo;
+        // Large areas are flat outlines.
+        let real = lo != Vec3::ZERO && size.x > 1.0 && size.z > 1.0 && size.y >= 0.0 && size.max_element() < 1e5;
+        (a == 0 && b == 0 && real).then_some((lo, hi))
+    })
 }
 
 /// Edge length of a terrain tile in meters
@@ -255,4 +326,26 @@ pub fn survey(fs: &Trpfs) -> Result<String> {
         let _ = writeln!(out, "  {} {:?}", p.model.rsplit('/').next().unwrap_or_default(), p.at.transform_point3(Vec3::ZERO));
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn finds_the_box_of_a_shape() {
+        let mut d = vec![0u8; 0x80];
+        // Flags and denormal numbers in front are no box.
+        d.extend([1u32, 2, 3, 0, 4, 5, 6, 0].iter().flat_map(|v| v.to_le_bytes()));
+        d.extend([-5.0f32, 1.0, 20.0, 0.0, 30.0, 9.0, 40.0, 0.0].iter().flat_map(|v| v.to_le_bytes()));
+        d.extend([0; 32]);
+        assert_eq!(shape_box(&d), Some((Vec3::new(-5.0, 1.0, 20.0), Vec3::new(30.0, 9.0, 40.0))));
+        assert_eq!(shape_box(&d[..0x90]), None);
+    }
+
+    #[test]
+    fn collects_scene_names_once() {
+        let text = b"\0../unity_output/a_/a.trscn\0x/unity_output_1/b_/b.trscn\0unity_output/a_/a.trscn\0unity_output/c/d.trscn\0";
+        assert_eq!(names(text).into_iter().collect::<Vec<_>>(), ["unity_output/a", "unity_output_1/b"]);
+    }
 }

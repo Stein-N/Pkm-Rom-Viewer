@@ -5,7 +5,7 @@ use eframe::egui::{self, Rect, Sense, Ui, vec2};
 use eframe::egui_wgpu;
 use glam::Vec3;
 use pkm_rom_viewer::render::{Camera, Renderer, WorldOptions};
-use pkm_rom_viewer::world::{Place, World};
+use pkm_rom_viewer::world::{Place, Terrain, World};
 
 #[derive(Clone, Copy, PartialEq)]
 enum Tab {
@@ -39,8 +39,11 @@ struct Current {
 /// Camera and where it is heading.
 struct Flight {
     camera: Camera,
-    goal: Option<(Vec3, f32)>,
+    /// Target, distance and pitch
+    goal: Option<(Vec3, f32, f32)>,
     overview: Camera,
+    /// Smoothed height of the terrain below the target
+    ground: Option<f32>,
 }
 
 pub enum Action {
@@ -65,15 +68,24 @@ impl Flight {
         let (lo, hi) = world.bounds();
         let mut camera = Camera::frame((lo, hi), aspect);
         (camera.yaw, camera.pitch) = (0.0, 0.95);
-        Self { camera, goal: None, overview: camera }
+        Self { camera, goal: None, overview: camera, ground: None }
     }
 
-    fn visit(&mut self, p: &Place) {
-        self.goal = Some((p.position, (p.radius * 2.6).max(self.overview.radius * 0.02)));
+    fn visit(&mut self, p: &Place, terrain: &Terrain) {
+        let mut c = self.camera;
+        (c.target, c.distance) = (p.position, (p.radius * 2.6).max(c.radius * 0.02));
+        // Look over the hills in front of the place.
+        let hidden = |c: &Camera| {
+            (0..36).map(|k| c.eye().lerp(c.target, k as f32 / 40.0)).any(|p| terrain.at(p.x, p.z).is_some_and(|h| h > p.y))
+        };
+        while c.pitch < 1.35 && hidden(&c) {
+            c.pitch += 0.05;
+        }
+        self.goal = Some((c.target, c.distance, c.pitch));
     }
 
     /// Returns whether the camera is still moving on its own.
-    fn steer(&mut self, s: &Steering, dt: f32) -> bool {
+    fn steer(&mut self, s: &Steering, terrain: &Terrain, dt: f32) -> bool {
         let c = &mut self.camera;
         c.yaw -= s.turn[0] * 0.006;
         c.pitch = (c.pitch + s.turn[1] * 0.006).clamp(0.04, 1.54);
@@ -91,16 +103,44 @@ impl Flight {
         if s.shift != [0.0; 2] || s.fly != Vec3::ZERO || s.zoom != 1.0 {
             self.goal = None;
         }
-        if let Some((to, distance)) = self.goal {
+        if let Some(goal) = self.goal.as_mut().filter(|_| s.turn != [0.0; 2]) {
+            goal.2 = c.pitch;
+        }
+        if let Some((to, distance, pitch)) = self.goal {
             let k = 1.0 - (-dt * 6.0).exp();
             c.target = c.target.lerp(to, k);
             c.distance += (distance - c.distance) * k;
+            c.pitch += (pitch - c.pitch) * k;
             if c.target.distance(to) < distance * 0.002 && (c.distance / distance - 1.0).abs() < 0.002 {
-                (c.target, c.distance) = (to, distance);
+                (c.target, c.distance, c.pitch) = (to, distance, pitch);
                 self.goal = None;
             }
         }
-        self.goal.is_some()
+        // Hills lift the camera, unless it is on its way to a place.
+        let settling = match (terrain.at(c.target.x, c.target.z), self.ground) {
+            (Some(now), Some(before)) if self.goal.is_none() => {
+                let rise = (now - before) * (1.0 - (-dt * 8.0).exp());
+                c.target.y += rise;
+                self.ground = Some(before + rise);
+                rise.abs() > 0.01
+            }
+            (now, _) => {
+                self.ground = now;
+                false
+            }
+        };
+        settling || self.goal.is_some()
+    }
+
+    /// The camera, tilted so far that it does not look out of the ground.
+    fn view(&self, terrain: &Terrain) -> Camera {
+        let mut c = self.camera;
+        let clear = (c.distance * 0.02).max(1.0);
+        let buried = |c: &Camera| terrain.at(c.eye().x, c.eye().z).is_some_and(|h| c.eye().y < h + clear);
+        while c.pitch < 1.5 && buried(&c) {
+            c.pitch += 0.01;
+        }
+        c
     }
 }
 
@@ -162,7 +202,7 @@ impl WorldView {
         let Some(c) = &mut self.current else { return };
         let mut f = Flight::new(&c.world, 1.5);
         if let Some(p) = c.world.places.iter().find(|p| p.name.contains(name)) {
-            f.visit(p);
+            f.visit(p, &c.world.terrain);
         }
         c.flight = Some(f);
     }
@@ -207,7 +247,7 @@ impl WorldView {
         let dt = ui.input(|i| i.stable_dt).min(0.1);
         let steering = steering(ui, &resp);
         let animated = self.moving && !c.world.motions.is_empty();
-        if flight.steer(&steering, dt) || steering.fly != Vec3::ZERO || animated {
+        if flight.steer(&steering, &c.world.terrain, dt) || steering.fly != Vec3::ZERO || animated {
             ui.ctx().request_repaint();
         }
         if animated {
@@ -216,7 +256,7 @@ impl WorldView {
 
         let scale = ui.ctx().pixels_per_point();
         let size = [(rect.width() * scale) as u32, (rect.height() * scale) as u32];
-        let camera = flight.camera;
+        let camera = flight.view(&c.world.terrain);
         let (view, recreated, in_view) = renderer.render_world(&c.world, &camera, &self.options, c.time, size);
         c.in_view = in_view;
         self.viewport.paint(ui, rect, state, view, recreated);
@@ -237,7 +277,9 @@ impl WorldView {
                 if !c.world.places.is_empty() {
                     theme::toggle(ui, &mut self.labels, "Ortsnamen");
                 }
-                theme::toggle(ui, &mut self.moving, "Animation");
+                if !c.world.motions.is_empty() {
+                    theme::toggle(ui, &mut self.moving, "Animation");
+                }
                 theme::toggle(ui, &mut o.textures, "Texturen");
                 theme::toggle(ui, &mut o.wireframe, "Drahtgitter");
                 ui.separator();
@@ -297,7 +339,7 @@ fn places(ui: &mut Ui, c: &mut Current, search: &mut String) {
     egui::ScrollArea::vertical().id_salt("places").auto_shrink(false).show(ui, |ui| {
         for p in c.world.places.iter().filter(|p| p.name.to_lowercase().contains(&needle)) {
             if theme::row(ui, false, &p.name, "", 0.0).clicked() {
-                c.flight.get_or_insert_with(|| Flight::new(&c.world, 1.5)).visit(p);
+                c.flight.get_or_insert_with(|| Flight::new(&c.world, 1.5)).visit(p, &c.world.terrain);
                 ui.ctx().request_repaint();
             }
         }
@@ -307,7 +349,7 @@ fn places(ui: &mut Ui, c: &mut Current, search: &mut String) {
 fn info(ui: &mut Ui, c: &Current) {
     let w = &c.world;
     let rows = [
-        ("Kartenteile", format!("{} (sichtbar {})", w.cells.len(), c.in_view)),
+        ("Kartenteile", format!("{} (sichtbar {})", w.cells.len() + w.terrain.tiles.len(), c.in_view)),
         ("Platzierte Objekte", w.objects.to_string()),
         ("Dreiecke", w.triangles().to_string()),
         ("Materialien", w.materials.len().to_string()),
@@ -337,10 +379,12 @@ fn info(ui: &mut Ui, c: &Current) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use glam::Vec2;
+    use pkm_rom_viewer::world::Tile;
 
     fn flight() -> Flight {
         let camera = Camera { yaw: 0.0, pitch: 1.0, distance: 100.0, target: Vec3::ZERO, radius: 1000.0 };
-        Flight { camera, goal: None, overview: camera }
+        Flight { camera, goal: None, overview: camera, ground: None }
     }
     fn place(name: &str, x: f32) -> Place {
         Place { name: name.into(), position: Vec3::X * x, radius: 50.0 }
@@ -350,7 +394,7 @@ mod tests {
     fn keys_fly_along_the_view() {
         let mut f = flight();
         f.camera.yaw = std::f32::consts::FRAC_PI_2;
-        f.steer(&Steering { fly: Vec3::Z, zoom: 1.0, ..Default::default() }, 0.1);
+        f.steer(&Steering { fly: Vec3::Z, zoom: 1.0, ..Default::default() }, &Terrain::default(), 0.1);
         // Looking along -X after a quarter turn
         assert!(f.camera.target.distance(Vec3::X * -10.0) < 1e-3, "{:?}", f.camera.target);
     }
@@ -359,7 +403,7 @@ mod tests {
     fn dragging_moves_the_ground_with_the_pointer() {
         let mut f = flight();
         let before = f.camera.project(Vec3::ZERO, 1.0).unwrap();
-        f.steer(&Steering { shift: [0.1, 0.05], zoom: 1.0, ..Default::default() }, 0.01);
+        f.steer(&Steering { shift: [0.1, 0.05], zoom: 1.0, ..Default::default() }, &Terrain::default(), 0.01);
         let after = f.camera.project(Vec3::ZERO, 1.0).unwrap();
         assert!((after[0] - before[0] - 0.1).abs() < 0.01, "{before:?} {after:?}");
         assert!((after[1] - before[1] - 0.05).abs() < 0.01, "{before:?} {after:?}");
@@ -368,14 +412,53 @@ mod tests {
     #[test]
     fn a_visit_arrives_and_input_cancels_it() {
         let mut f = flight();
-        f.visit(&place("Ziel", 300.0));
+        f.visit(&place("Ziel", 300.0), &Terrain::default());
         for _ in 0..200 {
-            f.steer(&Steering { zoom: 1.0, ..Default::default() }, 0.02);
+            f.steer(&Steering { zoom: 1.0, ..Default::default() }, &Terrain::default(), 0.02);
         }
         assert!(f.goal.is_none() && f.camera.target == Vec3::X * 300.0);
-        f.visit(&place("Zurück", 0.0));
-        f.steer(&Steering { fly: Vec3::X, zoom: 1.0, ..Default::default() }, 0.02);
+        f.visit(&place("Zurück", 0.0), &Terrain::default());
+        f.steer(&Steering { fly: Vec3::X, zoom: 1.0, ..Default::default() }, &Terrain::default(), 0.02);
         assert!(f.goal.is_none());
+    }
+
+    /// A step from 0 to 100 meters at x = 50
+    fn cliff() -> Terrain {
+        let heights = (0..101 * 101).map(|i| if i % 101 < 50 { 0 } else { u16::MAX }).collect();
+        let tile = Tile { corner: Vec2::ZERO, samples: 101, heights, blend_size: 0, blend: Vec::new() };
+        Terrain { size: 100.0, height: 100.0, tiles: vec![tile], ..Default::default() }
+    }
+
+    #[test]
+    fn hills_lift_the_camera() {
+        let (mut f, t) = (flight(), cliff());
+        f.camera.target = Vec3::new(10.0, 5.0, 50.0);
+        f.steer(&Steering { zoom: 1.0, ..Default::default() }, &t, 0.02);
+        assert_eq!(f.camera.target.y, 5.0);
+        f.steer(&Steering { fly: Vec3::X * 60.0, zoom: 1.0, ..Default::default() }, &t, 0.01);
+        while f.steer(&Steering { zoom: 1.0, ..Default::default() }, &t, 0.02) {}
+        assert!((f.camera.target.y - 105.0).abs() < 0.2, "{:?}", f.camera.target);
+    }
+
+    #[test]
+    fn a_visit_looks_over_hills() {
+        let (mut f, t) = (flight(), cliff());
+        f.camera = Camera { yaw: std::f32::consts::FRAC_PI_2, pitch: 0.2, ..f.camera };
+        f.visit(&Place { name: "Tal".into(), position: Vec3::new(20.0, 0.0, 50.0), radius: 30.0 }, &t);
+        // Only from in front of the cliff, 30 meters away, the place is in sight.
+        assert!((1.17..1.25).contains(&f.goal.unwrap().2), "{:?}", f.goal);
+        f.visit(&Place { name: "Berg".into(), position: Vec3::new(90.0, 100.0, 50.0), radius: 3.0 }, &t);
+        assert_eq!(f.goal.unwrap().2, 0.2);
+    }
+
+    #[test]
+    fn the_eye_stays_above_ground() {
+        let (mut f, t) = (flight(), cliff());
+        // Behind the camera is the cliff.
+        f.camera = Camera { yaw: std::f32::consts::FRAC_PI_2, pitch: 0.1, distance: 60.0, target: Vec3::new(30.0, 0.0, 50.0), ..f.camera };
+        let eye = f.view(&t).eye();
+        assert!(eye.y > t.at(eye.x, eye.z).unwrap(), "{eye:?}");
+        assert_eq!(f.view(&Terrain::default()).pitch, 0.1);
     }
 
     #[test]

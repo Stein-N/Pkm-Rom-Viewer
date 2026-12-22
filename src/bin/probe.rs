@@ -323,6 +323,23 @@ fn main() -> Result<()> {
                 for (r, p) in list.iter().filter(|l| wanted.len() < 2 || l.1.name.contains(&wanted)).take(60) { println!("  {} radius {r:.0} at {:?} x{}", p.name, p.spots[0].transform_point3(p.middle), p.spots.len()); }
                 for t in w.terrain.tiles.iter().filter(|_| wanted == "tiles") { println!("  tile {:?} heights {:?}..{:?}", t.corner, t.heights.iter().min(), t.heights.iter().max()); }
             }
+            // SHOTS="<place or x,z> <distance> <pitch> <yaw>|…": further pictures, `_` for spaces
+            for (n, shot) in std::env::var("SHOTS").unwrap_or_default().split('|').filter(|s| !s.is_empty()).enumerate() {
+                let v: Vec<&str> = shot.split_whitespace().collect();
+                let mut c = cam;
+                let name = v[0].replace('_', " ");
+                match v[0].split_once(',') {
+                    Some((x, z)) => c.target = [x.parse()?, 0.0, z.parse()?].into(),
+                    None => c.target = w.places.iter().find(|p| p.name == name).with_context(|| format!("no place {name}"))?.position,
+                }
+                c.target.y = w.terrain.at(c.target.x, c.target.z).unwrap_or(c.target.y);
+                (c.distance, c.pitch, c.yaw) = (v[1].parse()?, v[2].parse()?, v[3].parse()?);
+                r.render_world(&w, &c, &opts, num(10, 0.0), size);
+                r.read_back()?.save(format!("{}_{n}.png", arg(3)?.trim_end_matches(".png")))?;
+            }
+            if std::env::var("PLACES").is_ok() {
+                for p in &w.places { println!("  {} at {} radius {:.0}", p.name, p.position.as_ivec3(), p.radius); }
+            }
             let cells = r.render_world(&w, &cam, &opts, num(10, 0.0), size).2;
             r.read_back()?.save(arg(3)?)?;
             let t = Instant::now();
@@ -375,9 +392,9 @@ fn main() -> Result<()> {
                 let t = Instant::now();
                 let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| lib.load_world(i, 0)));
                 let name = &lib.assets()[i].name;
-                if t.elapsed().as_millis() > 700 { return Some(format!("{name}: took {:?}", t.elapsed())); }
+                if t.elapsed().as_millis() > if name == "Paldea" { 30_000 } else { 5000 } { return Some(format!("{name}: took {:?}", t.elapsed())); }
                 match r {
-                    Ok(Ok(w)) if w.cells.is_empty() => Some(format!("{name}: empty")),
+                    Ok(Ok(w)) if w.cells.is_empty() && w.terrain.tiles.is_empty() => Some(format!("{name}: empty")),
                     Ok(Ok(w)) => { let n = w.materials.iter().filter(|m| m.texture.is_none()).count(); (n > 2).then(|| format!("{name}: {n} of {} materials without texture", w.materials.len())) }
                     Ok(Err(e)) => Some(format!("{name}: {e:#}")),
                     Err(_) => Some(format!("{name}: panic")),

@@ -26,6 +26,11 @@ pub fn join(dir: &str, name: &str) -> String {
 }
 
 const PLAYER_SKELETON: &str = "chara/model_pc_base/model/p0_base.trskl";
+/// Face, hair, clothes and bags of the player
+const PLAYER_PARTS: &str = "chara/model_pc/";
+/// The game colors skin as the user chose. The files contain placeholders that
+/// differ from part to part; this is the one of hands and collars.
+const PLAYER_SKIN: [f32; 3] = [0.883, 0.659, 0.58];
 
 pub fn dir_of(path: &str) -> &str {
     &path[..path.rfind('/').map_or(0, |i| i + 1)]
@@ -47,13 +52,17 @@ pub fn load(fs: &Trpfs, path: &str, materials: Option<&str>) -> Result<Model> {
                 skel.append(&base)?;
             }
         skel.append(&own)?;
+    } else if dir.starts_with(PLAYER_PARTS) {
+        // Clothes without extra bones hang on the player's body alone.
+        skel.append(&fs.read(PLAYER_SKELETON)?)?;
     }
 
     let mtr_path = match materials {
         Some(p) => p.to_owned(),
         None => join(dir, mdl.vec(3).str(0).context("model has no material")?),
     };
-    let (materials, textures) = load_materials(fs, &mtr_path)?;
+    let skin = dir.starts_with(PLAYER_PARTS).then_some(PLAYER_SKIN);
+    let (materials, textures) = load_materials_sized(fs, &mtr_path, None, skin)?;
 
     let mut model = Model {
         name: path[dir.len()..].trim_end_matches(".trmdl").to_owned(),
@@ -76,6 +85,66 @@ pub fn load(fs: &Trpfs, path: &str, materials: Option<&str>) -> Result<Model> {
     Ok(model)
 }
 
+/// Joins parts of the player, each on top of the same body skeleton, to one
+/// model. Bones that several parts share exist only once.
+pub fn join_parts(name: &str, parts: Vec<Model>) -> Model {
+    let mut out = Model {
+        name: name.to_owned(),
+        vertices: Vec::new(),
+        indices: Vec::new(),
+        meshes: Vec::new(),
+        materials: Vec::new(),
+        textures: Vec::new(),
+        joint_names: Vec::new(),
+        rest: Vec::new(),
+        rig: Rig::Tree(TreeRig::default()),
+    };
+    let mut rig = TreeRig::default();
+    for part in parts {
+        let Rig::Tree(own) = part.rig else { continue };
+        let mut joints: Vec<usize> = Vec::with_capacity(part.rest.len());
+        for (i, name) in part.joint_names.iter().enumerate() {
+            let known = out.joint_names.iter().position(|n| n == name);
+            joints.push(known.unwrap_or(out.joint_names.len()));
+            if known.is_none() {
+                out.joint_names.push(name.clone());
+                out.rest.push(part.rest[i]);
+                // Joint numbers of this part, translated below
+                rig.parents.push(own.parents[i].map(|p| p + usize::MAX / 2));
+                rig.scale_compensate.push(own.scale_compensate[i]);
+            }
+        }
+        for p in rig.parents.iter_mut().flatten().filter(|p| **p >= usize::MAX / 2) {
+            *p = joints[*p - usize::MAX / 2];
+        }
+        let (vertex, index) = (out.vertices.len() as u32, out.indices.len() as u32);
+        let (slot, unbound) = (rig.skin.len() as u32, own.skin.len() as u32);
+        rig.skin.extend(own.skin.iter().map(|&(j, m)| (joints.get(j).copied().unwrap_or(0), m)));
+        out.vertices.extend(part.vertices.into_iter().map(|mut v| {
+            v.joints = v.joints.map(|j| if j >= unbound { u32::MAX } else { j + slot });
+            v
+        }));
+        out.indices.extend(part.indices.iter().map(|i| i + vertex));
+        let (material, texture) = (out.materials.len(), out.textures.len());
+        out.meshes.extend(part.meshes.into_iter().map(|m| Mesh {
+            material: m.material + material,
+            indices: m.indices.start + index..m.indices.end + index,
+            ..m
+        }));
+        out.materials.extend(part.materials.into_iter().map(|mut m| {
+            m.texture = m.texture.map(|t| t + texture);
+            m.normal_map = m.normal_map.map(|t| t + texture);
+            m.second = m.second.map(|(t, s)| (t + texture, s));
+            m
+        }));
+        out.textures.extend(part.textures);
+    }
+    let identity = rig.skin.len() as u32;
+    out.vertices.iter_mut().for_each(|v| v.joints = v.joints.map(|j| j.min(identity)));
+    out.rig = Rig::Tree(rig);
+    out
+}
+
 /// Largest side of textures in the open world
 const WORLD_TEXTURE: u32 = 256;
 
@@ -90,11 +159,14 @@ pub fn load_levels(fs: &Trpfs, path: &str) -> Result<Vec<Model>> {
         skeleton.append(&fs.read(&join(dir, name))?)?;
     }
     let mtr = join(dir, mdl.vec(3).str(0).context("model has no material")?);
-    let (mut materials, textures) = load_materials_sized(fs, &mtr, Some(WORLD_TEXTURE))?;
+    let (mut materials, textures) = load_materials_sized(fs, &mtr, Some(WORLD_TEXTURE), None)?;
     materials.iter_mut().filter(|m| is_water(&m.name)).for_each(|m| {
         // The game computes water from waves and depth, not from a color.
         (m.texture, m.second, m.alpha) = (None, None, Alpha::Blend);
-        m.color = [0.13, 0.45, 0.62, 0.9];
+        // The sea bed ends at the edge of the terrain, so the sea hides it.
+        m.color = [0.13, 0.45, 0.62, if m.name.contains("sea01_water01") { 1.0 } else { 0.9 }];
+        // Foam along the coast
+        m.hidden |= m.name.contains("_wave");
     });
     let mut out: Vec<Model> = Vec::new();
     for file in mdl.vec(1).tables().filter_map(|t| t.str(0)) {
@@ -119,6 +191,12 @@ pub fn load_levels(fs: &Trpfs, path: &str) -> Result<Vec<Model>> {
         (model.joint_names, model.rest, model.rig) = (skel.names, skel.rest, Rig::Tree(skel.rig));
         if count > 0 {
             cross(&mut model);
+        }
+        // Colors of water control depth and foam.
+        for mesh in model.meshes.iter().filter(|i| is_water(&model.materials[i.material].name)) {
+            for i in &model.indices[mesh.indices.start as usize..mesh.indices.end as usize] {
+                model.vertices[*i as usize].color = [1.0; 4];
+            }
         }
         out.push(model);
     }
@@ -358,15 +436,18 @@ struct RawMaterial {
     base: [f32; 3],
 }
 
-fn load_materials(fs: &Trpfs, path: &str) -> Result<(Vec<Material>, Vec<Texture>)> {
-    load_materials_sized(fs, path, None)
-}
-
-/// With a size limit, normal maps are left out as well.
-fn load_materials_sized(fs: &Trpfs, path: &str, limit: Option<u32>) -> Result<(Vec<Material>, Vec<Texture>)> {
+/// With a size limit, normal maps are left out as well. `skin` replaces the
+/// color of human skin.
+fn load_materials_sized(fs: &Trpfs, path: &str, limit: Option<u32>, skin: Option<[f32; 3]>) -> Result<(Vec<Material>, Vec<Texture>)> {
     let dir = dir_of(path).to_owned();
     let data = fs.read(path)?;
-    let raws: Vec<RawMaterial> = flat::root(&data)?.vec(1).tables().map(|m| parse_material(&m)).collect();
+    let mut raws: Vec<RawMaterial> = flat::root(&data)?.vec(1).tables().map(|m| parse_material(&m)).collect();
+    if let Some(skin) = skin {
+        for r in raws.iter_mut().filter(|r| r.mat.name.ends_with("_skin")) {
+            let own = r.layers[0].0;
+            r.layers.iter_mut().filter(|l| l.0 == own).for_each(|l| l.0 = skin);
+        }
+    }
 
     let baked: Vec<(Material, Vec<Texture>)> = raws
         .into_par_iter()

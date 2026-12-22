@@ -12,16 +12,68 @@ use crate::text;
 use crate::world::World;
 use anyhow::{Context, Result};
 use rayon::prelude::*;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+
+/// Animations of the player by name prefix, in portions that stay manageable.
+const PLAYER_MOTIONS: [(&str, &str); 4] =
+    [("Zu Fuß", "p0_00_"), ("Auf Koraidon", "p0_01_"), ("Auf Miraidon", "p0_02_"), ("Zwischensequenzen", "d")];
+
+/// Default looks in school uniform.
+const PLAYER_LOOKS: [(&str, [&str; 7]); 2] = [
+    ("Zopf, lange Hose", [
+        "p0_face0000_heroine/p0_face0000_00_face00",
+        "p0_hrs0000_defaultf/p0_hrs0000_00_hrs00",
+        "p1_drs0000_uniform/p1_drs0000_00_drs00",
+        "p0_lgw0002_crew/p0_lgw0002_00_lgw00",
+        "p0_ftw0000_schoolsneaker/p0_ftw0000_00_ftw00",
+        "p0_glv0000_hand/p0_glv0000_00_glv00",
+        "p0_bag0000_schoolbackpack/p0_bag0000_00_bag00",
+    ]),
+    ("Kurzhaar, kurze Hose", [
+        "p0_face0000_heroine/p0_face0000_00_face00",
+        "p0_hrs0001_defaultm/p0_hrs0001_00_hrs00",
+        "p2_drs0000_uniform/p2_drs0000_00_drs02",
+        "p0_lgw0002_crew/p0_lgw0002_00_lgw00",
+        "p0_ftw0000_schoolsneaker/p0_ftw0000_00_ftw00",
+        "p0_glv0000_hand/p0_glv0000_00_glv00",
+        "p0_bag0000_schoolbackpack/p0_bag0000_00_bag00",
+    ]),
+];
+
+/// Movements that no file of the game mentions, found by trying names.
+const PLAYER_UNLISTED: [&str; 17] = [
+    "p0_00_00010_def01_idle01",
+    "p0_00_00011_def01_idle02",
+    "p0_00_00500_damage01",
+    "p0_00_00525_quake01",
+    "p0_00_01017_battleidle01",
+    "p0_00_05106_campose06_all",
+    "p0_00_07320_throw01",
+    "p0_00_07330_ballreturn01",
+    "p0_01_00525_quake01_start",
+    "p0_01_00526_quake01_loop",
+    "p0_01_00527_quake01_end",
+    "p0_01_07342_byebye01_start_pm",
+    "p0_01_07343_byebye01_loop_pm",
+    "p0_01_07344_byebye01_end_pm",
+    "p0_02_02030_walk01_loop",
+    "p0_02_02031_walkup01_loop",
+    "p0_02_02032_walkdown01_loop",
+];
+
+fn player_part(part: &str) -> String {
+    format!("chara/model_pc/{part}.trmdl")
+}
 
 pub struct SwitchSource {
     title: String,
     fs: Trpfs,
     assets: Vec<Asset>,
     audio: wwise::Banks,
-    /// Paths of pack namesakes below `chara/motion_*`, by directory.
+    /// Paths of pack namesakes below `chara/motion_*` and `chara/demo_*`, by
+    /// directory.
     motions: HashMap<String, Vec<String>>,
 }
 
@@ -52,7 +104,7 @@ impl SwitchSource {
             if p.ends_with(".bntx") {
                 textures.push(p.clone());
             }
-            if p.starts_with("chara/motion_") {
+            if p.starts_with("chara/motion_") || p.starts_with("chara/demo_") {
                 motions.entry(dir_of(p).to_owned()).or_default().push(p.clone());
             }
             // Packs may be named after a skeleton or motion of the model, so
@@ -84,6 +136,12 @@ impl SwitchSource {
                 assets.push(Asset { kind, group, name, path });
             }
         }
+        if PLAYER_LOOKS.iter().all(|(_, parts)| parts.iter().all(|p| fs.contains(&player_part(p)))) {
+            for (i, (name, _)) in PLAYER_MOTIONS.iter().enumerate() {
+                let (group, name) = ("Spielfigur & Kleidung".into(), format!("Spielfigur · {name}"));
+                assets.push(Asset { kind: Kind::Model, group, name, path: format!("player#{i}") });
+            }
+        }
         for (i, e) in audio.entries.iter().enumerate() {
             assets.push(Asset {
                 kind: Kind::Sound,
@@ -96,6 +154,69 @@ impl SwitchSource {
             assets.push(Asset { kind: Kind::World, group: "Overworld".into(), name: r.name.into(), path: format!("region#{i}") });
         }
         Ok(Self { title, fs, assets, audio, motions })
+    }
+
+    /// The complete player with the animations of one of `PLAYER_MOTIONS`.
+    fn load_player(&self, motions: usize, look: usize) -> Result<LoadedModel> {
+        let (_, prefix) = PLAYER_MOTIONS.get(motions).context("motions")?;
+        let (_, parts) = PLAYER_LOOKS.get(look).unwrap_or(&PLAYER_LOOKS[0]);
+        let loaded: Result<Vec<Model>> = parts.par_iter().map(|p| model::load(&self.fs, &player_part(p), None)).collect();
+        let model = model::join_parts("Spielfigur", loaded?);
+
+        // Body, face, hair and bag have a file each for the same movement.
+        // Only the state machine of the body names them all.
+        let area = if prefix.starts_with('d') { "chara/demo_pc" } else { "chara/motion_pc" };
+        let dirs: Vec<String> = std::iter::once("base")
+            .chain(parts.iter().map(|p| p.split('/').next().unwrap_or_default()))
+            .map(|d| format!("{area}/{d}/"))
+            .collect();
+        let packs: BTreeSet<u32> =
+            dirs.iter().filter_map(|d| self.motions.get(d)).flatten().filter_map(|p| self.fs.pack_of(p)).collect();
+        let mut names: BTreeSet<String> = PLAYER_UNLISTED.iter().map(|n| (*n).to_owned()).collect();
+        for &pack in &packs {
+            for data in self.fs.unpack(pack)?.values() {
+                let files = strings(data).filter_map(|s| s.rsplit_once('.')).filter(|s| matches!(s.1, "tranm" | "tracm"));
+                let stems = files.map(|(stem, _)| &stem[dir_of(stem).len()..]);
+                names.extend(stems.map(str::to_owned));
+            }
+        }
+        // Files whose name stays unknown go by their hash.
+        let mut nameless: Vec<NamedClip> = Vec::new();
+        if motions == 0 || prefix.starts_with('d') {
+            let known: HashSet<u64> = names.iter().map(|n| hash_path(&format!("{}{n}.tranm", dirs[0]))).collect();
+            let body: BTreeSet<u32> = self.motions.get(&dirs[0]).into_iter().flatten().filter_map(|p| self.fs.pack_of(p)).collect();
+            for pack in body {
+                for (hash, data) in self.fs.unpack(pack)?.iter().filter(|(h, _)| !known.contains(h)) {
+                    let Ok(clip) = TrinityClip::load(Some(&data[..]), None) else { continue };
+                    if clip.matches(&model) > 5 {
+                        nameless.push(NamedClip { name: format!("unbenannt_{hash:016x}"), kind: "Skelett", clip: Arc::new(clip) });
+                    }
+                }
+            }
+            nameless.sort_by(|a, b| a.name.cmp(&b.name));
+        }
+        names.retain(|n| n.starts_with(prefix));
+        let mut clips: Vec<NamedClip> = names
+            .par_iter()
+            .filter_map(|name| {
+                let mut whole: Option<TrinityClip> = None;
+                for dir in &dirs {
+                    let get = |ext: &str| self.fs.read_hash(hash_path(&format!("{dir}{name}.{ext}"))).ok();
+                    let (bones, mats) = (get("tranm"), get("tracm"));
+                    let Ok(clip) = TrinityClip::load(bones.as_ref().map(|d| &d[..]), mats.as_ref().map(|d| &d[..])) else { continue };
+                    match &mut whole {
+                        Some(w) => w.extend(clip),
+                        None => whole = Some(clip),
+                    }
+                }
+                let clip = whole.filter(|c| c.matches(&model) > 0)?;
+                let name = name.strip_prefix("p0_").unwrap_or(name).to_owned();
+                Some(NamedClip { name, kind: "Skelett", clip: Arc::new(clip) })
+            })
+            .collect();
+        clips.append(&mut nameless);
+        let variants = PLAYER_LOOKS.iter().map(|(n, _)| (*n).to_owned()).collect();
+        Ok(LoadedModel { model, clips, variants })
     }
 
     /// Animation files that belong to a model.
@@ -150,18 +271,17 @@ fn character(path: &str) -> Option<(&str, &str)> {
     })
 }
 
+/// Texts of the file `name` by label.
+pub(super) fn messages(fs: &Trpfs, name: &str) -> Result<HashMap<String, String>> {
+    let path = |l: &str, ext: &str| format!("message/dat/{l}/common/{name}.{ext}");
+    let language = ["German", "English"].into_iter().find(|l| fs.contains(&path(l, "dat"))).context("no such texts")?;
+    let (labels, lines) = (fs.read(&path(language, "tbl"))?, fs.read(&path(language, "dat"))?);
+    Ok(text::labels(&labels)?.into_iter().zip(text::lines(&lines)?).collect())
+}
+
 /// Trainers by character id, and class names by their internal name.
 fn trainers(fs: &Trpfs) -> Result<(Cast, HashMap<String, String>)> {
-    let language = ["German", "English"]
-        .iter()
-        .find(|l| fs.contains(&format!("message/dat/{l}/common/trname.dat")))
-        .context("no trainer names")?;
-    // Label -> text
-    let table = |name: &str| -> Result<HashMap<String, String>> {
-        let file = |ext| fs.read(&format!("message/dat/{language}/common/{name}.{ext}"));
-        Ok(text::labels(&file("tbl")?)?.into_iter().zip(text::lines(&file("dat")?)?).collect())
-    };
-    let (people, class_names) = (table("trname")?, table("trtype")?);
+    let (people, class_names) = (messages(fs, "trname")?, messages(fs, "trtype")?);
     let (mut models, mut classes) = (HashMap::new(), HashMap::new());
     let data = fs.read("world/data/trainer/trtype/trtype_array.bin")?;
     for t in flat::root(&data)?.vec(0).tables() {
@@ -240,6 +360,9 @@ impl Source for SwitchSource {
 
     fn load_model(&self, asset: usize, variant: usize) -> Result<LoadedModel> {
         let path = &self.assets.get(asset).context("asset")?.path;
+        if let Some(motions) = path.strip_prefix("player#") {
+            return self.load_player(motions.parse()?, variant);
+        }
         let stem = path.trim_end_matches(".trmdl");
         let rare = format!("{stem}_rare.trmtr");
         let shiny = self.fs.contains(&rare);

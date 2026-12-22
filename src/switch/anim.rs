@@ -111,6 +111,20 @@ impl TrinityClip {
         Ok(clip)
     }
 
+    /// Adds what `other` moves in addition, e.g. the hair to the body.
+    pub fn extend(&mut self, other: Self) {
+        self.frames = self.frames.max(other.frames);
+        other.bones.into_iter().for_each(|(k, v)| {
+            self.bones.entry(k).or_insert(v);
+        });
+        other.materials.into_iter().for_each(|(k, v)| {
+            self.materials.entry(k).or_insert(v);
+        });
+        other.visible.into_iter().for_each(|(k, v)| {
+            self.visible.entry(k).or_insert(v);
+        });
+    }
+
     fn read_bones(&mut self, d: &[u8]) -> Result<()> {
         let root = flat::root(d)?;
         if let Some(info) = root.table(0) {
