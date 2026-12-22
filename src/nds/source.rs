@@ -52,8 +52,8 @@ const BW_ARCHIVES: [(&str, &str); 11] = [
     ("a/0/4/9", "Overworld-Sprites"),
     ("a/1/7/6", "Gebäude-Texturen (außen)"),
     ("a/1/7/7", "Gebäude-Texturen (innen)"),
-    ("a/2/2/5", "Gebäude (außen)"),
-    ("a/2/2/6", "Gebäude (innen)"),
+    ("a/2/2/9", "Gebäude (außen)"),
+    ("a/2/3/0", "Gebäude (innen)"),
     ("a/1/1/5", "Zwischensequenzen"),
 ];
 const BW_SPRITES: &str = "a/0/0/4";
@@ -322,7 +322,7 @@ impl Source for NdsSource {
                 let sets = if sprite { vec![(palette, "Normal"), (palette.map(|p| p + 1), "Schillernd")] } else { vec![(palette, "Grafik")] };
                 for (p, name) in sets {
                     let pal = p.and_then(read).and_then(|d| g2d::palette(&d).ok()).unwrap_or_default();
-                    out.push(g2d::image(&image, &pal, name)?);
+                    out.push(g2d::image(&image, &pal, name, sprite)?);
                 }
                 Ok(out)
             }

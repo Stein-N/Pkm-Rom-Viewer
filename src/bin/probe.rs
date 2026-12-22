@@ -132,7 +132,8 @@ fn main() -> Result<()> {
                                         Ok(r) => {
                                             *stats.entry("models ok".into()).or_default() += 1;
                                             if r.missing_textures > 0 { *stats.entry("models missing textures".into()).or_default() += 1; }
-                                            if r.model.resolve(&r.model.rest_pose()).palette.iter().any(|p| !p.is_finite()) { errs.push(format!("{name}: bad matrix")); }
+                                            let (lo, hi) = r.model.bounds(&r.model.rest_pose());
+                                            if !((hi - lo).length() < 20000.0) { errs.push(format!("{name}: bounds {lo} {hi}")); }
                                         }
                                         Err(e) => errs.push(format!("{name}: {e:#}")),
                                     }

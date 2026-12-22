@@ -123,7 +123,14 @@ impl Sdat {
         let archives: Vec<Option<&[u8]>> =
             bank.archives.iter().map(|&a| self.file(self.wave_archives.get(a)?.file).ok()).collect();
         let mut synth = Synth::new(self.file(item.file)?, self.file(bank.file)?, archives, item.volume)?;
-        Ok(Sound { channels: 2, rate: RATE, samples: synth.render(), format: "SSEQ".into() })
+        let mut samples = synth.render();
+        let peak = samples.iter().fold(0.0f32, |m, s| m.max(s.abs()));
+        if peak > 0.0 {
+            // Quiet effects keep some of their character; songs fill the range.
+            let gain = (0.9 / peak).min(6.0);
+            samples.iter_mut().for_each(|s| *s *= gain);
+        }
+        Ok(Sound { channels: 2, rate: RATE, samples, format: "SSEQ".into() })
     }
 }
 
@@ -519,9 +526,6 @@ impl<'a> Synth<'a> {
                 v.stage = Stage::Release;
                 v.env = SILENCE - 1;
             }
-        }
-        for s in &mut out[base..] {
-            *s = s.clamp(-1.0, 1.0);
         }
     }
 

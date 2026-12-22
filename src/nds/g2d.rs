@@ -20,7 +20,8 @@ pub fn palette(d: &[u8]) -> Result<Vec<[u8; 3]>> {
 }
 
 /// Draws all tiles of an NCGR; palette entry 0 is transparent.
-pub fn image(d: &[u8], palette: &[[u8; 3]], name: &str) -> Result<Texture> {
+/// `sprite` marks battle sprites, whose 96x96 images consist of objects.
+pub fn image(d: &[u8], palette: &[[u8; 3]], name: &str, sprite: bool) -> Result<Texture> {
     if !d.magic(b"RGCN") {
         bail!("not an NCGR image");
     }
@@ -42,14 +43,15 @@ pub fn image(d: &[u8], palette: &[[u8; 3]], name: &str) -> Result<Texture> {
         (w, h)
     };
     let (pw, ph) = (w * 8, h * 8);
+    let objects = sprite && (w, h) == (12, 12);
     let mut rgba = vec![0u8; pw * ph * 4];
     for i in 0..(pw * ph).min(size * 8 / bpp) {
         let v = if bpp == 8 { data[i] } else { data[i / 2] >> (4 * (i & 1)) & 15 } as usize;
         let (x, y) = if linear {
             (i % pw, i / pw)
         } else {
-            let t = i / 64;
-            (t % w * 8 + i % 8, t / w * 8 + i % 64 / 8)
+            let (tx, ty) = if objects { object_tile(i / 64) } else { (i / 64 % w, i / 64 / w) };
+            (tx * 8 + i % 8, ty * 8 + i % 64 / 8)
         };
         if v != 0 {
             let c = palette.get(v).copied().unwrap_or([v as u8 * if bpp == 8 { 1 } else { 17 }; 3]);
@@ -58,4 +60,25 @@ pub fn image(d: &[u8], palette: &[[u8; 3]], name: &str) -> Result<Texture> {
     }
     let format = if bpp == 8 { "256 Farben" } else { "16 Farben" };
     Ok(Texture { name: name.into(), width: pw as u32, height: ph as u32, rgba, format: format.into() })
+}
+
+/// Tile position inside a 96x96 sprite made of 64x64, 32x64, 64x32 and 32x32
+/// pixel objects stored one after another.
+fn object_tile(i: usize) -> (usize, usize) {
+    match i {
+        0..64 => (i % 8, i / 8),
+        64..96 => (8 + i % 4, (i - 64) / 4),
+        96..128 => (i % 8, 8 + (i - 96) / 8),
+        _ => (8 + i % 4, 8 + (i - 128) / 4 % 4),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn object_tiles_cover_the_sprite_once() {
+        let seen: std::collections::HashSet<_> = (0..144).map(super::object_tile).collect();
+        assert_eq!(seen.len(), 144);
+        assert!(seen.iter().all(|&(x, y)| x < 12 && y < 12));
+    }
 }

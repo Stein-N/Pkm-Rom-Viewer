@@ -620,6 +620,8 @@ impl Geometry {
                 match cmd {
                     0x14 => {
                         v.joints[0] = stack[(a & 31) as usize] as u32;
+                        // The position scale belongs to the replaced matrix.
+                        mul = [1.0; 3];
                     }
                     0x1B => {
                         for (i, m) in mul.iter_mut().enumerate() {
