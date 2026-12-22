@@ -79,7 +79,7 @@ impl Skeleton {
         let skl = flat::root(data)?;
         let (nodes, bones) = (skl.vec(1), skl.vec(2));
         let base = self.names.len();
-        let rig_offset = skl.i32(3, 0).max(0) as usize;
+        let rig_offset = skl.i32(4, 0).max(0) as usize;
         let mut slots: Vec<(usize, usize, Mat4)> = Vec::new();
         for i in 0..nodes.len {
             let n = nodes.table(i).context("skeleton node")?;
@@ -96,9 +96,11 @@ impl Skeleton {
             let bone = (bone_idx >= 0).then(|| bones.table(bone_idx as usize)).flatten();
             self.rig.scale_compensate.push(bone.is_some_and(|b| b.u8(0, 0) != 0));
             if let Some(b) = bone {
-                let m = b.floats::<12>(2).unwrap_or([1., 0., 0., 0., 1., 0., 0., 0., 1., 0., 0., 0.]);
-                let c = |k: usize, w: f32| Vec4::new(m[3 * k], m[3 * k + 1], m[3 * k + 2], w);
-                let inv = Mat4::from_cols(c(0, 0.0), c(1, 0.0), c(2, 0.0), c(3, 1.0));
+                let m = b.table(2);
+                let c = |k: usize, d: Vec4| {
+                    m.and_then(|t| t.floats::<3>(k)).map_or(d, |v| Vec3::from(v).extend(d.w))
+                };
+                let inv = Mat4::from_cols(c(0, Vec4::X), c(1, Vec4::Y), c(2, Vec4::Z), c(3, Vec4::W));
                 slots.push((rig_offset + bone_idx as usize, base + i, inv));
             }
         }
@@ -330,8 +332,8 @@ fn parse_material(m: &Table) -> RawMaterial {
     };
     let wrap = m.vec(3).table(0).map_or([Wrap::Repeat; 2], |s| {
         let w = |v| match v {
-            1 => Wrap::Clamp,
-            2 | 7 => Wrap::Mirror,
+            6 | 7 => Wrap::Mirror,
+            2 => Wrap::Clamp,
             _ => Wrap::Repeat,
         };
         [w(s.u32(9, 0)), w(s.u32(10, 0))]
