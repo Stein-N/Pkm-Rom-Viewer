@@ -1,0 +1,166 @@
+//! Colors, spacing and small shared widgets.
+
+use eframe::egui::{self, Color32, CornerRadius, Margin, Stroke, StrokeKind, Ui, vec2};
+
+pub const BG: Color32 = Color32::from_rgb(0x0E, 0x10, 0x15);
+pub const PANEL: Color32 = Color32::from_rgb(0x14, 0x17, 0x1F);
+pub const CARD: Color32 = Color32::from_rgb(0x1C, 0x20, 0x2B);
+pub const HOVER: Color32 = Color32::from_rgb(0x26, 0x2B, 0x39);
+pub const LINE: Color32 = Color32::from_rgb(0x26, 0x2A, 0x36);
+pub const TEXT: Color32 = Color32::from_rgb(0xDD, 0xE1, 0xEA);
+pub const MUTED: Color32 = Color32::from_rgb(0x8A, 0x92, 0xA6);
+pub const ACCENT: Color32 = Color32::from_rgb(0x6C, 0x8C, 0xFF);
+pub const ACCENT_DIM: Color32 = Color32::from_rgb(0x2B, 0x36, 0x62);
+pub const ERROR: Color32 = Color32::from_rgb(0xFF, 0x7A, 0x7A);
+
+pub const RADIUS: CornerRadius = CornerRadius::same(7);
+
+pub fn apply(ctx: &egui::Context) {
+    ctx.set_theme(egui::Theme::Dark);
+    ctx.all_styles_mut(|s| {
+        s.spacing.item_spacing = vec2(8.0, 6.0);
+        s.spacing.button_padding = vec2(10.0, 5.0);
+        s.spacing.interact_size.y = 28.0;
+        s.spacing.slider_width = 120.0;
+        s.interaction.selectable_labels = false;
+        let v = &mut s.visuals;
+        v.dark_mode = true;
+        v.panel_fill = PANEL;
+        v.window_fill = CARD;
+        v.window_stroke = Stroke::new(1.0, LINE);
+        v.extreme_bg_color = BG;
+        v.faint_bg_color = CARD;
+        v.override_text_color = None;
+        v.selection.bg_fill = ACCENT_DIM;
+        v.selection.stroke = Stroke::new(1.0, ACCENT);
+        v.hyperlink_color = ACCENT;
+        v.window_corner_radius = CornerRadius::same(10);
+        v.menu_corner_radius = CornerRadius::same(8);
+        let w = &mut v.widgets;
+        for (state, fill, text) in [
+            (&mut w.noninteractive, PANEL, TEXT),
+            (&mut w.inactive, CARD, TEXT),
+            (&mut w.hovered, HOVER, Color32::WHITE),
+            (&mut w.active, ACCENT_DIM, Color32::WHITE),
+            (&mut w.open, HOVER, Color32::WHITE),
+        ] {
+            state.bg_fill = fill;
+            state.weak_bg_fill = fill;
+            state.fg_stroke = Stroke::new(1.0, text);
+            state.bg_stroke = Stroke::NONE;
+            state.corner_radius = RADIUS;
+            state.expansion = 0.0;
+        }
+        w.noninteractive.bg_stroke = Stroke::new(1.0, LINE);
+    });
+}
+
+pub fn panel(fill: Color32, margin: i8) -> egui::Frame {
+    egui::Frame::new().fill(fill).inner_margin(Margin::same(margin))
+}
+
+pub fn card() -> egui::Frame {
+    egui::Frame::new().fill(CARD).corner_radius(CornerRadius::same(10)).inner_margin(Margin::same(12))
+}
+
+/// Floating toolbar on top of the viewport.
+pub fn overlay() -> egui::Frame {
+    egui::Frame::new()
+        .fill(Color32::from_rgba_unmultiplied(0x14, 0x17, 0x1F, 0xE6))
+        .stroke(Stroke::new(1.0, LINE))
+        .corner_radius(CornerRadius::same(10))
+        .inner_margin(Margin::symmetric(10, 7))
+}
+
+pub fn muted(text: impl Into<String>) -> egui::RichText {
+    egui::RichText::new(text).color(MUTED).size(12.0)
+}
+
+pub fn heading(text: impl Into<String>) -> egui::RichText {
+    egui::RichText::new(text).size(11.0).strong().color(MUTED)
+}
+
+/// Equal-width segmented control. Returns true when the value changed.
+pub fn segmented<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, options: &[(T, String)]) -> bool {
+    let before = *value;
+    let size = vec2(ui.available_width(), 32.0);
+    let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+    ui.painter().rect_filled(rect, RADIUS, BG);
+    let w = rect.width() / options.len() as f32;
+    for (i, (v, label)) in options.iter().enumerate() {
+        let r = egui::Rect::from_min_size(rect.min + vec2(w * i as f32, 0.0), vec2(w, rect.height())).shrink(3.0);
+        let resp = ui.interact(r, ui.scope_id().with(("segment", i, label.as_str())), egui::Sense::click());
+        resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, *v == *value, label));
+        if resp.clicked() {
+            *value = *v;
+        }
+        let on = *v == *value;
+        if on || resp.hovered() {
+            ui.painter().rect_filled(r, CornerRadius::same(5), if on { ACCENT_DIM } else { CARD });
+        }
+        let color = if on { Color32::WHITE } else { MUTED };
+        ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, label, egui::FontId::proportional(12.5), color);
+    }
+    *value != before
+}
+
+/// Compact on/off button.
+pub fn toggle(ui: &mut Ui, on: &mut bool, label: &str) -> egui::Response {
+    let text = egui::RichText::new(label).size(12.5).color(if *on { Color32::WHITE } else { MUTED });
+    let mut r = ui.add(egui::Button::new(text).fill(if *on { ACCENT_DIM } else { Color32::TRANSPARENT }));
+    if r.clicked() {
+        *on = !*on;
+        r.mark_changed();
+    }
+    r
+}
+
+/// Full-width selectable list row with right-aligned detail text.
+pub fn row(ui: &mut Ui, selected: bool, label: &str, detail: &str, indent: f32) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 26.0), egui::Sense::click());
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::ListBoxOption, true, selected, label));
+    if selected || resp.hovered() {
+        ui.painter().rect_filled(rect, CornerRadius::same(5), if selected { ACCENT_DIM } else { CARD });
+    }
+    let font = egui::FontId::proportional(13.0);
+    let mut right = rect.right() - 8.0;
+    if !detail.is_empty() {
+        let r = ui.painter().text(
+            egui::pos2(right, rect.center().y),
+            egui::Align2::RIGHT_CENTER,
+            detail,
+            egui::FontId::proportional(11.0),
+            MUTED,
+        );
+        right = r.left() - 6.0;
+    }
+    let left = rect.left() + 8.0 + indent;
+    let color = if selected { Color32::WHITE } else { TEXT };
+    let mut job = egui::text::LayoutJob::simple_singleline(label.to_owned(), font, color);
+    job.wrap = egui::text::TextWrapping::truncate_at_width((right - left).max(10.0));
+    let galley = ui.painter().layout_job(job);
+    ui.painter().galley(egui::pos2(left, rect.center().y - galley.size().y / 2.0), galley, color);
+    resp
+}
+
+/// Checkerboard behind transparent images.
+pub fn checkerboard(painter: &egui::Painter, rect: egui::Rect) {
+    painter.rect_filled(rect, 0.0, Color32::from_gray(38));
+    let clip = rect.intersect(painter.clip_rect());
+    let s = 12.0;
+    let (x0, x1) = (((clip.left() - rect.left()) / s) as i32, ((clip.right() - rect.left()) / s).ceil() as i32);
+    let (y0, y1) = (((clip.top() - rect.top()) / s) as i32, ((clip.bottom() - rect.top()) / s).ceil() as i32);
+    for y in y0..y1 {
+        for x in x0..x1 {
+            if (x + y) % 2 == 0 {
+                let r = egui::Rect::from_min_size(rect.min + vec2(x as f32 * s, y as f32 * s), vec2(s, s));
+                painter.rect_filled(r.intersect(rect), 0.0, Color32::from_gray(52));
+            }
+        }
+    }
+}
+
+pub fn outline(painter: &egui::Painter, rect: egui::Rect, on: bool) {
+    let color = if on { ACCENT } else { LINE };
+    painter.rect_stroke(rect, 4.0, Stroke::new(if on { 2.0 } else { 1.0 }, color), StrokeKind::Outside);
+}

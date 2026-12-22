@@ -1,0 +1,162 @@
+//! Left panel: asset type, search and grouped list.
+
+use super::theme;
+use eframe::egui::{self, Ui};
+use pkm_rom_viewer::library::{Asset, Kind};
+use std::collections::HashSet;
+
+enum Row {
+    Group { name: String, count: usize, open: bool },
+    Asset(usize),
+}
+
+pub struct Browser {
+    pub kind: Kind,
+    pub search: String,
+    pub selected: Option<usize>,
+    open: HashSet<(Kind, String)>,
+    counts: [usize; 3],
+    rows: Vec<Row>,
+    dirty: bool,
+    reveal: bool,
+}
+
+impl Browser {
+    pub fn new(assets: &[Asset]) -> Self {
+        let counts = [Kind::Model, Kind::Texture, Kind::Sound].map(|k| assets.iter().filter(|a| a.kind == k).count());
+        let mut open = HashSet::new();
+        for k in [Kind::Model, Kind::Texture, Kind::Sound] {
+            // Start with the most interesting group unfolded.
+            let mut groups = assets.iter().filter(|a| a.kind == k).map(|a| &a.group);
+            let first = groups.clone().find(|g| g.starts_with("Pokémon") || *g == "Musik").or(groups.next());
+            open.extend(first.map(|g| (k, g.clone())));
+        }
+        Self {
+            kind: Kind::Model, search: String::new(), selected: None, open, counts,
+            rows: Vec::new(), dirty: true, reveal: false,
+        }
+    }
+
+    /// Selects an asset and scrolls it into view.
+    pub fn select(&mut self, assets: &[Asset], i: usize) {
+        self.kind = assets[i].kind;
+        self.open.insert((self.kind, assets[i].group.clone()));
+        self.selected = Some(i);
+        self.dirty = true;
+        self.reveal = true;
+    }
+
+    fn rebuild(&mut self, assets: &[Asset]) {
+        let needles: Vec<String> = self.search.to_lowercase().split_whitespace().map(str::to_owned).collect();
+        let mut groups: Vec<(String, Vec<usize>)> = Vec::new();
+        for (i, a) in assets.iter().enumerate().filter(|(_, a)| a.kind == self.kind) {
+            if !needles.is_empty() {
+                let hay = format!("{} {} {}", a.name, a.path, a.group).to_lowercase();
+                if !needles.iter().all(|n| hay.contains(n)) {
+                    continue;
+                }
+            }
+            match groups.iter_mut().find(|g| g.0 == a.group) {
+                Some(g) => g.1.push(i),
+                None => groups.push((a.group.clone(), vec![i])),
+            }
+        }
+        // Named categories first, generic archives last.
+        groups.sort_by_key(|(n, _)| (n.starts_with("Archiv "), !n.starts_with("Pokémon"), n.to_lowercase()));
+        self.rows.clear();
+        for (name, items) in groups {
+            let open = !needles.is_empty() || self.open.contains(&(self.kind, name.clone()));
+            self.rows.push(Row::Group { name, count: items.len(), open });
+            if open {
+                self.rows.extend(items.into_iter().map(Row::Asset));
+            }
+        }
+        self.dirty = false;
+    }
+
+    /// Returns the asset the user picked in this frame.
+    pub fn show(&mut self, ui: &mut Ui, assets: &[Asset]) -> Option<usize> {
+        let labels = [
+            (Kind::Model, format!("Modelle {}", self.counts[0])),
+            (Kind::Texture, format!("Texturen {}", self.counts[1])),
+            (Kind::Sound, format!("Sounds {}", self.counts[2])),
+        ];
+        self.dirty |= theme::segmented(ui, &mut self.kind, &labels);
+        ui.add_space(2.0);
+        let edit = egui::TextEdit::singleline(&mut self.search)
+            .hint_text("Suchen …")
+            .desired_width(f32::INFINITY)
+            .margin(egui::Margin::symmetric(10, 7));
+        self.dirty |= ui.add(edit).changed();
+        ui.add_space(2.0);
+        let step = self.keyboard(ui);
+        if self.dirty {
+            self.rebuild(assets);
+        }
+
+        let mut picked = step;
+        if self.rows.is_empty() {
+            ui.add_space(20.0);
+            ui.vertical_centered(|ui| ui.label(theme::muted("Keine Treffer")));
+            return picked;
+        }
+        let height = 26.0;
+        let mut area = egui::ScrollArea::vertical().id_salt(("assets", self.kind)).auto_shrink(false);
+        if std::mem::take(&mut self.reveal) || step.is_some() {
+            let target = picked.or(self.selected);
+            if let Some(r) = self.rows.iter().position(|r| matches!(r, Row::Asset(i) if Some(*i) == target)) {
+                let view = ui.available_height();
+                area = area.vertical_scroll_offset((r as f32 * height - view * 0.4).max(0.0));
+            }
+        }
+        ui.spacing_mut().item_spacing.y = 0.0;
+        let mut toggled = None;
+        area.show_rows(ui, height, self.rows.len(), |ui, range| {
+            for row in &self.rows[range] {
+                match row {
+                    Row::Group { name, count, open } => {
+                        let label = format!("{} {name}", if *open { "⏷" } else { "⏵" });
+                        if theme::row(ui, false, &label, &count.to_string(), 0.0).clicked() {
+                            toggled = Some(name.clone());
+                        }
+                    }
+                    Row::Asset(i) => {
+                        let r = theme::row(ui, self.selected == Some(*i), &assets[*i].name, "", 14.0);
+                        if r.on_hover_text(&assets[*i].path).clicked() {
+                            picked = Some(*i);
+                        }
+                    }
+                }
+            }
+        });
+        if let Some(g) = toggled {
+            let key = (self.kind, g);
+            if !self.open.remove(&key) {
+                self.open.insert(key);
+            }
+            self.dirty = true;
+            ui.ctx().request_repaint();
+        }
+        if picked.is_some() {
+            self.selected = picked;
+        }
+        picked
+    }
+
+    /// Up/down moves through the visible assets.
+    fn keyboard(&self, ui: &Ui) -> Option<usize> {
+        if ui.ctx().egui_wants_keyboard_input() {
+            return None;
+        }
+        let delta = ui.input(|i| {
+            i.num_presses(egui::Key::ArrowDown) as i64 - i.num_presses(egui::Key::ArrowUp) as i64
+        });
+        if delta == 0 {
+            return None;
+        }
+        let items: Vec<usize> =
+            self.rows.iter().filter_map(|r| if let Row::Asset(i) = r { Some(*i) } else { None }).collect();
+        let at = items.iter().position(|i| Some(*i) == self.selected).map_or(0, |p| p as i64 + delta);
+        items.get(at.clamp(0, items.len() as i64 - 1) as usize).copied()
+    }
+}
