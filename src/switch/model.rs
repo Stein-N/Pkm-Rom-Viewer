@@ -25,6 +25,8 @@ pub fn join(dir: &str, name: &str) -> String {
     parts.join("/")
 }
 
+const PLAYER_SKELETON: &str = "chara/model_pc_base/model/p0_base.trskl";
+
 pub fn dir_of(path: &str) -> &str {
     &path[..path.rfind('/').map_or(0, |i| i + 1)]
 }
@@ -39,6 +41,12 @@ pub fn load(fs: &Trpfs, path: &str, materials: Option<&str>) -> Result<Model> {
     let mut skel = Skeleton::default();
     if let Some(name) = mdl.table(2).and_then(|t| t.str(0)) {
         let own = fs.read(&join(dir, name)).context("skeleton")?;
+        // Clothes and hair continue the bone numbering of the player's body.
+        if flat::root(&own)?.i32(4, 0) > 0 {
+            if let Ok(base) = fs.read(PLAYER_SKELETON) {
+                skel.append(&base)?;
+            }
+        }
         skel.append(&own)?;
     }
 
@@ -91,7 +99,10 @@ impl Skeleton {
             let parent = n.i32(4, -1);
             self.names.push(name);
             self.rest.push(Joint::new(v(0, 1.0), rot, v(2, 0.0)));
-            self.rig.parents.push((parent >= 0 && (parent as usize) < nodes.len).then(|| base + parent as usize));
+            let own = (parent >= 0 && (parent as usize) < nodes.len).then(|| base + parent as usize);
+            // Attached parts name their parent in the base skeleton instead.
+            let outer = || self.names[..base].iter().position(|j| Some(j.as_str()) == n.str(6));
+            self.rig.parents.push(own.or_else(outer));
             let bone_idx = n.i32(5, -1);
             let bone = (bone_idx >= 0).then(|| bones.table(bone_idx as usize)).flatten();
             self.rig.scale_compensate.push(bone.is_some_and(|b| b.u8(0, 0) != 0));

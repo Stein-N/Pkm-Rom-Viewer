@@ -10,6 +10,7 @@ use anyhow::{Context, Result, anyhow, bail};
 use memmap2::Mmap;
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
+use rayon::prelude::*;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
@@ -137,39 +138,40 @@ impl Trpfs {
         Ok(out)
     }
 
-    /// Recovers the real path of every pack's namesake file.
+    /// Recovers the real path of every pack's namesake file. Text packs are
+    /// skipped because the viewer has no use for them.
     pub fn solve_paths(&self) -> Vec<(u32, String)> {
         let mut solver = Solver::default();
-        let mut open: Vec<u32> = (0..self.packs.len() as u32).collect();
-        let mut found = Vec::new();
+        let mut open: Vec<(u32, &str)> = (self.packs.iter().enumerate())
+            .filter_map(|(i, p)| Some((i as u32, p.name.strip_prefix("arc/")?.strip_suffix(".trpak")?)))
+            .filter(|(_, n)| USEFUL.iter().any(|e| n.ends_with(e)))
+            .collect();
+        let mut found: Vec<(u32, String)> = Vec::new();
         // Directories learned from easy names unlock the harder ones.
         for depth in [2, 3, 4] {
             loop {
-                let before = found.len();
-                open.retain(|&i| {
-                    let name = &self.packs[i as usize].name;
-                    let Some(flat) = name.strip_prefix("arc/").and_then(|n| n.strip_suffix(".trpak"))
-                    else {
-                        return false;
-                    };
-                    let targets = &self.pack_files[i as usize];
-                    match solver.solve(flat, targets, depth) {
-                        Some(p) => {
-                            solver.learn(&p);
-                            found.push((i, p));
-                            false
-                        }
-                        None => true,
-                    }
-                });
-                if found.len() == before || open.is_empty() {
+                let solved: Vec<(u32, String)> = open
+                    .par_iter()
+                    .filter_map(|&(i, flat)| Some((i, solver.solve(flat, &self.pack_files[i as usize], depth)?)))
+                    .collect();
+                if solved.is_empty() {
                     break;
                 }
+                let done: HashSet<u32> = solved.iter().map(|s| s.0).collect();
+                open.retain(|(i, _)| !done.contains(i));
+                solved.iter().for_each(|(_, p)| solver.learn(p));
+                found.extend(solved);
             }
         }
         found
     }
 }
+
+/// Pack name endings that can lead to models, textures or animations.
+const USEFUL: [&str; 13] = [
+    ".trmdl", ".bntx", ".trskl", ".trmtr", ".trmmt", ".trmdt", ".traef", ".trspb", ".tranm", ".tracm", ".tracn",
+    ".tracp", ".tracr",
+];
 
 fn decompress(kind: u8, data: &[u8], size: usize) -> Result<Vec<u8>> {
     match kind {

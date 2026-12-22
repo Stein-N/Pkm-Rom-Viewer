@@ -12,6 +12,7 @@ image = { version = "0.25.10", default-features = false, features = ["png", "jpe
 lewton = "0.10.2"
 memmap2 = "0.9.12"
 oozextract = "0.5.8"
+opus-decoder = "0.1.1"
 pollster = "1.0.3"
 rayon = "1.12.0"
 rfd = "0.18.0"

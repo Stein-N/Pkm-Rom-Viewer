@@ -1,0 +1,83 @@
+//! Common interface to the assets of an opened game.
+
+use crate::audio::Sound;
+use crate::nds::source::NdsSource;
+use crate::scene::{Model, NamedClip, Texture};
+use crate::switch::source::SwitchSource;
+use anyhow::{Result, bail};
+use std::path::{Path, PathBuf};
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash, PartialOrd, Ord)]
+pub enum Kind {
+    Model,
+    Texture,
+    Sound,
+}
+
+#[derive(Clone, Debug)]
+pub struct Asset {
+    pub kind: Kind,
+    /// Category shown as a collapsible group.
+    pub group: String,
+    pub name: String,
+    /// Technical location inside the ROM.
+    pub path: String,
+}
+
+pub struct LoadedModel {
+    pub model: Model,
+    pub clips: Vec<NamedClip>,
+    /// Names of alternative looks; empty if there is only one.
+    pub variants: Vec<String>,
+}
+
+pub trait Source: Send + Sync {
+    fn title(&self) -> String;
+    fn platform(&self) -> &'static str;
+    fn assets(&self) -> &[Asset];
+    fn load_model(&self, asset: usize, variant: usize) -> Result<LoadedModel>;
+    fn load_textures(&self, asset: usize) -> Result<Vec<Texture>>;
+    fn load_sound(&self, asset: usize) -> Result<Sound>;
+}
+
+/// Opens an `.nds` ROM or an extracted Switch game directory.
+pub fn open(path: &Path) -> Result<Box<dyn Source>> {
+    if path.is_dir() {
+        return Ok(Box::new(SwitchSource::open(path)?));
+    }
+    match path.extension().and_then(|e| e.to_str()).map(str::to_lowercase).as_deref() {
+        Some("nds" | "srl") => Ok(Box::new(NdsSource::open(path)?)),
+        Some("trpfd" | "trpfs") => {
+            let dir = path.parent().and_then(|p| p.parent()).unwrap_or(path);
+            Ok(Box::new(SwitchSource::open(dir)?))
+        }
+        Some("nsp" | "xci" | "nca") => {
+            bail!("Verschlüsselte Switch-Container werden nicht unterstützt. Bitte den entpackten Spielordner (mit romfs) öffnen.")
+        }
+        _ => bail!("Unbekanntes Dateiformat"),
+    }
+}
+
+/// Finds games below `dir`, e.g. in a `roms` folder next to the program.
+pub fn discover(dir: &Path) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    let mut stack = vec![(dir.to_path_buf(), 0)];
+    while let Some((d, depth)) = stack.pop() {
+        if SwitchSource::find_arc(&d).is_some_and(|a| a != d) && d.join("romfs").is_dir() {
+            found.push(d);
+            continue;
+        }
+        for e in std::fs::read_dir(&d).into_iter().flatten().flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                if depth < 3 {
+                    stack.push((p, depth + 1));
+                }
+            } else if p.extension().is_some_and(|e| e.eq_ignore_ascii_case("nds")) {
+                found.push(p);
+            }
+        }
+    }
+    found.sort();
+    found
+}

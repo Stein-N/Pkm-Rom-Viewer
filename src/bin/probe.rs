@@ -1,6 +1,8 @@
 //! Developer tool: inspects archives and exercises the decoders without a GUI.
 
 use anyhow::{Context, Result};
+use pkm_rom_viewer::nds::{self, nitro::{self, TexSet}, rom::{Rom, decompress, embedded, narc}};
+use pkm_rom_viewer::library::{self, Kind};
 use pkm_rom_viewer::render::{self, Camera, ViewOptions};
 use pkm_rom_viewer::scene::{Clip, Model};
 use pkm_rom_viewer::switch::{anim::TrinityClip, flat, model, trpfs::Trpfs};
@@ -75,6 +77,180 @@ fn main() -> Result<()> {
                     println!("{} {k} {} {} {} {} {}", t.str(0).unwrap(), u64::from_le_bytes(b.buf[p..p + 8].try_into()?) & 0xFFFF_FFFF_FFFF, q.x, q.y, q.z, q.w);
                 }
             }
+        }
+        // tr-check <arc> <list of paths> <every nth>
+        "tr-check" => {
+            use rayon::prelude::*;
+            let fs = Trpfs::open(Path::new(arg(1)?))?;
+            let list = std::fs::read_to_string(arg(2)?)?;
+            let n: usize = arg(3)?.parse()?;
+            let paths: Vec<&str> = list.lines().filter_map(|l| l.split('\t').next()).filter(|p| p.ends_with(".trmdl")).step_by(n).collect();
+            let errors: Vec<String> = paths.par_iter().filter_map(|p| match model::load(&fs, p, None) {
+                Err(e) => Some(format!("{p}: {e:#}")),
+                Ok(m) => {
+                    let untextured = m.materials.iter().filter(|m| m.texture.is_none()).count();
+                    let pose = m.rest_pose();
+                    let far = m.resolve(&pose).palette.iter().filter(|p| !p.abs_diff_eq(glam::Mat4::IDENTITY, 0.02)).count();
+                    (untextured > 0 || far > 0).then(|| format!("~ {p}: {untextured}/{} untextured, {far} bones off", m.materials.len()))
+                }
+            }).collect();
+            println!("{} models, {} notes", paths.len(), errors.len());
+            errors.iter().for_each(|e| println!("{e}"));
+        }
+        // nds-check <rom>: loads every model and clip.
+        "nds-check" => {
+            let rom = Rom::open(Path::new(arg(1)?))?;
+            println!("{} [{}] {} files", rom.title, rom.code, rom.files.len());
+            let mut sets: Vec<(String, TexSet)> = Vec::new();
+            let mut stats = std::collections::BTreeMap::<String, usize>::new();
+            let mut errs = Vec::new();
+            for pass in 0..2 {
+                for (i, f) in rom.files.iter().enumerate() {
+                    let Ok(members) = narc(rom.data(i)) else { continue };
+                    for (k, raw) in members.iter().enumerate() {
+                        let data = decompress(raw);
+                        for (e, d) in embedded(&data).into_iter().enumerate() {
+                            let name = format!("{}#{k}.{e}", f.path);
+                            let kind = String::from_utf8_lossy(&d[..4]).into_owned();
+                            if pass == 0 {
+                                if let Ok(Some(t)) = TexSet::parse(d) {
+                                    for x in 0..t.textures.len() {
+                                        *stats.entry("textures".into()).or_default() += 1;
+                                        if let Err(e) = t.decode(x, t.guess_palette(x)) { errs.push(format!("{name}: {e:#}")); }
+                                    }
+                                    sets.push((name, t));
+                                }
+                                continue;
+                            }
+                            *stats.entry(kind.clone()).or_default() += 1;
+                            if kind == "BMD0" {
+                                let own = TexSet::parse(d).ok().flatten();
+                                for m in 0..nitro::model_names(d).map_or(0, |n| n.len()) {
+                                    let refs = nitro::texture_refs(d, m).unwrap_or_default();
+                                    let set = own.as_ref().or_else(|| sets.iter().map(|s| &s.1).max_by_key(|s| refs.iter().filter(|r| s.has(r)).count()));
+                                    match nitro::load_model(d, m, set) {
+                                        Ok(r) => {
+                                            *stats.entry("models ok".into()).or_default() += 1;
+                                            if r.missing_textures > 0 { *stats.entry("models missing textures".into()).or_default() += 1; }
+                                            if r.model.resolve(&r.model.rest_pose()).palette.iter().any(|p| !p.is_finite()) { errs.push(format!("{name}: bad matrix")); }
+                                        }
+                                        Err(e) => errs.push(format!("{name}: {e:#}")),
+                                    }
+                                }
+                            } else if kind.starts_with('B') && kind != "BTX0" {
+                                match nds::anim::load(d, None, &mut Vec::new()) {
+                                    Ok(c) => *stats.entry("clips ok".into()).or_default() += c.len(),
+                                    Err(e) => errs.push(format!("{name}: {e:#}")),
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            println!("{stats:#?}\n{} errors", errs.len());
+            errs.iter().take(40).for_each(|e| println!("{e}"));
+        }
+        // nds-render <rom> <file#member.embedded> <out> [clip#member] [frame]
+        "nds-render" => {
+            let rom = Rom::open(Path::new(arg(1)?))?;
+            let fetch = |spec: &str| -> Result<Vec<u8>> {
+                let (path, rest) = spec.split_once('#').context("file#member")?;
+                let (k, e) = rest.split_once('.').unwrap_or((rest, "0"));
+                let i = rom.files.iter().position(|f| f.path == path).context("no such file")?;
+                let members = narc(rom.data(i))?;
+                let data = decompress(members[k.parse::<usize>()?]);
+                Ok(embedded(&data).get(e.parse::<usize>()?).context("no embedded file")?.to_vec())
+            };
+            let d = fetch(arg(2)?)?;
+            let mut set = TexSet::parse(&d)?;
+            if set.is_none() {
+                let refs = nitro::texture_refs(&d, 0)?;
+                let mut best = 0;
+                for i in 0..rom.files.len() {
+                    for raw in narc(rom.data(i)).unwrap_or_default() {
+                        for d in embedded(&decompress(raw)) {
+                            if let Ok(Some(t)) = TexSet::parse(d) {
+                                let n = refs.iter().filter(|r| t.has(r)).count();
+                                if n > best { best = n; set = Some(t); }
+                            }
+                        }
+                    }
+                }
+                println!("textures {best}/{}", refs.len());
+            }
+            let mut m = nitro::load_model(&d, 0, set.as_ref())?.model;
+            println!("{}: {} verts, {} joints, {} meshes, {} textures", m.name, m.vertices.len(), m.rest.len(), m.meshes.len(), m.textures.len());
+            let clips = match args.get(4) {
+                Some(c) => nds::anim::load(&fetch(c)?, set.as_ref(), &mut m.textures)?,
+                None => Vec::new(),
+            };
+            let frame = args.get(5).and_then(|s| s.parse().ok()).unwrap_or(0.0);
+            shoot(&m, clips.first().map(|c| &*c.clip), frame, arg(3)?)?;
+        }
+        // list <game>: catalog summary
+        "list" => {
+            let t = Instant::now();
+            let lib = library::open(Path::new(arg(1)?))?;
+            println!("{} ({}) opened in {:?}", lib.title(), lib.platform(), t.elapsed());
+            let mut groups = std::collections::BTreeMap::<_, (usize, Vec<String>)>::new();
+            for a in lib.assets() {
+                let g = groups.entry((a.kind, a.group.clone())).or_default();
+                g.0 += 1;
+                if g.1.len() < 4 { g.1.push(a.name.clone()); }
+            }
+            for ((k, g), (n, ex)) in groups { println!("{k:?} {g}: {n} {ex:?}"); }
+        }
+        // view <game> <model name part> <out> [clip name part] [frame] [variant]
+        "view" => {
+            let lib = library::open(Path::new(arg(1)?))?;
+            let i = lib.assets().iter().position(|a| a.kind == Kind::Model && (a.name.contains(arg(2).unwrap()) || a.path.contains(arg(2).unwrap()))).context("no such model")?;
+            let t = Instant::now();
+            let m = lib.load_model(i, args.get(6).and_then(|s| s.parse().ok()).unwrap_or(0))?;
+            println!("{} ({}) loaded in {:?}: {} verts, {} joints, {} clips, variants {:?}", lib.assets()[i].name, lib.assets()[i].path, t.elapsed(), m.model.vertices.len(), m.model.rest.len(), m.clips.len(), m.variants);
+            for c in m.clips.iter().take(12) { println!("  {} [{}] {} frames, {} matches", c.name, c.kind, c.clip.frames(), c.clip.matches(&m.model)); }
+            let clip = args.get(4).filter(|c| *c != "-").and_then(|c| m.clips.iter().find(|x| x.name.contains(c.as_str())));
+            shoot(&m.model, clip.map(|c| &*c.clip), args.get(5).and_then(|s| s.parse().ok()).unwrap_or(0.0), arg(3)?)?;
+        }
+        // texture <game> <name part> <out>
+        "texture" => {
+            let lib = library::open(Path::new(arg(1)?))?;
+            let i = lib.assets().iter().position(|a| a.kind == Kind::Texture && a.name.contains(arg(2).unwrap())).context("no such texture")?;
+            for (k, t) in lib.load_textures(i)?.iter().enumerate() {
+                println!("{} {}x{} {}", t.name, t.width, t.height, t.format);
+                if k == 0 { image::RgbaImage::from_raw(t.width, t.height, t.rgba.clone()).context("size")?.save(arg(3)?)?; }
+            }
+        }
+        // sounds <game> <every nth>: decodes sounds and prints statistics
+        "sounds" => {
+            use rayon::prelude::*;
+            let lib = library::open(Path::new(arg(1)?))?;
+            let n: usize = arg(2)?.parse()?;
+            let list: Vec<usize> = (0..lib.assets().len()).filter(|&i| lib.assets()[i].kind == Kind::Sound).step_by(n).collect();
+            let res: Vec<_> = list.par_iter().map(|&i| (i, lib.load_sound(i))).collect();
+            let mut stats = std::collections::BTreeMap::<String, (usize, f32)>::new();
+            for (i, r) in &res {
+                let a = &lib.assets()[*i];
+                match r {
+                    Ok(s) => {
+                        let e = stats.entry(format!("{} / {}", a.group, s.format)).or_default();
+                        e.0 += 1;
+                        e.1 += s.duration();
+                        let peak = s.peaks(1).first().copied().unwrap_or(0.0);
+                        if peak < 0.001 || s.duration() < 0.01 { println!("silent: {} {} {:.2}s {}", a.group, a.name, s.duration(), s.format); }
+                    }
+                    Err(e) => println!("ERR {} {}: {e:#}", a.group, a.name),
+                }
+            }
+            println!("{} sounds", res.len());
+            for (k, (n, d)) in stats { println!("{k}: {n}, avg {:.1}s", d / n as f32); }
+        }
+        // wav <game> <name part> <out>
+        "wav" => {
+            let lib = library::open(Path::new(arg(1)?))?;
+            let i = lib.assets().iter().position(|a| a.kind == Kind::Sound && a.name.contains(arg(2).unwrap())).context("no such sound")?;
+            let s = lib.load_sound(i)?;
+            println!("{} {} {:.2}s {} Hz x{}", lib.assets()[i].name, s.format, s.duration(), s.rate, s.channels);
+            std::fs::write(arg(3)?, s.to_wav())?;
         }
         "tr-extract" => {
             let fs = Trpfs::open(Path::new(arg(1)?))?;
