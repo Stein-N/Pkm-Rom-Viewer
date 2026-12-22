@@ -302,10 +302,9 @@ impl<'a> Assets<'a> {
         let set = TexSet::parse(&decompress(raw))?;
         let list = section(sections.saturating_sub(1))?;
         for e in list.get(4..).unwrap_or(&[]).chunks_exact(16).take(list.u32_at(0)? as usize) {
-            let at = Vec3::new(nitro::fx32(e, 0)?, nitro::fx32(e, 4)?, nitro::fx32(e, 8)?);
-            let turn = e.u16_at(12)? as f32 / 65536.0 * std::f32::consts::TAU;
-            let transform = place * Mat4::from_translation(at) * Mat4::from_rotation_y(turn);
-            let Some(b) = known.get(&u16::from_be_bytes([e[14], e[15]])) else { continue };
+            let (id, spot) = placement(e)?;
+            let transform = place * spot;
+            let Some(b) = known.get(&id) else { continue };
             out.extend(object(b, set.as_ref(), transform));
             if let Some((d, offset)) = b.door.and_then(|(id, at)| Some((known.get(&id)?, at))) {
                 out.extend(object(d, set.as_ref(), transform * Mat4::from_translation(offset)));
@@ -313,6 +312,15 @@ impl<'a> Assets<'a> {
         }
         Ok(out)
     }
+}
+
+/// Building and position relative to the middle of the map piece.
+fn placement(e: &[u8]) -> Result<(u16, Mat4)> {
+    // Unlike in the models, the third axis points north here.
+    let at = Vec3::new(nitro::fx32(e, 0)?, nitro::fx32(e, 4)?, -nitro::fx32(e, 8)?);
+    let turn = e.u16_at(12)? as f32 / 65536.0 * std::f32::consts::TAU;
+    let id = u16::from_be_bytes([e.u8_at(14)?, e.u8_at(15)?]);
+    Ok((id, Mat4::from_translation(at) * Mat4::from_rotation_y(turn)))
 }
 
 fn object(b: &Building, set: Option<&TexSet>, transform: Mat4) -> Option<Piece> {
@@ -383,6 +391,17 @@ mod tests {
     fn building_pack_follows_from_the_area() {
         let pack = |i, outside| Area::parse(i, &[0, 0, i as u8, 0, 0, 0, outside, 0x20, 0, 1]).buildings;
         assert_eq!([pack(2, 1), pack(5, 1), pack(26, 1), pack(209, 1), pack(210, 0), pack(273, 0)], [0, 0, 6, 51, 0, 63]);
+    }
+
+    #[test]
+    fn placements_point_north() {
+        let mut e = [-24i32, 8, 104].map(|v| (v * 4096).to_le_bytes()).concat();
+        e.extend([0x00, 0x40, 0x01, 0x05]);
+        let (id, m) = placement(&e).unwrap();
+        assert_eq!(id, 0x105);
+        assert_eq!(m.transform_point3(Vec3::ZERO), Vec3::new(-24.0, 8.0, -104.0));
+        // A quarter turn makes a door in the south face east.
+        assert!(m.transform_vector3(Vec3::Z).abs_diff_eq(Vec3::X, 1e-5));
     }
 
     #[test]

@@ -281,6 +281,8 @@ fn main() -> Result<()> {
             }
             let mut cam = Camera::frame(w.bounds(), 1.5);
             if let Some(p) = args.get(5).and_then(|n| w.places.iter().find(|p| p.name == *n)) { cam.target = p.position; }
+            // Or a position as "x,z"
+            if let Some((x, z)) = args.get(5).and_then(|n| n.split_once(',')) { cam.target = [x.parse()?, 0.0, z.parse()?].into(); }
             cam.distance = num(6, cam.distance);
             (cam.pitch, cam.yaw) = (num(7, 1.0), num(8, 0.0));
             let mut r = render::headless()?;

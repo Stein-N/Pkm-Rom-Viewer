@@ -65,8 +65,7 @@ Liste. Ein Klick auf einen Ort fliegt dorthin.
 | Tiefer, höher | Q, E |
 | Übersicht | Doppelklick |
 
-- Personen und Gegenstände, die das Spiel erst per Ereignis setzt (zum Beispiel
-  die Schiffe in Marea City), fehlen.
+- Personen und Gegenstände, die das Spiel erst per Ereignis setzt, fehlen.
 - Städte wie Stratos City sind im Spiel eigene Karten und stehen deshalb nicht
   auf der großen Karte. Die Lücken zwischen den Teilen gibt es auch im Spiel.
 - Für Omega Rubin und Karmesin gibt es noch keine Weltansicht.
