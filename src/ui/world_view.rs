@@ -65,7 +65,6 @@ impl Flight {
         let (lo, hi) = world.bounds();
         let mut camera = Camera::frame((lo, hi), aspect);
         (camera.yaw, camera.pitch) = (0.0, 0.95);
-        camera.distance *= 0.9;
         Self { camera, goal: None, overview: camera }
     }
 
@@ -231,7 +230,10 @@ impl WorldView {
         floating(ui, rect, "world_options", egui::Align2::RIGHT_TOP, &mut |ui| {
             ui.horizontal(|ui| {
                 let o = &mut self.options;
-                theme::toggle(ui, &mut o.objects, "Gebäude");
+                theme::toggle(ui, &mut o.objects, "Objekte").on_hover_text("Einzeln platzierte Gebäude, Türen und Gegenstände");
+                if c.world.has_backdrop() {
+                    theme::toggle(ui, &mut o.backdrop, "Kulisse").on_hover_text("Gemalter Himmel und Fernsicht");
+                }
                 if !c.world.places.is_empty() {
                     theme::toggle(ui, &mut self.labels, "Ortsnamen");
                 }
@@ -254,8 +256,8 @@ impl WorldView {
     }
 }
 
-/// Screen positions of place names without overlaps. Large places come first,
-/// then those close to the camera.
+/// Screen positions of place names without overlaps. Towns come first, then
+/// large places and those close to the camera.
 fn labels<'a>(places: &'a [Place], camera: &Camera, rect: Rect) -> Vec<(&'a Place, egui::Pos2)> {
     let eye = camera.eye();
     let mut list: Vec<_> = places
@@ -263,10 +265,10 @@ fn labels<'a>(places: &'a [Place], camera: &Camera, rect: Rect) -> Vec<(&'a Plac
         .filter_map(|p| {
             let [x, y] = camera.project(p.position, rect.width() / rect.height().max(1.0))?;
             let at = rect.min + vec2(x * rect.width(), y * rect.height());
-            rect.shrink(20.0).contains(at).then_some(((-p.radius, p.position.distance(eye)), p, at))
+            rect.shrink(20.0).contains(at).then_some(((p.is_route(), -p.radius, p.position.distance(eye)), p, at))
         })
         .collect();
-    list.sort_by(|a, b| a.0.0.total_cmp(&b.0.0).then(a.0.1.total_cmp(&b.0.1)));
+    list.sort_by(|a, b| a.0.0.cmp(&b.0.0).then(a.0.1.total_cmp(&b.0.1)).then(a.0.2.total_cmp(&b.0.2)));
     let mut out: Vec<(&Place, egui::Pos2)> = Vec::new();
     for (_, p, at) in list {
         if out.iter().all(|(_, o)| (o.x - at.x).abs() > 96.0 || (o.y - at.y).abs() > 24.0) {
@@ -306,7 +308,7 @@ fn info(ui: &mut Ui, c: &Current) {
     let w = &c.world;
     let rows = [
         ("Kartenteile", format!("{} (sichtbar {})", w.cells.len(), c.in_view)),
-        ("Gebäude und Objekte", w.objects.to_string()),
+        ("Platzierte Objekte", w.objects.to_string()),
         ("Dreiecke", w.triangles().to_string()),
         ("Materialien", w.materials.len().to_string()),
         ("Texturen", w.textures.len().to_string()),

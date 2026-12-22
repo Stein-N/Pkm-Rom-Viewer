@@ -279,6 +279,15 @@ fn main() -> Result<()> {
                     println!("  untextured {:?} {} triangles at {at:?} color {:?}", b.layer, b.indices.len() / 3, w.materials[b.material].color);
                 }
             }
+            // "what:x,z" names the textures around a position
+            if let Some((x, z)) = args.get(5).and_then(|n| n.strip_prefix("what:")).and_then(|n| n.split_once(',')) {
+                let (x, z): (f32, f32) = (x.parse()?, z.parse()?);
+                for b in w.cells.iter().flat_map(|c| c.batches.iter().map(move |b| (c, b))) {
+                    let near: Vec<f32> = b.1.indices.clone().map(|i| b.0.vertices[b.0.indices[i as usize] as usize].pos).filter(|p| (p[0] - x).abs() < 200.0 && (p[2] - z).abs() < 200.0).map(|p| p[1]).collect();
+                    let (lo, hi) = near.iter().fold((f32::MAX, f32::MIN), |a, y| (a.0.min(*y), a.1.max(*y)));
+                    if !near.is_empty() { println!("  {:?} {} y {lo:.0}..{hi:.0}", b.1.layer, w.materials[b.1.material].texture.map_or("-", |t| &w.textures[t].name)); }
+                }
+            }
             let mut cam = Camera::frame(w.bounds(), 1.5);
             if let Some(p) = args.get(5).and_then(|n| w.places.iter().find(|p| p.name == *n)) { cam.target = p.position; }
             // Or a position as "x,z"
@@ -296,6 +305,26 @@ fn main() -> Result<()> {
             for k in 0..30 { r.render_world(&w, &cam, &opts, k as f32 / 30.0, size); }
             r.read_back()?;
             println!("{cells} cells in view, {:?} per frame", t.elapsed() / 30);
+        }
+        // overhang <game> <group>: parts of map models that reach far outside
+        "overhang" => {
+            use rayon::prelude::*;
+            let lib = library::open(Path::new(arg(1)?))?;
+            let list: Vec<usize> = (0..lib.assets().len()).filter(|&i| lib.assets()[i].kind == Kind::Model && lib.assets()[i].group == args[2]).collect();
+            let found: Vec<String> = list.par_iter().flat_map_iter(|&i| {
+                let mut out = Vec::new();
+                let Ok(m) = lib.load_model(i, 0) else { return out };
+                let m = m.model;
+                for x in &m.meshes {
+                    let used = &m.indices[x.indices.start as usize..x.indices.end as usize];
+                    let (lo, hi) = used.iter().map(|&i| glam::Vec3::from(m.vertices[i as usize].pos)).fold((glam::Vec3::MAX, glam::Vec3::MIN), |a, p| (a.0.min(p), a.1.max(p)));
+                    let mat = &m.materials[x.material];
+                    let far = lo.x.min(lo.z).abs().max(hi.x.max(hi.z));
+                    if far > 600.0 { out.push(format!("{} | {} | {} | {:?} {:?}", m.name, mat.name, mat.texture.map_or("-", |t| &m.textures[t].name), lo.as_ivec3().to_array(), hi.as_ivec3().to_array())); }
+                }
+                out
+            }).collect();
+            found.iter().for_each(|f| println!("{f}"));
         }
         // worlds <game>: loads every map
         "worlds" => {

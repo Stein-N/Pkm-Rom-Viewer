@@ -7,13 +7,23 @@ use glam::{Vec3Swizzles, Vec4};
 #[derive(Clone, Copy, PartialEq)]
 pub struct WorldOptions {
     pub objects: bool,
+    pub backdrop: bool,
     pub textures: bool,
     pub wireframe: bool,
     pub background: [f32; 3],
 }
+impl WorldOptions {
+    fn shows(&self, layer: Layer) -> bool {
+        match layer {
+            Layer::Ground => true,
+            Layer::Objects => self.objects,
+            Layer::Backdrop => self.backdrop,
+        }
+    }
+}
 impl Default for WorldOptions {
     fn default() -> Self {
-        Self { objects: true, textures: true, wireframe: false, background: [0.16, 0.30, 0.46] }
+        Self { objects: true, backdrop: false, textures: true, wireframe: false, background: [0.16, 0.30, 0.46] }
     }
 }
 
@@ -161,7 +171,7 @@ impl Renderer {
                     for b in &cell.batches {
                         let m = &w.materials[b.material];
                         let blended = m.alpha == Alpha::Blend || m.color[3] < 0.99;
-                        if blended != blend || (b.layer == Layer::Objects && !opts.objects) {
+                        if blended != blend || !opts.shows(b.layer) {
                             continue;
                         }
                         pass.set_pipeline(&self.pipelines[&(blend, m.cull)]);
@@ -176,7 +186,7 @@ impl Renderer {
                 for &(_, i) in &order {
                     pass.set_vertex_buffer(0, gpu.cells[i].vertices.slice(..));
                     pass.set_index_buffer(gpu.cells[i].wire.slice(..), wgpu::IndexFormat::Uint32);
-                    for b in w.cells[i].batches.iter().filter(|b| opts.objects || b.layer == Layer::Ground) {
+                    for b in w.cells[i].batches.iter().filter(|b| opts.shows(b.layer)) {
                         pass.draw_indexed(b.indices.start * 2..b.indices.end * 2, 0, 0..1);
                     }
                 }

@@ -4,7 +4,7 @@
 //! whole region draws with a few batches per cell.
 
 use crate::scene::*;
-use glam::{Mat3, Mat4, Vec3};
+use glam::{Mat3, Mat4, Vec2, Vec3};
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::ops::Range;
@@ -15,6 +15,8 @@ pub enum Layer {
     Ground,
     /// Buildings, trees and other placed models
     Objects,
+    /// Painted sky and distant scenery, meant for the game's camera only
+    Backdrop,
 }
 
 pub struct Batch {
@@ -72,6 +74,22 @@ pub struct Place {
     pub radius: f32,
 }
 
+impl Place {
+    fn number(&self) -> Option<u32> {
+        self.name.rsplit(' ').next()?.parse().ok()
+    }
+
+    /// Whether this is a numbered way between towns.
+    pub fn is_route(&self) -> bool {
+        self.number().is_some()
+    }
+
+    /// Towns by name, then routes by number.
+    pub fn sort(list: &mut [Self]) {
+        list.sort_by(|a, b| a.number().cmp(&b.number()).then_with(|| a.name.cmp(&b.name)));
+    }
+}
+
 #[derive(Default)]
 pub struct World {
     pub name: String,
@@ -92,6 +110,10 @@ impl World {
         all.reduce(|a, b| (a.0.min(b.0), a.1.max(b.1))).unwrap_or((Vec3::NEG_ONE, Vec3::ONE))
     }
 
+    pub fn has_backdrop(&self) -> bool {
+        self.cells.iter().any(|c| c.batches.iter().any(|b| b.layer == Layer::Backdrop))
+    }
+
     pub fn triangles(&self) -> usize {
         self.cells.iter().map(|c| c.indices.len() / 3).sum()
     }
@@ -99,10 +121,99 @@ impl World {
 
 /// A model with its place in the world.
 pub struct Piece {
+    /// Materials that belong to the backdrop
+    pub backdrop: Vec<usize>,
     pub model: Model,
     pub motions: Vec<Motion>,
     pub transform: Mat4,
     pub layer: Layer,
+}
+
+/// Ground covered by some pieces, as a set of small squares.
+#[derive(Default)]
+pub struct Footprint {
+    size: f32,
+    /// Lowest ground per square
+    tiles: HashMap<(i32, i32), f32>,
+}
+
+impl Footprint {
+    pub fn new(size: f32) -> Self {
+        Self { size, tiles: HashMap::new() }
+    }
+
+    fn tile(&self, x: f32, z: f32) -> (i32, i32) {
+        ((x / self.size).floor() as i32, (z / self.size).floor() as i32)
+    }
+
+    /// Marks every square whose middle lies below or above a triangle.
+    pub fn add(&mut self, p: &Piece) {
+        for (m, t) in p.triangles() {
+            if p.backdrop.contains(&m) {
+                continue;
+            }
+            let [a, b, c] = t.map(|v| Vec2::new(v.x, v.z));
+            let area = (b - a).perp_dot(c - a);
+            if area.abs() < 1e-3 {
+                continue;
+            }
+            let (lo, hi) = (a.min(b).min(c), a.max(b).max(c));
+            let (first, last) = (self.tile(lo.x, lo.y), self.tile(hi.x, hi.y));
+            for x in first.0..=last.0 {
+                for z in first.1..=last.1 {
+                    let p = (Vec2::new(x as f32, z as f32) + 0.5) * self.size;
+                    let inside = [(a, b), (b, c), (c, a)].iter().all(|(u, v)| (*v - *u).perp_dot(p - *u) * area >= 0.0);
+                    if inside {
+                        let y = t[0].y.min(t[1].y).min(t[2].y);
+                        self.tiles.entry((x, z)).and_modify(|h| *h = h.min(y)).or_insert(y);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Removes what rises more than `height` over covered ground, like trees.
+    /// Flat ground stays, so that no gaps open.
+    pub fn cut(&self, p: &mut Piece, height: f32) {
+        let gone: Vec<bool> = p
+            .triangles()
+            .map(|(_, t)| {
+                let middle = (t[0] + t[1] + t[2]) / 3.0;
+                let ground = self.tiles.get(&self.tile(middle.x, middle.z));
+                let (lo, hi) = (t[0].y.min(t[1].y).min(t[2].y), t[0].y.max(t[1].y).max(t[2].y));
+                // Terraces are flat as well, but a little higher.
+                let flat = hi - lo < 1.0;
+                ground.is_some_and(|g| hi > g + if flat { 10.0 * height } else { height })
+            })
+            .collect();
+        let mut gone = gone.into_iter();
+        let mut indices = Vec::with_capacity(p.model.indices.len());
+        for m in &mut p.model.meshes {
+            let start = indices.len() as u32;
+            let range = m.indices.start as usize..m.indices.end as usize;
+            for t in p.model.indices[range].chunks_exact(3) {
+                if !gone.next().unwrap_or(false) {
+                    indices.extend(t);
+                }
+            }
+            m.indices = start..indices.len() as u32;
+        }
+        p.model.indices = indices;
+    }
+}
+
+impl Piece {
+    /// Material and corners of every triangle at its place in the world.
+    fn triangles(&self) -> impl Iterator<Item = (usize, [Vec3; 3])> + '_ {
+        let palette = self.model.resolve(&self.model.rest_pose()).palette;
+        let at: Vec<Vec3> =
+            self.model.vertices.iter().map(|v| Vec3::from(place(v, &palette, &self.transform).pos)).collect();
+        self.model.meshes.iter().flat_map(move |m| {
+            let list = &self.model.indices[m.indices.start as usize..m.indices.end as usize];
+            let corners: Vec<[Vec3; 3]> = list.chunks_exact(3).map(|t| [0, 1, 2].map(|k| at[t[k] as usize])).collect();
+            corners.into_iter().map(move |c| (m.material, c))
+        })
+    }
 }
 
 /// Collects pieces and merges equal textures and materials.
@@ -110,7 +221,7 @@ pub struct Piece {
 pub struct Builder {
     world: World,
     textures: HashMap<u64, usize>,
-    materials: HashMap<String, usize>,
+    materials: HashMap<u64, usize>,
 }
 
 impl Builder {
@@ -124,7 +235,8 @@ impl Builder {
             let palette = p.model.resolve(&p.model.rest_pose()).palette;
             cell.vertices.extend(p.model.vertices.iter().map(|v| place(v, &palette, &p.transform)));
             for m in &p.model.meshes {
-                let list = lists.entry((p.layer, materials[m.material])).or_default();
+                let layer = if p.backdrop.contains(&m.material) { Layer::Backdrop } else { p.layer };
+                let list = lists.entry((layer, materials[m.material])).or_default();
                 let range = m.indices.start as usize..m.indices.end as usize;
                 list.extend(p.model.indices.get(range).unwrap_or(&[]).iter().map(|i| first + i));
             }
@@ -136,7 +248,10 @@ impl Builder {
             cell.indices.extend(list);
             cell.batches.push(Batch { layer, material, indices: start..cell.indices.len() as u32 });
         }
-        let used = cell.indices.iter().map(|&i| Vec3::from(cell.vertices[i as usize].pos)).filter(|p| p.is_finite());
+        // The backdrop surrounds everything and would spoil the overview.
+        let solid = cell.batches.iter().filter(|b| b.layer != Layer::Backdrop);
+        let used = solid.flat_map(|b| &cell.indices[b.indices.start as usize..b.indices.end as usize]);
+        let used = used.map(|&i| Vec3::from(cell.vertices[i as usize].pos)).filter(|p| p.is_finite());
         cell.bounds = used.map(|p| (p, p)).reduce(|a, b| (a.0.min(b.0), a.1.max(b.1)));
         if cell.bounds.is_some() {
             self.world.cells.push(cell);
@@ -167,7 +282,12 @@ impl Builder {
             };
             let motion = p.motions.iter().find(|x| x.material == i);
             let frames: Vec<Look> = motion.into_iter().flat_map(|x| &x.frames).map(|f| (f.0, shared(f.1))).collect();
-            *self.materials.entry(format!("{m:?}{frames:?}")).or_insert_with(|| {
+            let mut h = DefaultHasher::new();
+            format!("{m:?}").hash(&mut h);
+            for (uv, t) in &frames {
+                (uv.x.map(f32::to_bits), uv.y.map(f32::to_bits), t).hash(&mut h);
+            }
+            *self.materials.entry(h.finish()).or_insert_with(|| {
                 let id = self.world.materials.len();
                 self.world.materials.push(m);
                 if let Some(x) = motion {
@@ -226,6 +346,7 @@ mod tests {
     #[test]
     fn equal_materials_share_a_batch() {
         let piece = |t, x: f32, layer| Piece {
+            backdrop: Vec::new(),
             model: quad(t),
             motions: Vec::new(),
             transform: Mat4::from_translation(Vec3::X * x),
@@ -239,6 +360,36 @@ mod tests {
         let batches: Vec<_> = w.cells[0].batches.iter().map(|b| (b.layer, b.indices.clone())).collect();
         assert_eq!(batches, [(Layer::Ground, 0..6), (Layer::Objects, 6..9)]);
         assert_eq!(w.bounds(), (Vec3::ZERO, Vec3::new(31.0, 0.0, 1.0)));
+    }
+
+    #[test]
+    fn covered_ground_is_cut_out() {
+        let piece = |x: f32| Piece {
+            backdrop: Vec::new(),
+            model: quad(1),
+            motions: Vec::new(),
+            transform: Mat4::from_scale_rotation_translation(Vec3::splat(10.0), Default::default(), Vec3::X * x),
+            layer: Layer::Ground,
+        };
+        let mut town = Footprint::new(1.0);
+        town.add(&piece(0.0));
+        let left = |x: f32, y: f32, tilt: f32| {
+            let mut p = piece(x);
+            p.transform = Mat4::from_translation(Vec3::Y * y) * Mat4::from_rotation_z(tilt) * p.transform;
+            town.cut(&mut p, 3.0);
+            p.model.meshes[0].indices.len()
+        };
+        // A tree in town, its ground, a terrace and a tree elsewhere
+        let shape = [left(0.5, 9.0, 0.5), left(0.5, 0.0, 0.0), left(0.5, 9.0, 0.0), left(20.0, 9.0, 0.5)];
+        assert_eq!(shape, [0, 3, 3, 3]);
+    }
+
+    #[test]
+    fn towns_come_before_routes() {
+        let place = |n: &str| Place { name: n.into(), position: Vec3::ZERO, radius: 1.0 };
+        let mut list = ["Route 10", "Orion City", "Route 9", "Avenitia"].map(place);
+        Place::sort(&mut list);
+        assert_eq!(list.map(|p| p.name), ["Avenitia", "Orion City", "Route 9", "Route 10"]);
     }
 
     #[test]

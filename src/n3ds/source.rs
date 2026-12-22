@@ -2,6 +2,7 @@
 
 use super::bch::{Bch, Kind as Table};
 use super::rom::{Garc, Rom, leaves, package};
+use super::world::Atlas;
 use super::{motion, sound};
 use crate::audio::Sound;
 use crate::bytes::Bytes;
@@ -9,6 +10,7 @@ use crate::cast::{Cast, readable};
 use crate::library::{Asset, Kind, LoadedModel, Source};
 use crate::scene::{Clip, Model, NamedClip, Pose, Texture};
 use crate::text;
+use crate::world::World;
 use anyhow::{Context, Result, bail};
 use rayon::prelude::*;
 use std::collections::HashMap;
@@ -25,6 +27,8 @@ enum Loc {
     Stream(usize),
     /// ROM file, archive member, position and size of a wave
     Wave(usize, Option<usize>, usize, usize),
+    /// Map grid
+    World(usize),
 }
 
 pub struct N3dsSource {
@@ -33,6 +37,7 @@ pub struct N3dsSource {
     locs: Vec<Loc>,
     /// Texture name -> file, member and BCH holding it
     textures: HashMap<String, Vec<(usize, usize, usize)>>,
+    atlas: Option<Atlas>,
 }
 
 /// Archives of Pokémon Omega Ruby and Alpha Sapphire.
@@ -80,7 +85,13 @@ impl N3dsSource {
         if oras {
             name_characters(&mut assets, &trainers(&rom));
         }
-        Ok(Self { rom, assets, locs, textures })
+        let atlas = if oras { Atlas::read(&rom).ok() } else { None };
+        for e in atlas.iter().flat_map(Atlas::entries) {
+            let path = format!("a/0/4/0#{}", e.grid as isize);
+            assets.push(Asset { kind: Kind::World, group: e.group.into(), name: e.name, path });
+            locs.push(Loc::World(e.grid));
+        }
+        Ok(Self { rom, assets, locs, textures, atlas })
     }
 
     fn member<T>(&self, file: usize, member: usize, f: impl FnOnce(&[&[u8]]) -> Result<T>) -> Result<T> {
@@ -451,6 +462,13 @@ impl Source for N3dsSource {
             let b = Bch::parse(parts.get(part).context("texture file")?)?;
             (0..b.count(Table::Texture)).map(|i| b.texture(i)).collect()
         })
+    }
+
+    fn load_world(&self, asset: usize, _variant: usize) -> Result<World> {
+        let (Some(&Loc::World(grid)), Some(atlas)) = (self.locs.get(asset), &self.atlas) else { bail!("not a map") };
+        let mut world = atlas.load(&self.rom, grid)?;
+        world.name = self.assets[asset].name.clone();
+        Ok(world)
     }
 
     fn load_sound(&self, asset: usize) -> Result<Sound> {

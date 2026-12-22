@@ -214,9 +214,7 @@ impl Atlas {
                 Place { name: name.to_owned(), position, radius }
             })
             .collect();
-        // Towns first, then routes by number.
-        let number = |n: &str| n.rsplit(' ').next().and_then(|n| n.parse::<u32>().ok());
-        out.sort_by_key(|p| number(&p.name));
+        Place::sort(&mut out);
         out
     }
 }
@@ -291,7 +289,7 @@ impl<'a> Assets<'a> {
             motions.extend(list.into_iter().flat_map(|d| animate(d, set, &mut model)));
         }
         let place = Mat4::from_translation(origin);
-        let mut out = vec![Piece { model, motions, transform: place, layer: Layer::Ground }];
+        let mut out = vec![Piece { backdrop: Vec::new(), model, motions, transform: place, layer: Layer::Ground }];
 
         let side = usize::from(area.outside);
         let (Some(known), Some(raw)) =
@@ -330,7 +328,7 @@ fn object(b: &Building, set: Option<&TexSet>, transform: Mat4) -> Option<Piece> 
     let motions = set.map_or_else(Vec::new, |s| {
         embedded(b.extra).into_iter().flat_map(|d| animate(d, s, &mut model)).collect()
     });
-    Some(Piece { model, motions, transform, layer: Layer::Objects })
+    Some(Piece { backdrop: Vec::new(), model, motions, transform, layer: Layer::Objects })
 }
 
 /// Texture animations; everything else would need a skeleton.

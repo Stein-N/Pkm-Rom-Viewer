@@ -51,10 +51,11 @@ speichern, Sounds als WAV.
 
 ## Weltansicht
 
-Der Reiter „Welt“ setzt bei Pokémon Schwarz und Weiß die ganze Overworld aus
-ihren Kartenteilen zusammen, mit Gebäuden, Türen, bewegtem Wasser und den vier
-Jahreszeiten. Höhlen, Brücken und Innenräume sind eigene Karten in derselben
-Liste. Ein Klick auf einen Ort fliegt dorthin.
+Der Reiter „Welt“ setzt bei Pokémon Schwarz/Weiß und Omega Rubin/Alpha Saphir
+die ganze Overworld aus ihren Kartenteilen zusammen, mit Gebäuden, Türen und
+bewegtem Wasser, in Schwarz/Weiß auch mit den vier Jahreszeiten. Höhlen und
+Innenräume sind eigene Karten in derselben Liste. Ein Klick auf einen Ort fliegt
+dorthin. Getestet mit Schwarz und Omega Rubin.
 
 | Aktion | Eingabe |
 | --- | --- |
@@ -66,9 +67,15 @@ Liste. Ein Klick auf einen Ort fliegt dorthin.
 | Übersicht | Doppelklick |
 
 - Personen und Gegenstände, die das Spiel erst per Ereignis setzt, fehlen.
-- Städte wie Stratos City sind im Spiel eigene Karten und stehen deshalb nicht
-  auf der großen Karte. Die Lücken zwischen den Teilen gibt es auch im Spiel.
-- Für Omega Rubin und Karmesin gibt es noch keine Weltansicht.
+- Schwarz/Weiß: Städte wie Stratos City sind im Spiel eigene Karten und stehen
+  deshalb nicht auf der großen Karte. Die Lücken zwischen den Teilen gibt es auch
+  im Spiel.
+- Omega Rubin: Das Spiel sagt nirgends, wie seine Teilkarten zueinander liegen.
+  Der Viewer berechnet das aus den Übergängen. Über See passt es nicht ganz genau.
+- Omega Rubin: Xeneroville, der begehbare Schlotberg und die Unterwassergebiete
+  sind eigene Karten. Von Malvenfroh City ist das Erdgeschoss zu sehen.
+- „Kulisse“ blendet den gemalten Himmel und die Fernsicht ein.
+- Für Karmesin gibt es noch keine Weltansicht.
 
 ## Export nach Godot
 
