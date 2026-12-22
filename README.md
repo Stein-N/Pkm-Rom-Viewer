@@ -70,10 +70,12 @@ dorthin. Getestet mit Schwarz und Omega Rubin.
 - Schwarz/Weiß: Städte wie Stratos City sind im Spiel eigene Karten und stehen
   deshalb nicht auf der großen Karte. Die Lücken zwischen den Teilen gibt es auch
   im Spiel.
-- Omega Rubin: Das Spiel sagt nirgends, wie seine Teilkarten zueinander liegen.
-  Der Viewer berechnet das aus den Übergängen. Über See passt es nicht ganz genau.
+- Omega Rubin: Die Teilkarten des Spiels überlappen sich und passen nicht genau
+  aneinander. Der Viewer dehnt sie leicht, damit die Wege aufeinandertreffen, und
+  zeigt jede Fläche nur von der Karte, deren begehbarer Teil am nächsten liegt.
 - Omega Rubin: Xeneroville, der begehbare Schlotberg und die Unterwassergebiete
-  sind eigene Karten. Von Malvenfroh City ist das Erdgeschoss zu sehen.
+  sind eigene Karten. Malvenfroh City zeigt seinen Dachgarten, die Hallen darunter
+  sind als eigene Karten zu finden.
 - „Kulisse“ blendet den gemalten Himmel und die Fernsicht ein.
 - Für Karmesin gibt es noch keine Weltansicht.
 
@@ -120,6 +122,7 @@ in den Projektordner legen, Godot importiert sie von selbst.
 - `src/switch`: TRPFS-Archive, Trinity-Formate, BNTX, Wwise
 - `src/scene.rs`, `src/render.rs`: gemeinsames Modell und Renderer
 - `src/world.rs`, `src/render/world.rs`: zusammengesetzte Karten und ihre Darstellung
+- `src/seam.rs`: Nähte zwischen überlappenden Karten
 - `src/export.rs`: GLB-Export
 - `src/ui`, `src/app.rs`: Oberfläche
 - `src/bin/probe.rs`: Kommandozeilenwerkzeug zum Untersuchen und Testen

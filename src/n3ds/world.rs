@@ -3,7 +3,8 @@
 //! The region is split into grids of map pieces: twelve large ones plus one
 //! for each bigger town. The games never state where the grids are relative to
 //! each other, but every transition between two of them names both sides, so
-//! the layout follows from those.
+//! the layout follows from those. It has contradictions, which [`crate::seam`]
+//! hides.
 
 use super::bch::{Bch, BchClip};
 use super::rom::{Garc, Rom, leaves, package};
@@ -11,22 +12,28 @@ use crate::bytes::Bytes;
 use crate::cast::readable;
 use crate::scene::{Clip, Model, Texture};
 use crate::text;
-use crate::world::{Builder, Footprint, Layer, Motion, Piece, Place, World};
+use crate::seam::{Claim, Ground, Owners, Sheet};
+use crate::world::{Builder, Layer, Motion, Piece, Place, World};
 use anyhow::{Context, Result};
 use glam::{EulerRot, Mat4, Quat, Vec3};
 use rayon::prelude::*;
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::OnceLock;
 
 const PIECES: &str = "a/0/3/9";
 const GRIDS: &str = "a/0/4/0";
 const ZONES: &str = "a/0/1/3";
 const AREAS: &str = "a/0/1/4";
 const OBJECTS: &str = "a/0/2/3";
+/// Mauville's roof garden
+const ROOF: &str = "c103c";
 /// Parts of the swinging bridges in Fortree City
 const BRIDGES: &str = "a/2/9/2";
 /// Edge length of a map piece: 40 tiles of 18 units.
 const PIECE: f32 = 720.0;
 const TILE: f32 = 18.0;
+/// Tiles along the edge of a piece
+const SIDE: usize = 40;
 const EMPTY: u16 = u16::MAX;
 /// Entry that stands for all outdoor grids together.
 pub const REGION: usize = usize::MAX;
@@ -52,6 +59,7 @@ struct Exit {
     at: Vec3,
 }
 
+#[derive(Clone)]
 struct Grid {
     width: usize,
     pieces: Vec<u16>,
@@ -63,8 +71,15 @@ pub struct Atlas {
     names: Vec<String>,
     /// Internal name of every map piece, like "world01_02_01"
     pieces: Vec<String>,
-    /// Positions of the outdoor grids
-    region: BTreeMap<usize, Vec3>,
+    /// Tile attributes of outdoor pieces
+    tiles: HashMap<u16, Vec<u32>>,
+    region: OnceLock<Region>,
+}
+
+/// All outdoor grids in one landscape.
+struct Region {
+    grids: BTreeMap<usize, Sheet>,
+    grounds: BTreeMap<usize, Ground>,
 }
 
 pub struct Entry {
@@ -152,19 +167,24 @@ impl Atlas {
         let zones = all(ZONES)?;
         let zones: Vec<Zone> = zones.iter().map_while(|z| Zone::parse(z).ok()).collect();
         let grids = all(GRIDS)?.iter().map(|d| Grid::parse(d)).collect::<Result<_>>()?;
-        let pieces = {
-            let g = archive(rom, PIECES)?;
-            let name = |i| {
-                let d = g.get(i);
-                let (_, parts) = package(&d)?;
-                Bch::parse(parts.get(1)?).ok()?.model_names().into_iter().next()
-            };
-            (0..g.members.len()).into_par_iter().map(|i| name(i).unwrap_or_default()).collect()
+        let g = archive(rom, PIECES)?;
+        let read = |i: usize| {
+            let d = g.get(i);
+            let (_, parts) = package(&d)?;
+            let name = Bch::parse(parts.get(1)?).ok()?.model_names().into_iter().next()?;
+            let used = outdoors(&name) || name.starts_with(ROOF);
+            let tiles = used.then(|| parts[0].get(4..4 + 4 * SIDE * SIDE)).flatten();
+            Some((name, tiles.map(|t| t.as_chunks::<4>().0.iter().map(|w| u32::from_le_bytes(*w)).collect())))
         };
+        let found: Vec<(String, Option<Vec<u32>>)> =
+            (0..g.members.len()).into_par_iter().map(|i| read(i).unwrap_or_default()).collect();
+        let (mut pieces, mut tiles) = (Vec::new(), HashMap::new());
+        for (i, (name, t)) in found.into_iter().enumerate() {
+            pieces.push(name);
+            tiles.extend(t.map(|t| (i as u16, t)));
+        }
         let names = ["a/0/7/6", "a/0/7/3"].iter().find_map(|p| text::lines(&archive(rom, p).ok()?.get(90)).ok());
-        let mut atlas = Self { zones, grids, names: names.unwrap_or_default(), pieces, region: BTreeMap::new() };
-        atlas.region = atlas.layout();
-        Ok(atlas)
+        Ok(Self { zones, grids, names: names.unwrap_or_default(), pieces, tiles, region: OnceLock::new() })
     }
 
     fn first_piece(&self, grid: usize) -> &str {
@@ -172,8 +192,31 @@ impl Atlas {
         id.and_then(|i| self.pieces.get(*i as usize)).map_or("", String::as_str)
     }
 
-    /// Joins the outdoor grids along their transitions.
-    fn layout(&self) -> BTreeMap<usize, Vec3> {
+    /// Attribute of the tile at a position of a grid.
+    fn tile(&self, grid: usize, at: Vec3) -> Option<u32> {
+        let g = &self.grids[grid];
+        let (x, z) = ((at.x / TILE).floor() as i32, (at.z / TILE).floor() as i32);
+        if x < 0 || z < 0 || x as usize >= g.width * SIDE {
+            return None;
+        }
+        let (x, z) = (x as usize, z as usize);
+        let piece = g.pieces.get(z / SIDE * g.width + x / SIDE)?;
+        self.tiles.get(piece)?.get(z % SIDE * SIDE + x % SIDE).copied()
+    }
+
+    fn ground(&self, grid: usize) -> Ground {
+        const BLOCKED: u32 = 1;
+        let g = &self.grids[grid];
+        let (width, height) = (g.width * SIDE, g.pieces.len() / g.width * SIDE);
+        let middle = |i: usize| Vec3::new((i % width) as f32 + 0.5, 0.0, (i / width) as f32 + 0.5) * TILE;
+        let tiles = (0..width * height).map(|i| self.tile(grid, middle(i)).map(|t| t & BLOCKED == 0));
+        Ground::new(width, &tiles.collect::<Vec<_>>())
+    }
+
+    /// Transitions between grids. Both sides name the first blocked tile
+    /// behind the exit.
+    fn links(&self) -> Vec<Link> {
+        const WATER: u32 = 6;
         let mut links = Vec::new();
         for z in &self.zones {
             for a in z.exits.iter().filter(|e| e.open) {
@@ -182,20 +225,66 @@ impl Atlas {
                     continue;
                 }
                 let outside = outdoors(self.first_piece(z.grid)) && outdoors(self.first_piece(to.grid));
-                // On land the scenery has to fit. The sea is stretched where the
-                // game cheats, and caves only help without any other way.
-                let weight = match (outside, a.at.y < 0.0 || b.at.y < 0.0) {
+                let sea = |g, p| self.tile(g, p).is_some_and(|t| t & 7 == WATER);
+                // Land routes should keep their shape. The sea can be stretched
+                // and caves only help without any other way.
+                let weight = match (outside, sea(z.grid, a.at - a.step) && sea(to.grid, b.at + a.step)) {
                     (true, false) => 1.0,
-                    (true, true) => 0.02,
-                    _ => 0.002,
+                    (true, true) => 0.1,
+                    _ => 0.01,
                 };
-                links.push(Link { from: z.grid, to: to.grid, offset: a.at + a.step - b.at, weight });
+                links.push(Link { from: z.grid, to: to.grid, exit: a.at - a.step, entry: b.at, weight, outside });
             }
         }
+        links
+    }
+
+    fn region(&self) -> &Region {
+        self.region.get_or_init(|| self.join())
+    }
+
+    /// Puts the outdoor grids together.
+    fn join(&self) -> Region {
+        let links = self.links();
         let start = (0..self.grids.len()).find(|&g| self.first_piece(g).starts_with("world01"));
-        let mut all = start.map_or_else(BTreeMap::new, |s| solve(s, &links));
-        all.retain(|g, _| outdoors(self.first_piece(*g)));
-        all
+        let Some(start) = start else { return Region { grids: BTreeMap::new(), grounds: BTreeMap::new() } };
+        let mut at = solve(start, &links);
+        at.retain(|g, _| outdoors(self.first_piece(*g)));
+        let mut grounds: BTreeMap<usize, Ground> = at.keys().map(|g| (*g, self.ground(*g))).collect();
+        spread(start, &mut at, &links, &grounds);
+        let mut grids: BTreeMap<usize, Sheet> =
+            at.iter().map(|(g, p)| (*g, Sheet { origin: *p, pins: Vec::new() })).collect();
+        // Both sides give way, the larger map more than the smaller one.
+        for l in links.iter().filter(|l| l.outside) {
+            let (Some(a), Some(b)) = (at.get(&l.from), at.get(&l.to)) else { continue };
+            let gap = (*b + l.entry) - (*a + l.exit);
+            let (na, nb) = (self.count(l.from) as f32, self.count(l.to) as f32);
+            grids.get_mut(&l.from).unwrap().pins.push((l.exit, gap * na / (na + nb)));
+            grids.get_mut(&l.to).unwrap().pins.push((l.entry, -gap * nb / (na + nb)));
+        }
+        self.roof(&mut grids, &mut grounds);
+        Region { grids, grounds }
+    }
+
+    /// Mauville is one large building. Seen from outside it shows its roof
+    /// garden, which is a separate map of the same width.
+    fn roof(&self, grids: &mut BTreeMap<usize, Sheet>, grounds: &mut BTreeMap<usize, Ground>) {
+        // The eaves are 47 units below the garden and there are no walls, so
+        // they have to rest on the ground.
+        const HEIGHT: f32 = 50.0;
+        let find = |name: &str| (0..self.grids.len()).find(|&g| self.first_piece(g).starts_with(name));
+        let (Some(hall), Some(top)) = (find("c103a"), find(ROOF)) else { return };
+        let ground = self.ground(top);
+        let middle = |g: &Ground| {
+            let [a, b, c, d] = g.bounds()?;
+            Some(Vec3::new((a + c + 1) as f32, 0.0, (b + d + 1) as f32) * TILE / 2.0)
+        };
+        let (Some(sheet), Some(from), Some(to)) = (grids.get(&hall), middle(&ground), grounds.get(&hall).and_then(middle)) else {
+            return;
+        };
+        let origin = sheet.place(to) - from + Vec3::Y * HEIGHT;
+        grids.insert(top, Sheet { origin, pins: Vec::new() });
+        grounds.insert(top, ground);
     }
 
     fn name(&self, zone: &Zone) -> Option<&str> {
@@ -204,8 +293,9 @@ impl Atlas {
 
     pub fn entries(&self) -> Vec<Entry> {
         let mut out = Vec::new();
-        if self.region.len() > 1 {
-            let count: usize = self.region.keys().map(|g| self.count(*g)).sum();
+        let outside = (1..self.grids.len()).filter(|&g| outdoors(self.first_piece(g)));
+        let count: usize = outside.map(|g| self.count(g)).sum();
+        if count > 1 {
             out.push(Entry { grid: REGION, group: "Overworld", name: format!("Gesamte Overworld ({count} Teile)") });
         }
         for g in 1..self.grids.len() {
@@ -238,16 +328,13 @@ impl Atlas {
     }
 
     pub fn load(&self, rom: &Rom, grid: usize) -> Result<World> {
-        let grids: Vec<(usize, Vec3)> = if grid == REGION {
-            self.region.iter().map(|(g, p)| (*g, *p)).collect()
-        } else {
-            vec![(grid, Vec3::ZERO)]
-        };
+        let whole = (grid == REGION).then(|| self.region());
+        let grids: Vec<usize> = whole.map_or_else(|| vec![grid], |r| r.grids.keys().copied().collect());
         let (pieces, objects) = (archive(rom, PIECES)?, archive(rom, OBJECTS)?);
         let areas = archive(rom, AREAS)?;
         let mut cells: Vec<(usize, Vec<Piece>)> = grids
             .par_iter()
-            .flat_map(|&(id, origin)| {
+            .flat_map(|&id| {
                 let grid = &self.grids[id];
                 let zone = self.zones.iter().find(|z| z.grid == id);
                 let area = zone.and_then(|z| Area::read(&areas.get(z.area)).ok()).unwrap_or_default();
@@ -255,41 +342,54 @@ impl Atlas {
                 let load = |i: usize| {
                     let middle = Vec3::new((i % grid.width) as f32 + 0.5, 0.0, (i / grid.width) as f32 + 0.5) * PIECE;
                     let data = pieces.get(grid.pieces[i] as usize);
-                    (id, area.piece(&data, &objects, origin, middle).unwrap_or_default())
+                    (id, area.piece(&data, &objects, middle).unwrap_or_default())
                 };
                 cells.into_par_iter().map(load).collect::<Vec<_>>()
             })
             .collect();
-        if let Some((id, origin)) = grids.iter().find(|g| self.first_piece(g.0).starts_with("c105_")) {
-            cells.push((*id, self.bridges(rom, *id, *origin).unwrap_or_default()));
+        if let Some(id) = grids.iter().find(|g| self.first_piece(**g).starts_with("c105_")) {
+            cells.push((*id, self.bridges(rom, *id).unwrap_or_default()));
         }
-        if grids.len() > 1 {
-            // Routes continue as plain woods where a town has its own map. Their
-            // trees would stand in the houses, and the ground would flicker.
-            let mut town = Footprint::new(TILE);
-            let (towns, mut rest): (Vec<_>, Vec<_>) = cells.iter_mut().partition(|c| self.is_town(c.0));
-            towns.iter().flat_map(|c| &c.1).for_each(|p| town.add(p));
-            rest.par_iter_mut().flat_map(|c| &mut c.1).for_each(|p| {
-                town.cut(p, 3.0);
-                p.transform.w_axis.y -= 1.0;
+        if let Some(r) = whole {
+            let claims = r.grids.iter().map(|(g, sheet)| {
+                let name = self.first_piece(*g);
+                // Of the roof garden only the building itself counts, and of
+                // the halls below only the gates that stick out.
+                let (lead, limit) = match name {
+                    _ if name.starts_with(ROOF) => (100, Some(6)),
+                    _ if name.starts_with("c103a") => (2, Some(2)),
+                    _ if name.starts_with(['c', 't']) => (2, None),
+                    _ => (0, None),
+                };
+                Claim { id: *g as u16, sheet, ground: &r.grounds[g], lead, limit }
+            });
+            let owners = Owners::new(&claims.collect::<Vec<_>>(), TILE);
+            cells.par_iter_mut().flat_map(|(g, list)| list.par_iter_mut().map(|p| (*g, p))).for_each(|(g, p)| {
+                p.bake();
+                let sheet = &r.grids[&g];
+                p.model.vertices.iter_mut().for_each(|v| v.pos = sheet.place(v.pos.into()).to_array());
+                owners.trim(p, g as u16);
+                if self.first_piece(g).starts_with(ROOF) {
+                    // The lawn far below belongs to the view from the garden.
+                    p.keep(|t| t.iter().any(|v| v.y > sheet.origin.y - 100.0));
+                }
             });
         }
         let mut b = Builder::default();
         cells.into_iter().for_each(|c| b.cell(c.1));
         let mut world = b.finish();
-        if grids.len() > 1 {
-            world.places = self.places(&grids);
+        if let Some(r) = whole {
+            world.places = self.places(r);
         }
         Ok(world)
     }
 
     /// The game builds these bridges from single logs, one for each tile.
-    fn bridges(&self, rom: &Rom, grid: usize, origin: Vec3) -> Result<Vec<Piece>> {
-        const SIDE: usize = 40;
+    fn bridges(&self, rom: &Rom, grid: usize) -> Result<Vec<Piece>> {
         let (pieces, parts) = (archive(rom, PIECES)?, archive(rom, BRIDGES)?.get(0).into_owned());
         let (_, parts) = package(&parts).context("bridge parts")?;
         let part = |i: usize, at: Vec3| {
-            let model = Area::default().object(parts.get(i)?, Mat4::from_translation(origin + at))?;
+            let model = Area::default().object(parts.get(i)?, Mat4::from_translation(at))?;
             Some(Piece { layer: Layer::Ground, ..model })
         };
         let grid = &self.grids[grid];
@@ -315,19 +415,13 @@ impl Atlas {
         Ok(out)
     }
 
-    /// Mauville is left out: its halls stand on the lawn of the routes.
-    fn is_town(&self, grid: usize) -> bool {
-        let n = self.first_piece(grid);
-        (n.starts_with('c') || n.starts_with('t')) && !n.starts_with("c103")
-    }
-
-    fn places(&self, grids: &[(usize, Vec3)]) -> Vec<Place> {
+    fn places(&self, region: &Region) -> Vec<Place> {
         let mut seen = HashSet::new();
         let mut out = Vec::new();
-        for (g, origin) in grids {
+        for (g, sheet) in &region.grids {
             for z in self.zones.iter().filter(|z| z.grid == *g) {
                 if let Some(n) = self.name(z).filter(|n| seen.insert(*n)) {
-                    out.push(Place { name: n.to_owned(), position: *origin + z.spot, radius: PIECE * 0.7 });
+                    out.push(Place { name: n.to_owned(), position: sheet.place(z.spot), radius: PIECE * 0.7 });
                 }
             }
         }
@@ -339,8 +433,18 @@ impl Atlas {
 struct Link {
     from: usize,
     to: usize,
-    offset: Vec3,
+    /// The same spot, seen from both grids
+    exit: Vec3,
+    entry: Vec3,
     weight: f32,
+    /// Between two outdoor grids
+    outside: bool,
+}
+
+impl Link {
+    fn offset(&self) -> Vec3 {
+        self.exit - self.entry
+    }
 }
 
 /// Positions of everything reachable from `start` that contradict the links as
@@ -351,12 +455,12 @@ fn solve(start: usize, links: &[Link]) -> BTreeMap<usize, Vec3> {
     loop {
         let open = links.iter().filter(|l| at.contains_key(&l.from) && !at.contains_key(&l.to));
         let Some(l) = open.max_by(|a, b| a.weight.total_cmp(&b.weight)) else { break };
-        at.insert(l.to, at[&l.from] + l.offset);
+        at.insert(l.to, at[&l.from] + l.offset());
     }
-    for _ in 0..4000 {
+    for _ in 0..3000 {
         let mut sums: BTreeMap<usize, (Vec3, f32)> = BTreeMap::new();
         for l in links.iter().filter(|l| at.contains_key(&l.from) && at.contains_key(&l.to)) {
-            for (node, wanted) in [(l.to, at[&l.from] + l.offset), (l.from, at[&l.to] - l.offset)] {
+            for (node, wanted) in [(l.to, at[&l.from] + l.offset()), (l.from, at[&l.to] - l.offset())] {
                 let s = sums.entry(node).or_default();
                 *s = (s.0 + wanted * l.weight, s.1 + l.weight);
             }
@@ -367,6 +471,47 @@ fn solve(start: usize, links: &[Link]) -> BTreeMap<usize, Vec3> {
         }
     }
     at
+}
+
+/// Moves grids in whole tiles until walkable ground no longer overlaps, as far
+/// as the links allow.
+fn spread(start: usize, at: &mut BTreeMap<usize, Vec3>, links: &[Link], grounds: &BTreeMap<usize, Ground>) {
+    at.values_mut().for_each(|p| (p.x, p.z) = ((p.x / TILE).round() * TILE, (p.z / TILE).round() * TILE));
+    let ids: Vec<usize> = at.keys().copied().collect();
+    let cost = |at: &BTreeMap<usize, Vec3>, id: usize, p: Vec3| {
+        let near = links.iter().filter(|l| l.outside && (l.from == id || l.to == id));
+        let strain = near.filter_map(|l| {
+            let (a, b) = if l.from == id { (p, *at.get(&l.to)?) } else { (*at.get(&l.from)?, p) };
+            let gap = (b - a - l.offset()) / TILE;
+            Some(l.weight * 0.5 * (gap.x * gap.x + gap.z * gap.z))
+        });
+        let clash = ids.iter().filter(|o| **o != id).map(|o| {
+            let d = (at[o] - p) / TILE;
+            grounds[&id].conflicts(&grounds[o], d.x.round() as i32, d.z.round() as i32) as f32
+        });
+        strain.sum::<f32>() + clash.sum::<f32>()
+    };
+    for _ in 0..40 {
+        let mut moved = false;
+        for step in [6.0, 2.0, 1.0] {
+            for &id in ids.iter().filter(|i| **i != start) {
+                let here = at[&id];
+                let mut best = (cost(at, id, here), here);
+                for d in [Vec3::X, Vec3::NEG_X, Vec3::Z, Vec3::NEG_Z] {
+                    let p = here + d * step * TILE;
+                    let c = cost(at, id, p);
+                    if c < best.0 - 1e-3 {
+                        best = (c, p);
+                    }
+                }
+                moved |= best.1 != here;
+                at.insert(id, best.1);
+            }
+        }
+        if !moved {
+            break;
+        }
+    }
 }
 
 /// Stretches of a tile row between two platforms that contain bridge tiles.
@@ -429,7 +574,7 @@ impl Area {
 
     /// A map piece with its tall grass and objects. The ground is stored around
     /// its middle, objects relative to the corner of the grid.
-    fn piece(&self, d: &[u8], models: &Garc, origin: Vec3, middle: Vec3) -> Result<Vec<Piece>> {
+    fn piece(&self, d: &[u8], models: &Garc, middle: Vec3) -> Result<Vec<Piece>> {
         let (_, parts) = package(d).context("map piece")?;
         let mut out = Vec::new();
         let mut find = |n: &str| self.textures.get(n).cloned();
@@ -439,7 +584,7 @@ impl Area {
                 let model = b.model(i, &mut find)?;
                 let own = self.clips.iter().filter(|c| c.0.starts_with(&model.name) && c.1.matches(&model) > 0);
                 let motions = own.flat_map(|c| Motion::of_clip(&model, &c.1)).collect();
-                let transform = Mat4::from_translation(origin + middle);
+                let transform = Mat4::from_translation(middle);
                 out.push(Piece { backdrop: backdrop(&model), model, motions, transform, layer: Layer::Ground });
             }
         }
@@ -451,7 +596,7 @@ impl Area {
             let transform = Mat4::from_scale_rotation_translation(
                 scale,
                 Quat::from_euler(EulerRot::ZYX, turn.z.to_radians(), turn.y.to_radians(), turn.x.to_radians()),
-                origin + at,
+                at,
             );
             out.extend(self.object(&models.get(file), transform));
         }
@@ -501,8 +646,18 @@ mod tests {
     }
 
     #[test]
+    fn crowded_grids_move_apart() {
+        let open = Ground::new(4, &[Some(true); 16]);
+        let links = [Link { from: 1, to: 2, exit: Vec3::X * 2.0 * TILE, entry: Vec3::ZERO, weight: 0.1, outside: true }];
+        let mut at = solve(1, &links);
+        assert_eq!(at[&2].x, 2.0 * TILE);
+        spread(1, &mut at, &links, &BTreeMap::from([(1, open.clone()), (2, open)]));
+        assert!(at[&2].x >= 4.0 * TILE, "{at:?}");
+    }
+
+    #[test]
     fn unreliable_links_take_the_error() {
-        let link = |from, to, x, weight| Link { from, to, offset: Vec3::X * x, weight };
+        let link = |from, to, x, weight| Link { from, to, exit: Vec3::X * x, entry: Vec3::ZERO, weight, outside: true };
         // A round trip that misses its start by 30 units.
         let at = solve(1, &[link(1, 2, 100.0, 1.0), link(2, 3, 100.0, 1.0), link(3, 1, -170.0, 0.01)]);
         assert!((at[&2].x - 100.0).abs() < 0.5 && (at[&3].x - 200.0).abs() < 1.0, "{at:?}");

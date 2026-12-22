@@ -4,7 +4,7 @@
 //! whole region draws with a few batches per cell.
 
 use crate::scene::*;
-use glam::{Mat3, Mat4, Vec2, Vec3};
+use glam::{Mat3, Mat4, Vec3};
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::ops::Range;
@@ -129,90 +129,37 @@ pub struct Piece {
     pub layer: Layer,
 }
 
-/// Ground covered by some pieces, as a set of small squares.
-#[derive(Default)]
-pub struct Footprint {
-    size: f32,
-    /// Lowest ground per square
-    tiles: HashMap<(i32, i32), f32>,
-}
-
-impl Footprint {
-    pub fn new(size: f32) -> Self {
-        Self { size, tiles: HashMap::new() }
-    }
-
-    fn tile(&self, x: f32, z: f32) -> (i32, i32) {
-        ((x / self.size).floor() as i32, (z / self.size).floor() as i32)
-    }
-
-    /// Marks every square whose middle lies below or above a triangle.
-    pub fn add(&mut self, p: &Piece) {
-        for (m, t) in p.triangles() {
-            if p.backdrop.contains(&m) {
-                continue;
-            }
-            let [a, b, c] = t.map(|v| Vec2::new(v.x, v.z));
-            let area = (b - a).perp_dot(c - a);
-            if area.abs() < 1e-3 {
-                continue;
-            }
-            let (lo, hi) = (a.min(b).min(c), a.max(b).max(c));
-            let (first, last) = (self.tile(lo.x, lo.y), self.tile(hi.x, hi.y));
-            for x in first.0..=last.0 {
-                for z in first.1..=last.1 {
-                    let p = (Vec2::new(x as f32, z as f32) + 0.5) * self.size;
-                    let inside = [(a, b), (b, c), (c, a)].iter().all(|(u, v)| (*v - *u).perp_dot(p - *u) * area >= 0.0);
-                    if inside {
-                        let y = t[0].y.min(t[1].y).min(t[2].y);
-                        self.tiles.entry((x, z)).and_modify(|h| *h = h.min(y)).or_insert(y);
-                    }
-                }
-            }
+impl Piece {
+    /// Moves the vertices to their final place, so that the model needs
+    /// neither a pose nor a transform.
+    pub fn bake(&mut self) {
+        let palette = self.model.resolve(&self.model.rest_pose()).palette;
+        for v in &mut self.model.vertices {
+            *v = place(v, &palette, &self.transform);
         }
-    }
-
-    /// Removes what rises more than `height` over covered ground, like trees.
-    /// Flat ground stays, so that no gaps open.
-    pub fn cut(&self, p: &mut Piece, height: f32) {
-        let gone: Vec<bool> = p
-            .triangles()
-            .map(|(_, t)| {
-                let middle = (t[0] + t[1] + t[2]) / 3.0;
-                let ground = self.tiles.get(&self.tile(middle.x, middle.z));
-                let (lo, hi) = (t[0].y.min(t[1].y).min(t[2].y), t[0].y.max(t[1].y).max(t[2].y));
-                // Terraces are flat as well, but a little higher.
-                let flat = hi - lo < 1.0;
-                ground.is_some_and(|g| hi > g + if flat { 10.0 * height } else { height })
-            })
-            .collect();
-        let mut gone = gone.into_iter();
-        let mut indices = Vec::with_capacity(p.model.indices.len());
-        for m in &mut p.model.meshes {
-            let start = indices.len() as u32;
-            let range = m.indices.start as usize..m.indices.end as usize;
-            for t in p.model.indices[range].chunks_exact(3) {
-                if !gone.next().unwrap_or(false) {
-                    indices.extend(t);
-                }
-            }
-            m.indices = start..indices.len() as u32;
-        }
-        p.model.indices = indices;
+        self.transform = Mat4::IDENTITY;
+        self.model.rest = vec![Joint::default()];
+        self.model.joint_names = vec![String::new()];
+        let skin = vec![(0, Mat4::IDENTITY)];
+        self.model.rig = Rig::Tree(TreeRig { parents: vec![None], scale_compensate: vec![false], skin });
     }
 }
 
 impl Piece {
-    /// Material and corners of every triangle at its place in the world.
-    fn triangles(&self) -> impl Iterator<Item = (usize, [Vec3; 3])> + '_ {
-        let palette = self.model.resolve(&self.model.rest_pose()).palette;
-        let at: Vec<Vec3> =
-            self.model.vertices.iter().map(|v| Vec3::from(place(v, &palette, &self.transform).pos)).collect();
-        self.model.meshes.iter().flat_map(move |m| {
-            let list = &self.model.indices[m.indices.start as usize..m.indices.end as usize];
-            let corners: Vec<[Vec3; 3]> = list.chunks_exact(3).map(|t| [0, 1, 2].map(|k| at[t[k] as usize])).collect();
-            corners.into_iter().map(move |c| (m.material, c))
-        })
+    /// Drops triangles by the position of their corners in the model.
+    pub fn keep(&mut self, wanted: impl Fn([Vec3; 3]) -> bool) {
+        let m = &mut self.model;
+        let mut indices = Vec::with_capacity(m.indices.len());
+        for mesh in &mut m.meshes {
+            let start = indices.len() as u32;
+            for t in m.indices[mesh.indices.start as usize..mesh.indices.end as usize].as_chunks::<3>().0 {
+                if wanted(t.map(|i| m.vertices[i as usize].pos.into())) {
+                    indices.extend(t);
+                }
+            }
+            mesh.indices = start..indices.len() as u32;
+        }
+        m.indices = indices;
     }
 }
 
@@ -360,28 +307,6 @@ mod tests {
         let batches: Vec<_> = w.cells[0].batches.iter().map(|b| (b.layer, b.indices.clone())).collect();
         assert_eq!(batches, [(Layer::Ground, 0..6), (Layer::Objects, 6..9)]);
         assert_eq!(w.bounds(), (Vec3::ZERO, Vec3::new(31.0, 0.0, 1.0)));
-    }
-
-    #[test]
-    fn covered_ground_is_cut_out() {
-        let piece = |x: f32| Piece {
-            backdrop: Vec::new(),
-            model: quad(1),
-            motions: Vec::new(),
-            transform: Mat4::from_scale_rotation_translation(Vec3::splat(10.0), Default::default(), Vec3::X * x),
-            layer: Layer::Ground,
-        };
-        let mut town = Footprint::new(1.0);
-        town.add(&piece(0.0));
-        let left = |x: f32, y: f32, tilt: f32| {
-            let mut p = piece(x);
-            p.transform = Mat4::from_translation(Vec3::Y * y) * Mat4::from_rotation_z(tilt) * p.transform;
-            town.cut(&mut p, 3.0);
-            p.model.meshes[0].indices.len()
-        };
-        // A tree in town, its ground, a terrace and a tree elsewhere
-        let shape = [left(0.5, 9.0, 0.5), left(0.5, 0.0, 0.0), left(0.5, 9.0, 0.0), left(20.0, 9.0, 0.5)];
-        assert_eq!(shape, [0, 3, 3, 3]);
     }
 
     #[test]

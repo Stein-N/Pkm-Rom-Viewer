@@ -7,6 +7,7 @@ pub mod n3ds;
 pub mod nds;
 pub mod render;
 pub mod scene;
+pub mod seam;
 pub mod switch;
 pub mod text;
 pub mod world;
