@@ -4,7 +4,7 @@ use anyhow::{Context, Result};
 use pkm_rom_viewer::nds::{self, nitro::{self, TexSet}, rom::{Rom, decompress, embedded, narc}};
 use pkm_rom_viewer::library::{self, Kind};
 use pkm_rom_viewer::render::{self, Camera, ViewOptions};
-use pkm_rom_viewer::scene::{Clip, Model};
+use pkm_rom_viewer::scene::{Clip, Model, Pose};
 use pkm_rom_viewer::switch::{anim::TrinityClip, flat, model, trpfs::Trpfs};
 use std::path::Path;
 use std::time::Instant;
@@ -207,9 +207,15 @@ fn main() -> Result<()> {
             let t = Instant::now();
             let m = lib.load_model(i, args.get(6).and_then(|s| s.parse().ok()).unwrap_or(0))?;
             println!("{} ({}) loaded in {:?}: {} verts, {} joints, {} clips, variants {:?}", lib.assets()[i].name, lib.assets()[i].path, t.elapsed(), m.model.vertices.len(), m.model.rest.len(), m.clips.len(), m.variants);
-            for c in m.clips.iter().take(12) { println!("  {} [{}] {} frames, {} matches", c.name, c.kind, c.clip.frames(), c.clip.matches(&m.model)); }
+            for c in m.clips.iter() { println!("  {} [{}] {} frames, {} matches", c.name, c.kind, c.clip.frames(), c.clip.matches(&m.model)); }
             let clip = args.get(4).filter(|c| *c != "-").and_then(|c| m.clips.iter().find(|x| x.name.contains(c.as_str())));
             shoot(&m.model, clip.map(|c| &*c.clip), args.get(5).and_then(|s| s.parse().ok()).unwrap_or(0.0), arg(3)?)?;
+        }
+        // frames <game> <model> <out dir> <clip[*repeats]>...: 1280x720 PNGs at 60 fps
+        "frames" => {
+            let lib = library::open(Path::new(arg(1)?))?;
+            let i = lib.assets().iter().position(|a| a.kind == Kind::Model && a.name.contains(arg(2).unwrap())).context("no such model")?;
+            sequence(&lib.load_model(i, 0)?, Path::new(arg(3)?), &args[4..])?;
         }
         // models <game> <every nth>: loads models with clips like the app does
         "models" => {
@@ -318,4 +324,74 @@ fn shoot(m: &Model, clip: Option<&dyn Clip>, frame: f32, out: &str) -> Result<()
     r.render(m, &pose, &Camera::frame(bounds, 1.0), &opts, [720, 720]);
     r.read_back()?.save(out)?;
     Ok(())
+}
+
+/// Renders clips one after another, blending poses at the transitions.
+fn sequence(m: &library::LoadedModel, out: &Path, specs: &[String]) -> Result<()> {
+    const FPS: f32 = 60.0;
+    const BLEND: usize = 15;
+    let model = &m.model;
+    let pose_at = |c: &dyn Clip, t: f32| {
+        let mut p = model.rest_pose();
+        let n = c.frames().max(1.0);
+        c.apply(model, (t * c.fps()) % n, &mut p);
+        p
+    };
+    let mut parts = Vec::new();
+    for s in specs {
+        let (name, n) = s.split_once('*').unwrap_or((s, "1"));
+        let clip = &m.clips.iter().find(|c| c.name.contains(name)).with_context(|| format!("no clip {name}"))?.clip;
+        let length = clip.frames() / clip.fps();
+        // Frame the largest single pose; the camera follows any movement.
+        let boxes: Vec<_> = (0..16)
+            .map(|k| model.bounds(&pose_at(&**clip, (length * k as f32 / 16.0).min(length - 0.02))))
+            .collect();
+        let center = |b: &(glam::Vec3, glam::Vec3)| (b.0 + b.1) * 0.5;
+        eprintln!("{name}: center moves from {:.2} to {:.2}", center(&boxes[0]), center(&boxes[15]));
+        let size = boxes.iter().map(|b| (b.1 - b.0).length()).fold(0.0, f32::max);
+        let mean = boxes.iter().map(center).sum::<glam::Vec3>() / boxes.len() as f32;
+        let half = glam::Vec3::splat(size / 3f32.sqrt() * 0.5);
+        let count = (length * n.parse::<f32>()? * FPS) as usize;
+        parts.push((&**clip, count, Camera::frame((mean - half, mean + half), 16.0 / 9.0)));
+    }
+    std::fs::create_dir_all(out)?;
+    let radius = parts.iter().map(|p| p.2.radius).fold(0.0, f32::max);
+    let opts = ViewOptions { background: [0.012, 0.014, 0.022], ..Default::default() };
+    let mut r = render::headless()?;
+    r.set_model(Some(model));
+    let mut cam = Camera { radius, ..parts.first().context("no clips")?.2 };
+    let mut frame = 0;
+    let mut last: Option<Pose> = None;
+    let total: usize = parts.iter().map(|p| p.1).sum();
+    let out = &out;
+    rayon::scope(|scope| -> Result<()> {
+        for (spec, (clip, count, goal)) in specs.iter().zip(&parts) {
+            println!("{spec}\t{frame}\t{count}");
+            let from = last.clone();
+            for k in 0..*count {
+                let mut pose = pose_at(*clip, k as f32 / FPS);
+                if let (Some(a), true) = (&from, k < BLEND) {
+                    let t = k as f32 / BLEND as f32;
+                    let t = t * t * (3.0 - 2.0 * t);
+                    for (j, a) in pose.joints.iter_mut().zip(&a.joints) {
+                        let q = glam::Quat::from_mat3(&a.rot).slerp(glam::Quat::from_mat3(&j.rot), t);
+                        j.rot = glam::Mat3::from_quat(q);
+                        j.trans = a.trans.lerp(j.trans, t);
+                        j.scale = a.scale.lerp(j.scale, t);
+                    }
+                }
+                cam.target = cam.target.lerp(goal.target, 0.06);
+                cam.distance += (goal.distance * 0.8 - cam.distance) * 0.06;
+                cam.yaw = 0.65 + 0.3 * (frame as f32 / total as f32 * std::f32::consts::TAU).cos();
+                r.render(model, &pose, &cam, &opts, [1280, 720]);
+                let image = r.read_back()?;
+                let path = out.join(format!("{frame:05}.png"));
+                // Encoding is slower than rendering, so use the other cores.
+                scope.spawn(move |_| image.save(&path).expect("write frame"));
+                frame += 1;
+                last = Some(pose);
+            }
+        }
+        Ok(())
+    })
 }

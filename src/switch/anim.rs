@@ -127,6 +127,12 @@ impl TrinityClip {
             };
             self.bones.insert(name.to_owned(), bone);
         }
+        // Walk cycles carry the character forward through this bone, which
+        // would make the preview jump back at the end of every loop.
+        let looping = root.table(0).is_some_and(|i| i.u32(0, 0) != 0);
+        if let (true, Some(t)) = (looping, self.bones.get_mut("origin").and_then(|b| b.trans.as_mut())) {
+            stay_in_place(&mut t.values);
+        }
         Ok(())
     }
 
@@ -154,6 +160,14 @@ impl TrinityClip {
                 }
         }
         Ok(())
+    }
+}
+
+/// Removes horizontal movement but keeps jumps and hovering.
+fn stay_in_place(path: &mut [Vec3]) {
+    let Some(&first) = path.first() else { return };
+    for p in path {
+        (p.x, p.z) = (first.x, first.z);
     }
 }
 
@@ -214,5 +228,17 @@ impl Clip for TrinityClip {
         model.joint_names.iter().filter(|n| self.bones.contains_key(*n)).count()
             + model.materials.iter().filter(|m| self.materials.contains_key(&m.name)).count()
             + model.meshes.iter().filter(|m| self.visible.contains_key(&m.name)).count()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn walk_cycles_keep_only_vertical_motion() {
+        let mut path = [Vec3::new(1.0, 0.0, 2.0), Vec3::new(3.0, 0.5, 9.0)];
+        stay_in_place(&mut path);
+        assert_eq!(path, [Vec3::new(1.0, 0.0, 2.0), Vec3::new(1.0, 0.5, 2.0)]);
     }
 }
