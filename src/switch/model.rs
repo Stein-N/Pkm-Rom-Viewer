@@ -159,7 +159,7 @@ pub fn load_levels(fs: &Trpfs, path: &str) -> Result<Vec<Model>> {
         skeleton.append(&fs.read(&join(dir, name))?)?;
     }
     let mtr = join(dir, mdl.vec(3).str(0).context("model has no material")?);
-    let (mut materials, textures) = load_materials_sized(fs, &mtr, Some(WORLD_TEXTURE), None)?;
+    let (mut materials, mut textures) = load_materials_sized(fs, &mtr, Some(WORLD_TEXTURE), None)?;
     materials.iter_mut().filter(|m| is_water(&m.name)).for_each(|m| {
         // The game computes water from waves and depth, not from a color.
         (m.texture, m.second, m.alpha) = (None, None, Alpha::Blend);
@@ -168,6 +168,11 @@ pub fn load_levels(fs: &Trpfs, path: &str) -> Result<Vec<Model>> {
         // Foam along the coast
         m.hidden |= m.name.contains("_wave");
     });
+    let sheets = tree_sheets(&fs.read(&mtr)?)?;
+    // Small copies of far trees would lose their fine leaves.
+    for t in materials.iter().filter(|m| m.name.contains("_lod_") && m.alpha == Alpha::Mask).filter_map(|m| m.texture) {
+        textures[t].rgba.as_chunks_mut::<4>().0.iter_mut().for_each(|p| p[3] = p[3].saturating_mul(2));
+    }
     let mut out: Vec<Model> = Vec::new();
     for file in mdl.vec(1).tables().filter_map(|t| t.str(0)) {
         let mut model = Model {
@@ -189,7 +194,7 @@ pub fn load_levels(fs: &Trpfs, path: &str) -> Result<Vec<Model>> {
             Err(_) => break,
         }
         (model.joint_names, model.rest, model.rig) = (skel.names, skel.rest, Rig::Tree(skel.rig));
-        if count > 0 {
+        if count > 0 && !unfold(&mut model, &sheets) {
             cross(&mut model);
         }
         // Colors of water control depth and foam.
@@ -201,6 +206,62 @@ pub fn load_levels(fs: &Trpfs, path: &str) -> Result<Vec<Model>> {
         out.push(model);
     }
     Ok(out)
+}
+
+/// Pictures of a tree from many directions in a square grid. The outer ones
+/// show it from the side, the inner ones from above.
+struct TreeSheet {
+    material: usize,
+    /// Pictures per row
+    frames: f32,
+    /// Half the edge length of a picture in world units
+    size: f32,
+    middle: Vec3,
+}
+
+fn tree_sheets(materials: &[u8]) -> Result<Vec<TreeSheet>> {
+    let sheet = |(material, m): (usize, Table)| {
+        let number = |name| m.vec(4).tables().find(|t| t.str(0) == Some(name)).map(|t| t.f32(1, 0.0));
+        let middle = m.vec(7).tables().find(|t| t.str(0) == Some("ImposterOffset"))?.floats::<4>(1)?;
+        let (frames, size) = (number("ImposterFrame")?, number("ImposterScale")?);
+        (frames >= 1.0).then_some(TreeSheet { material, frames, size, middle: Vec3::from_slice(&middle[..3]) })
+    };
+    Ok(flat::root(materials)?.vec(1).tables().enumerate().filter_map(sheet).collect())
+}
+
+/// The game turns a flat square into the fitting picture of a sheet. Two
+/// crossed side views and a lying top view need no turning.
+fn unfold(m: &mut Model, sheets: &[TreeSheet]) -> bool {
+    let mut found = false;
+    for k in 0..m.meshes.len() {
+        let Some(s) = sheets.iter().find(|s| s.material == m.meshes[k].material) else { continue };
+        let Some(&first) = m.indices.get(m.meshes[k].indices.start as usize) else { continue };
+        let pattern = m.vertices[first as usize];
+        let (last, inner) = (s.frames - 1.0, (s.frames * 0.5).floor());
+        let start = m.indices.len() as u32;
+        for (frame, right, up) in [
+            ([last, 0.0], Vec3::X, Vec3::Y),
+            ([last, last], Vec3::NEG_Z, Vec3::Y),
+            ([inner, inner], Vec3::X, Vec3::NEG_Z),
+        ] {
+            let base = m.vertices.len() as u32;
+            for (x, y) in [(-1.0, 1.0), (1.0, 1.0), (1.0, -1.0), (-1.0, -1.0)] {
+                // Stay clear of the neighboring pictures.
+                let uv = [x * 0.49 + 0.5, 0.5 - y * 0.49];
+                m.vertices.push(Vertex {
+                    pos: (s.middle + (right * x + up * y) * s.size).into(),
+                    normal: [0.0, 1.0, 0.0],
+                    uv: [(frame[0] + uv[0]) / s.frames, (frame[1] + uv[1]) / s.frames],
+                    color: [1.0; 4],
+                    ..pattern
+                });
+            }
+            m.indices.extend([0, 1, 2, 0, 2, 3].map(|i| base + i));
+        }
+        m.meshes[k].indices = start..m.indices.len() as u32;
+        found = true;
+    }
+    found
 }
 
 /// Far trees are pictures that turn to the camera in the game. A second one
@@ -510,7 +571,7 @@ fn parse_material(m: &Table) -> RawMaterial {
         m.vec(1).tables().flat_map(|s| s.vec(1).tables()).find(|o| o.str(0) == Some(name)).and_then(|o| o.str(1))
     };
     let mode = m.str(15).unwrap_or("Opaque");
-    let cutout = option("EnableAlphaTest") == Some("True") || option("BillboardType").is_some_and(|b| b != "Disable");
+    let cutout = option("EnableAlphaTest") == Some("True") || option("BillboardType").is_some_and(|b| b != "Disable") || option("ImposterType").is_some();
     let alpha = match mode {
         "Opaque" if cutout => Alpha::Mask,
         "Opaque" => Alpha::Opaque,
@@ -604,4 +665,34 @@ fn bake(r: &RawMaterial, albedo: Option<Texture>, mask: Option<Texture>, ao: Opt
         rgba,
         format: src.map_or("", |t| &t.format).to_owned(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_tree_sheet_becomes_three_pictures() {
+        let mut m = Model {
+            name: String::new(),
+            vertices: vec![Vertex::default(); 4],
+            indices: vec![0, 1, 2, 0, 2, 3],
+            meshes: vec![Mesh { name: String::new(), material: 1, indices: 0..6 }],
+            materials: Vec::new(),
+            textures: Vec::new(),
+            joint_names: Vec::new(),
+            rest: Vec::new(),
+            rig: Rig::Tree(TreeRig::default()),
+        };
+        let sheet = |material| TreeSheet { material, frames: 8.0, size: 5.0, middle: Vec3::new(1.0, 4.0, 0.0) };
+        assert!(!unfold(&mut m, &[sheet(0)]));
+        assert!(unfold(&mut m, &[sheet(1)]));
+        assert_eq!(m.meshes[0].indices, 6..24);
+        let used: Vec<&Vertex> = m.indices[6..].iter().map(|i| &m.vertices[*i as usize]).collect();
+        let range = |k: usize| used.iter().map(|v| v.pos[k]).fold((f32::MAX, f32::MIN), |a, v| (a.0.min(v), a.1.max(v)));
+        assert_eq!([range(0), range(1), range(2)], [(-4.0, 6.0), (-1.0, 9.0), (-5.0, 5.0)]);
+        // Side views come from the corners of the sheet, the top view from its middle.
+        let cell = |i: usize| used[i].uv.map(|t| (t * 8.0) as u32);
+        assert_eq!([cell(0), cell(6), cell(12)], [[7, 0], [7, 7], [4, 4]]);
+    }
 }

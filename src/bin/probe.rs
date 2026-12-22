@@ -295,6 +295,17 @@ fn main() -> Result<()> {
                     }
                 }
             }
+            // LEVELS=<part of a name>: size, triangles and materials of each level of detail
+            if let Ok(part) = std::env::var("LEVELS") {
+                for p in w.props.iter().filter(|p| p.name.contains(&part)) {
+                    println!("  {} x{} radius {:.1}", p.name, p.spots.len(), p.radius);
+                    for l in &p.levels {
+                        let (lo, hi) = l.vertices.iter().map(|v| glam::Vec3::from(v.pos)).fold((glam::Vec3::MAX, glam::Vec3::MIN), |a, v| (a.0.min(v), a.1.max(v)));
+                        let parts: Vec<_> = l.batches.iter().map(|b| { let m = &w.materials[b.0]; (m.name.as_str(), b.1.len() / 3, m.alpha, m.texture.map(|t| w.textures[t].name.as_str())) }).collect();
+                        println!("    {:.1}..{:.1} {parts:?}", lo, hi);
+                    }
+                }
+            }
             // "what:x,z" names the textures around a position
             if let Some((x, z)) = args.get(5).and_then(|n| n.strip_prefix("what:")).and_then(|n| n.split_once(',')) {
                 let (x, z): (f32, f32) = (x.parse()?, z.parse()?);

@@ -54,8 +54,9 @@ speichern, Sounds als WAV.
 Der Reiter „Welt“ setzt bei Pokémon Schwarz/Weiß und Omega Rubin/Alpha Saphir
 die ganze Overworld aus ihren Kartenteilen zusammen, mit Gebäuden, Türen und
 bewegtem Wasser, in Schwarz/Weiß auch mit den vier Jahreszeiten. Höhlen und
-Innenräume sind eigene Karten in derselben Liste. Ein Klick auf einen Ort fliegt
-dorthin. Getestet mit Schwarz und Omega Rubin.
+Innenräume sind eigene Karten in derselben Liste. Bei Karmesin/Purpur zeigt er die
+offenen Welten Paldea, Kitakami und Blaubeer-Terrarium. Ein Klick auf einen Ort
+fliegt dorthin. Getestet mit Schwarz, Omega Rubin und Karmesin.
 
 | Aktion | Eingabe |
 | --- | --- |
@@ -77,7 +78,12 @@ dorthin. Getestet mit Schwarz und Omega Rubin.
   sind eigene Karten. Malvenfroh City zeigt seinen Dachgarten, die Hallen darunter
   sind als eigene Karten zu finden.
 - „Kulisse“ blendet den gemalten Himmel und die Fernsicht ein.
-- Für Karmesin gibt es noch keine Weltansicht.
+- Karmesin: Paldea, Kitakami und das Blaubeer-Terrarium sind je eine große Karte.
+  Paldea lädt etwa 10 Sekunden und braucht rund 2 GB Arbeitsspeicher.
+- Karmesin: Zone Null, Höhlen und Innenräume fehlen, ebenso einzelne Grashalme
+  und Lichter. Wasser ist einfarbig, weil das Spiel es aus Wellen und Tiefe
+  berechnet. Ferne Bäume sind vereinfacht.
+- Karmesin: Die Kamera folgt dem Gelände und taucht nicht in den Boden ein.
 
 ## Export nach Godot
 
