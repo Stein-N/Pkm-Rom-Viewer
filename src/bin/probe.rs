@@ -570,6 +570,147 @@ fn main() -> Result<()> {
                 if k == 0 { image::RgbaImage::from_raw(t.width, t.height, t.rgba.clone()).context("size")?.save(arg(3)?)?; }
             }
         }
+        // sheets <game> <out folder> <text>[;every nth[;cell size[;columns[;all]]]]...: pictures of
+        // the assets with the text in "group|name|path" side by side, with a list of their names
+        "sheets" => {
+            use rayon::prelude::*;
+            let lib = library::open(Path::new(arg(1)?))?;
+            for (n, spec) in args[3..].iter().enumerate() {
+                let v: Vec<&str> = spec.split(';').collect();
+                let num = |i: usize, d: usize| v.get(i).and_then(|s| s.parse().ok()).unwrap_or(d);
+                let (nth, cell, columns, all) = (num(1, 1), num(2, 128) as u32, num(3, 12), v.len() > 4);
+                let list: Vec<usize> = (0..lib.assets().len()).filter(|&i| { let a = &lib.assets()[i]; a.kind == Kind::Texture && format!("{}|{}|{}", a.group, a.name, a.path).contains(v[0]) }).step_by(nth).take(columns * 14).collect();
+                let mut found = Vec::new();
+                let mut index = String::new();
+                for (i, r) in list.par_iter().map(|&i| (i, lib.load_textures(i))).collect::<Vec<_>>() {
+                    let a = &lib.assets()[i];
+                    match r {
+                        Ok(t) => { let n = t.len(); found.extend(t.into_iter().take(if all { 40 } else { 1 }).map(|t| (format!("{} | {} | {} x{n}", a.group, a.name, a.path), t))) }
+                        Err(e) => index += &format!("ERR {} {e:#}\n", a.name),
+                    }
+                }
+                found.truncate(columns * 14);
+                let mut out = image::RgbaImage::from_fn(cell * columns as u32, cell * found.len().div_ceil(columns).max(1) as u32, |x, y| {
+                    let v = if x % cell == 0 || y % cell == 0 { 0 } else if (x / 8 + y / 8) % 2 == 0 { 90 } else { 120 };
+                    image::Rgba([v, v, if v == 0 { 255 } else { v }, 255])
+                });
+                for (k, (name, t)) in found.into_iter().enumerate() {
+                    let (column, row) = (k % columns, k / columns);
+                    index += &format!("{row},{column} {name} | {} {}x{} {}\n", t.name, t.width, t.height, t.format);
+                    let im = image::RgbaImage::from_raw(t.width, t.height, t.rgba).context("size")?;
+                    let f = (cell - 2) as f32 / im.width().max(im.height()) as f32;
+                    let (w, h) = ((im.width() as f32 * f).max(1.0) as u32, (im.height() as f32 * f).max(1.0) as u32);
+                    let filter = if f < 1.0 { image::imageops::FilterType::Triangle } else { image::imageops::FilterType::Nearest };
+                    image::imageops::overlay(&mut out, &image::imageops::resize(&im, w, h, filter), (column as u32 * cell + 1).into(), (row as u32 * cell + 1).into());
+                }
+                out.save(Path::new(arg(2)?).join(format!("{n}.png")))?;
+                std::fs::write(Path::new(arg(2)?).join(format!("{n}.txt")), index)?;
+            }
+        }
+        // textures <game> <every nth>: decodes textures, prints failures and formats
+        "textures" => {
+            use rayon::prelude::*;
+            let lib = library::open(Path::new(arg(1)?))?;
+            let n: usize = arg(2)?.parse()?;
+            let list: Vec<usize> = (0..lib.assets().len()).filter(|&i| lib.assets()[i].kind == Kind::Texture).step_by(n).collect();
+            let res: Vec<_> = list.par_iter().map(|&i| (i, std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| lib.load_textures(i))).unwrap_or_else(|_| Err(anyhow::anyhow!("panic"))))).collect();
+            let mut stats = std::collections::BTreeMap::<String, usize>::new();
+            for (i, r) in &res {
+                let a = &lib.assets()[*i];
+                match r {
+                    Ok(t) => for t in t {
+                        *stats.entry(format!("{} / {}", a.group, t.format)).or_default() += 1;
+                        if t.rgba.iter().skip(3).step_by(4).all(|a| *a == 0) { println!("invisible {} | {} | {}", a.group, a.name, t.name); }
+                    },
+                    Err(e) => println!("ERR {} | {} | {}: {e:#}", a.group, a.name, a.path),
+                }
+            }
+            println!("{} assets", res.len());
+            for (k, n) in stats { println!("{k}: {n}"); }
+        }
+        // nds-files <rom> [path part]: kinds of members of each archive, in runs
+        "nds-files" => {
+            let rom = Rom::open(Path::new(arg(1)?))?;
+            for (i, f) in rom.files.iter().enumerate().filter(|(_, f)| args.get(2).is_none_or(|p| f.path.contains(p))) {
+                let data = rom.data(i);
+                let members = narc(data).unwrap_or_else(|_| vec![data]);
+                let mut runs: Vec<(String, usize, usize)> = Vec::new();
+                for (k, m) in members.iter().enumerate() {
+                    let d = decompress(m);
+                    let kind: String = d.iter().take(4).map(|b| if b.is_ascii_alphanumeric() { *b as char } else { '.' }).collect();
+                    match runs.last_mut() { Some(r) if r.0 == kind => r.2 = k, _ => runs.push((kind, k, k)) }
+                }
+                let text: Vec<String> = runs.iter().take(60).map(|(k, a, b)| if a == b { format!("{k}@{a}") } else { format!("{k}@{a}-{b}") }).collect();
+                println!("{} ({}): {}", f.path, members.len(), text.join(" "));
+            }
+        }
+        // g2d <rom> [path part]: headers of 2D graphics, palettes, screens and cells
+        "g2d" => {
+            use pkm_rom_viewer::bytes::Bytes;
+            let rom = Rom::open(Path::new(arg(1)?))?;
+            for (i, f) in rom.files.iter().enumerate().filter(|(_, f)| args.get(2).is_none_or(|p| f.path.contains(p))) {
+                for (k, raw) in narc(rom.data(i)).unwrap_or_else(|_| vec![rom.data(i)]).iter().enumerate() {
+                    let d = decompress(raw);
+                    let u = |p: usize| d.u32_at(p).unwrap_or(0);
+                    match d.get(..4).unwrap_or(&[]) {
+                        b"RGCN" => println!("{}#{k} GCN h {} w {} depth {} map {:#x} type {:#x} size {} blocks {}", f.path, u(0x18) as i16, (u(0x18) >> 16) as i16, u(0x1C), u(0x20), u(0x24), u(0x28), u(0xC) >> 16),
+                        b"RLCN" => println!("{}#{k} LCN depth {} ext {} size {} colors {}", f.path, u(0x18), u(0x1C), u(0x20), (d.len() - 0x28) / 2),
+                        b"RCSN" => println!("{}#{k} CSN {}x{} color {:#x} size {}", f.path, u(0x18) & 0xFFFF, u(0x18) >> 16, u(0x1C), u(0x20)),
+                        b"RECN" => println!("{}#{k} ECN cells {} attr {} map {:#x} blocks {}", f.path, u(0x18) & 0xFFFF, u(0x18) >> 16, u(0x20), u(0xC) >> 16),
+                        _ => {}
+                    }
+                }
+            }
+        }
+        // nds-texts <rom>: number of lines and the first ones of each text file
+        "nds-texts" => {
+            let rom = Rom::open(Path::new(arg(1)?))?;
+            let i = rom.files.iter().position(|f| f.path == "a/0/0/2").context("texts")?;
+            for (k, m) in narc(rom.data(i))?.iter().enumerate() {
+                let l = pkm_rom_viewer::text::lines(m).unwrap_or_default();
+                println!("{k} {} {:?}", l.len(), l.iter().take(if args.get(3).is_some_and(|n| n.parse() == Ok(k)) { 1000 } else { 5 }).map(|t| t.chars().take(24).collect::<String>()).collect::<Vec<_>>());
+            }
+            std::fs::write(arg(2)?, rom.program()?)?;
+        }
+        // ctr-raw <rom> <out folder> <archive#member>...: writes unpacked members
+        "ctr-raw" => {
+            let rom = n3ds::rom::Rom::open(Path::new(arg(1)?))?;
+            for spec in args[3..].iter() {
+                let (path, member) = spec.split_once('#').context("archive#member")?;
+                let g = n3ds::rom::Garc::parse(rom.data(rom.find(path).context("no such file")?))?;
+                std::fs::write(Path::new(arg(2)?).join(spec.replace(['/', '#'], "_")), g.get(member.parse()?))?;
+            }
+        }
+        // ctr-magic <rom>: kinds of archive members of a 3DS game
+        "ctr-magic" => {
+            use rayon::prelude::*;
+            let rom = n3ds::rom::Rom::open(Path::new(arg(1)?))?;
+            let lines: Vec<String> = (0..rom.files.len()).into_par_iter().filter_map(|i| {
+                let g = n3ds::rom::Garc::parse(rom.data(i)).ok()?;
+                let mut kinds = std::collections::BTreeMap::<String, usize>::new();
+                let n = g.members.len();
+                for m in (0..n).step_by((n / 300).max(1)) {
+                    let d = g.get(m);
+                    let mut parts = Vec::new();
+                    n3ds::rom::leaves(&d, &mut parts);
+                    for p in parts {
+                        let show = |b: &[u8]| b.iter().map(|b| if b.is_ascii_alphanumeric() { *b as char } else { '.' }).collect::<String>();
+                        let tail = if p.len() > 40 { show(&p[p.len() - 40..p.len() - 36]) } else { String::new() };
+                        *kinds.entry(if ["CLIM", "FLIM"].contains(&&*tail) { tail } else { show(&p[..p.len().min(4)]) }).or_default() += 1;
+                    }
+                }
+                let mut list: Vec<_> = kinds.into_iter().collect();
+                list.sort_by_key(|k| std::cmp::Reverse(k.1));
+                list.truncate(6);
+                Some(format!("{} ({n}) {list:?}", rom.files[i].path))
+            }).collect();
+            lines.iter().for_each(|l| println!("{l}"));
+        }
+        // tr-packs <arc>: names and sizes of all packs
+        "tr-packs" => {
+            let fs = Trpfs::open(Path::new(arg(1)?))?;
+            for (p, h) in fs.packs.iter().zip(&fs.pack_files) { println!("{}\t{}", p.name, h.len()); }
+        }
         // sounds <game> <every nth>: decodes sounds and prints statistics
         "sounds" => {
             use rayon::prelude::*;

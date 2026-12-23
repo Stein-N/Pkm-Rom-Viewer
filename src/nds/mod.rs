@@ -1,5 +1,6 @@
 pub mod anim;
 pub mod g2d;
+pub mod gallery;
 pub mod nitro;
 pub mod rom;
 pub mod sdat;

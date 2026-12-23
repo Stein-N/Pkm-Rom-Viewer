@@ -2,11 +2,11 @@
 
 use super::nitro::{self, TexSet};
 use super::rom::{Rom, decompress, embedded, narc};
-use super::{anim, g2d, sdat::Sdat, world::{self, Atlas}};
+use super::gallery::{Colors, Gallery};
+use super::{anim, g2d::{self, Layout}, gallery, sdat::Sdat, world::{self, Atlas}};
 use crate::audio::Sound;
 use crate::library::{Asset, Kind, LoadedModel, Source};
 use crate::scene::{NamedClip, Texture};
-use crate::text;
 use crate::world::World;
 use anyhow::{Context, Result, bail};
 use rayon::prelude::*;
@@ -20,8 +20,8 @@ enum Loc {
     /// ROM file, archive member, embedded file, model index
     Model(usize, usize, usize, usize),
     Textures(usize, usize, usize),
-    /// Tile graphics and the matching palette member
-    Image { file: usize, member: usize, palette: Option<usize> },
+    /// Tile graphics; the colors are guessed unless they are known
+    Image { file: usize, member: usize, look: Option<(Colors, Layout)> },
     Sequence(usize, usize),
     Wave(usize, usize, usize),
     Stream(usize, usize),
@@ -66,18 +66,16 @@ const BW_BUILDINGS: [(&str, &str); 2] = [("a/2/2/9", "a/1/7/6"), ("a/2/3/0", "a/
 const BW_MAPS: &str = "a/0/0/8";
 /// Group for models from archives without a known purpose.
 const OTHER_MODELS: &str = "Weitere Modelle";
-const BW_SPRITES: &str = "a/0/0/4";
-/// Files per Pokémon in the sprite archive; palettes are at 18 and 19.
-const BW_SPRITE_STRIDE: usize = 20;
 
 impl NdsSource {
     pub fn open(path: &Path) -> Result<Self> {
         let rom = Rom::open(path)?;
         let bw = rom.code.starts_with("IRB") || rom.code.starts_with("IRA");
-        let species = if bw { species_names(&rom) } else { Vec::new() };
+        let gallery = bw.then(|| Gallery::read(&rom));
         let mut found: Vec<Found> =
-            (0..rom.files.len()).into_par_iter().map(|i| scan(&rom, i, bw, &species)).collect();
+            (0..rom.files.len()).into_par_iter().map(|i| scan(&rom, i, gallery.as_ref())).collect();
 
+        let species = gallery.map(|g| g.species).unwrap_or_default();
         let (mut assets, mut locs) = (Vec::new(), Vec::new());
         let mut texture_index: HashMap<String, Vec<_>> = HashMap::new();
         let mut sounds = Vec::new();
@@ -225,21 +223,9 @@ fn number_namesakes(assets: &mut [Asset]) {
     }
 }
 
-fn species_names(rom: &Rom) -> Vec<String> {
-    // The species list is the message file starting with an egg-like filler
-    // entry followed by the first three Pokémon; its index differs by game.
-    let Some(i) = rom.files.iter().position(|f| f.path == "a/0/0/2") else { return Vec::new() };
-    let Ok(members) = narc(rom.data(i)) else { return Vec::new() };
-    let starters = [["Bisasam", "Bisaknosp"], ["Bulbasaur", "Ivysaur"], ["Bulbizarre", "Herbizarre"]];
-    members
-        .iter()
-        .filter_map(|m| text::lines(m).ok())
-        .find(|l| l.len() > 600 && starters.iter().any(|s| l[1] == s[0] && l[2] == s[1]))
-        .unwrap_or_default()
-}
-
-fn scan(rom: &Rom, file: usize, bw: bool, species: &[String]) -> Found {
+fn scan(rom: &Rom, file: usize, gallery: Option<&Gallery>) -> Found {
     let mut out = Found::default();
+    let bw = gallery.is_some();
     let (path, data) = (&rom.files[file].path, rom.data(file));
     let named = BW_ARCHIVES.iter().find(|(p, _)| bw && p == path);
     let known = named.is_some();
@@ -254,22 +240,26 @@ fn scan(rom: &Rom, file: usize, bw: bool, species: &[String]) -> Found {
         Err(_) => vec![data],
     };
     let magic = |m: &[u8], raw: &[u8]| raw.starts_with(m) || (matches!(raw.first(), Some(0x10 | 0x11)) && raw.get(5..9) == Some(m));
-    let palettes: Vec<usize> = (0..members.len()).filter(|&i| magic(b"RLCN", members[i])).collect();
+    // Some archives exist twice.
+    let copy = bw && data.len() > 64 && (0..file).any(|i| rom.data(i) == data);
     for (k, raw) in members.iter().enumerate() {
         if raw.starts_with(b"SDAT") {
             out.sounds.push(raw.to_vec());
             continue;
         }
         if magic(b"RGCN", raw) {
-            let sprite = bw && path == BW_SPRITES;
-            let palette = if sprite {
-                Some(k / BW_SPRITE_STRIDE * BW_SPRITE_STRIDE + 18).filter(|p| *p < members.len())
-            } else {
-                palettes.iter().copied().min_by_key(|p| p.abs_diff(k))
+            let (group, name, look) = match gallery {
+                Some(g) => {
+                    let e = g.entry(path, k);
+                    (e.group, e.name, e.look)
+                }
+                None => (group.clone(), format!("Grafik {k:04}"), None),
             };
-            let name = if sprite { sprite_name(k, species) } else { format!("Grafik {k:04}") };
-            let asset = Asset { kind: Kind::Texture, group: group.clone(), name, path: format!("{path}#{k}") };
-            out.assets.push((asset, Loc::Image { file, member: k, palette }));
+            if copy {
+                continue;
+            }
+            let asset = Asset { kind: Kind::Texture, group, name, path: format!("{path}#{k}") };
+            out.assets.push((asset, Loc::Image { file, member: k, look }));
             continue;
         }
         if raw.len() < 16 || (raw.starts_with(b"R") && raw.get(4..6) == Some(&[0xFF, 0xFE])) {
@@ -282,8 +272,11 @@ fn scan(rom: &Rom, file: usize, bw: bool, species: &[String]) -> Found {
                 out.textures.extend(set.textures.iter().map(|t| (t.0.clone(), (file, k, e))));
                 if d.starts_with(b"BTX0") {
                     let first = set.textures.first().map_or("", |t| t.0.as_str());
-                    let name = format!("{k:04} {first}");
-                    let asset = Asset { kind: Kind::Texture, group: group.clone(), name, path: at.clone() };
+                    let (group, name) = match gallery {
+                        Some(_) => (gallery::shelf(path).0, Gallery::set_name(path, k, first, set.textures.len())),
+                        None => (group.clone(), format!("{k:04} {first}")),
+                    };
+                    let asset = Asset { kind: Kind::Texture, group, name, path: at.clone() };
                     out.assets.push((asset, Loc::Textures(file, k, e)));
                 }
             }
@@ -297,20 +290,6 @@ fn scan(rom: &Rom, file: usize, bw: bool, species: &[String]) -> Found {
         }
     }
     out
-}
-
-fn sprite_name(k: usize, species: &[String]) -> String {
-    let (id, slot) = (k / BW_SPRITE_STRIDE, k % BW_SPRITE_STRIDE);
-    let name = species.get(id).filter(|n| !n.is_empty()).cloned().unwrap_or_else(|| "?".into());
-    let side = if slot < 9 { "vorne" } else { "hinten" };
-    let what = match slot % 9 {
-        0 => "",
-        1 => " ♀",
-        2 => " (Teile)",
-        3 => " (Teile ♀)",
-        _ => " (Extra)",
-    };
-    format!("{id:03} {name} – {side}{what}")
 }
 
 fn list_sounds(
@@ -443,18 +422,23 @@ impl Source for NdsSource {
                 let set = TexSet::parse(files.get(e).context("texture set")?)?.context("no textures")?;
                 (0..set.textures.len()).map(|i| Ok(set.decode(i, set.guess_palette(i))?.0)).collect()
             }),
-            Loc::Image { file, member, palette } => {
-                let members = narc(self.rom.data(file))?;
-                let read = |i: usize| members.get(i).map(|m| decompress(m));
-                let image = read(member).context("image")?;
-                let mut out = Vec::new();
-                let sprite = self.assets[asset].group == "Pokémon-Sprites";
-                let sets = if sprite { vec![(palette, "Normal"), (palette.map(|p| p + 1), "Schillernd")] } else { vec![(palette, "Grafik")] };
-                for (p, name) in sets {
-                    let pal = p.and_then(read).and_then(|d| g2d::palette(&d).ok()).unwrap_or_default();
-                    out.push(g2d::image(&image, &pal, name, sprite)?);
+            Loc::Image { file, member, look } => {
+                let data = self.rom.data(file);
+                let members = narc(data).unwrap_or_else(|_| vec![data]);
+                let read = |i: usize| members.get(i).map(|m| decompress(m)).context("image");
+                let known = look.map(|(colors, layout)| -> Result<Vec<Texture>> {
+                    let tiles = g2d::Tiles::parse(&read(member)?)?;
+                    let draw = |(p, bank, name)| {
+                        let colors = g2d::palette(&*read(p)?)?;
+                        Ok(tiles.sheet(&colors, &vec![bank; tiles.count()], layout, name))
+                    };
+                    colors.sets().into_iter().map(draw).collect()
+                });
+                if let Some(Ok(t)) = known {
+                    return Ok(t);
                 }
-                Ok(out)
+                let bundle = g2d::Bundle::read(members.iter().map(|m| decompress(m)).enumerate());
+                Ok(bundle.pictures(member))
             }
             _ => bail!("not a texture"),
         }

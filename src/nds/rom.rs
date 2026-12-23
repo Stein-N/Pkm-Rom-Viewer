@@ -79,6 +79,62 @@ impl Rom {
     }
 }
 
+impl Rom {
+    /// The main program, unpacked.
+    pub fn program(&self) -> Result<Vec<u8>> {
+        let (at, base, size) = (self.map.u32_at(0x20)?, self.map.u32_at(0x28)?, self.map.u32_at(0x2C)?);
+        let d = self.map.sub(at as usize, size as usize)?;
+        // Marks the end of a list of addresses in the start-up code.
+        const MARK: [u8; 8] = [0x21, 0x06, 0xC0, 0xDE, 0xDE, 0xC0, 0x06, 0x21];
+        let mark = d.windows(8).position(|w| w == MARK || w[..4] == MARK[4..] && w[4..] == MARK[..4]);
+        let end = match mark.and_then(|m| d.u32_at(m.checked_sub(8)?).ok()) {
+            Some(end) if end > base => (end - base) as usize,
+            _ => return Ok(d.to_vec()),
+        };
+        unpack_backwards(d.get(..end).context("program")?)
+    }
+}
+
+/// Unpacks code, which is stored so that it can be unpacked in place, from
+/// its end to its start.
+fn unpack_backwards(d: &[u8]) -> Result<Vec<u8>> {
+    let foot = d.len().checked_sub(8).context("packed code")?;
+    let (head, extra) = (d.u32_at(foot)?, d.u32_at(foot + 4)? as usize);
+    if extra == 0 || extra > 32 << 20 {
+        return Ok(d.to_vec());
+    }
+    let stop = d.len().checked_sub(head as usize & 0xFF_FFFF).context("packed code")?;
+    let mut from = d.len().checked_sub(head as usize >> 24).context("packed code")?;
+    let mut out = d.to_vec();
+    out.resize(d.len() + extra, 0);
+    let mut to = out.len();
+    let mut take = |out: &[u8]| -> Result<usize> {
+        from = from.checked_sub(1).filter(|f| *f >= stop).context("packed code ends early")?;
+        Ok(out[from] as usize)
+    };
+    while to > stop {
+        let Ok(flags) = take(&out) else { break };
+        for bit in (0..8).rev() {
+            if to <= stop {
+                break;
+            }
+            if flags >> bit & 1 == 0 {
+                let Ok(b) = take(&out) else { break };
+                to -= 1;
+                out[to] = b as u8;
+                continue;
+            }
+            let (Ok(high), Ok(low)) = (take(&out), take(&out)) else { break };
+            let back = ((high & 15) << 8 | low) + 3;
+            for _ in 0..(high >> 4) + 3 {
+                to = to.checked_sub(1).context("packed code")?;
+                out[to] = *out.get(to + back).context("packed code")?;
+            }
+        }
+    }
+    Ok(out)
+}
+
 /// Splits a NARC into its member files.
 pub fn narc(d: &[u8]) -> Result<Vec<&[u8]>> {
     if !d.magic(b"NARC") {
