@@ -1,7 +1,8 @@
-//! Exports many models of a game at once.
+//! Exports many models or textures of a game at once.
 
 use crate::export;
-use crate::library::Source;
+use crate::library::{Kind, Source};
+use crate::scene::Texture;
 use anyhow::{Context, Result, bail};
 use rayon::prelude::*;
 use std::collections::{BTreeMap, HashSet};
@@ -22,29 +23,39 @@ pub struct Progress {
 pub struct Summary {
     /// The new folder holding the files
     pub dir: PathBuf,
+    /// Models or textures
     pub written: usize,
-    /// Models that could not be exported, with the reason
+    /// More than `written` if textures consist of several pictures
+    pub files: usize,
+    /// Models or textures that could not be exported, with the reason
     pub failed: Vec<(String, String)>,
     /// Hints of the exporter and the number of models they apply to
     pub notes: BTreeMap<String, usize>,
     pub cancelled: bool,
 }
 
-/// Writes each model as a GLB file into a new folder below `parent`.
-/// Models from several groups get a folder per group.
-pub fn export(source: &dyn Source, models: &[usize], parent: &Path, progress: &Progress) -> Result<Summary> {
+/// Files of one asset: what follows its own path, and the content. An empty
+/// string stands for the path itself.
+type Files = Vec<(String, Vec<u8>)>;
+
+/// Writes models as GLB and textures as PNG files into a new folder below
+/// `parent`. The assets are of one kind; those from several groups get a
+/// folder per group.
+pub fn export(source: &dyn Source, list: &[usize], parent: &Path, progress: &Progress) -> Result<Summary> {
     let assets = source.assets();
-    let groups: HashSet<&str> = models.iter().map(|&i| assets[i].group.as_str()).collect();
-    let name = match groups.iter().next() {
-        None => bail!("Keine Modelle ausgewählt"),
-        Some(g) if groups.len() == 1 => file_name(g),
-        Some(_) => "Modelle".into(),
+    let Some(&first) = list.first() else { bail!("Nichts ausgewählt") };
+    let textures = assets[first].kind == Kind::Texture;
+    let groups: HashSet<&str> = list.iter().map(|&i| assets[i].group.as_str()).collect();
+    let name = match groups.len() {
+        1 => file_name(&assets[first].group),
+        _ if textures => "Texturen".into(),
+        _ => "Modelle".into(),
     };
     let dir = new_folder(parent, &name)?;
 
     let mut used = HashSet::new();
     let mut jobs = Vec::new();
-    for &i in models {
+    for &i in list {
         let folder = if groups.len() > 1 { dir.join(file_name(&assets[i].group)) } else { dir.clone() };
         jobs.push((i, unique(&mut used, folder, &file_name(&assets[i].name))));
     }
@@ -52,28 +63,40 @@ pub fn export(source: &dyn Source, models: &[usize], parent: &Path, progress: &P
     let summary = Mutex::new(Summary { dir: dir.clone(), ..Default::default() });
     let fatal = Mutex::new(None);
     // Switch models take hundreds of megabytes each, so only a few at a time.
-    let threads = std::thread::available_parallelism().map_or(1, |n| n.get() / 2).clamp(1, 4);
+    let threads = std::thread::available_parallelism().map_or(1, |n| n.get() / 2).clamp(1, if textures { 8 } else { 4 });
     rayon::ThreadPoolBuilder::new().num_threads(threads).build()?.install(|| {
         jobs.par_iter().for_each(|(i, path)| {
             if progress.cancel.load(Relaxed) {
                 return;
             }
-            let node = path.file_stem().unwrap_or_default().to_string_lossy();
-            // One damaged model must not end the whole export.
-            let result = catch_unwind(AssertUnwindSafe(|| export::glb(&source.load_model(*i, 0)?, &node, source.unit())))
+            let convert = || -> Result<(Files, Vec<String>)> {
+                if textures {
+                    return Ok((pictures(source.load_textures(*i)?)?, Vec::new()));
+                }
+                let node = path.file_name().unwrap_or_default().to_string_lossy();
+                let out = export::glb(&source.load_model(*i, 0)?, &node, source.unit())?;
+                Ok((vec![(".glb".into(), out.glb)], out.notes))
+            };
+            // One damaged asset must not end the whole export.
+            let result = catch_unwind(AssertUnwindSafe(convert))
                 .unwrap_or_else(|_| Err(anyhow::anyhow!("beschädigt oder nicht unterstützt")));
             match result {
-                Ok(out) => {
-                    // A full disk or a missing folder would fail every time.
-                    if let Err(e) = write(path, &out.glb) {
-                        progress.cancel.store(true, Relaxed);
-                        fatal.lock().unwrap().get_or_insert(e);
-                        return;
+                Ok((files, notes)) => {
+                    for (end, data) in &files {
+                        let mut full = path.clone().into_os_string();
+                        full.push(end);
+                        // A full disk or a missing folder would fail every time.
+                        if let Err(e) = write(Path::new(&full), data) {
+                            progress.cancel.store(true, Relaxed);
+                            fatal.lock().unwrap().get_or_insert(e);
+                            return;
+                        }
+                        progress.bytes.fetch_add(data.len() as u64, Relaxed);
                     }
-                    progress.bytes.fetch_add(out.glb.len() as u64, Relaxed);
                     let mut s = summary.lock().unwrap();
                     s.written += 1;
-                    for n in out.notes {
+                    s.files += files.len();
+                    for n in notes {
                         *s.notes.entry(n).or_default() += 1;
                     }
                 }
@@ -91,11 +114,36 @@ pub fn export(source: &dyn Source, models: &[usize], parent: &Path, progress: &P
         }
     }
     if let Some(e) = fatal.into_inner().unwrap() {
-        return Err(e.context(format!("Export nach {} Modellen abgebrochen", summary.written)));
+        return Err(e.context(format!("Export nach {} {} abgebrochen", summary.written, if textures { "Texturen" } else { "Modellen" })));
     }
     summary.failed.sort();
-    summary.cancelled = summary.written + summary.failed.len() < models.len();
+    summary.cancelled = summary.written + summary.failed.len() < list.len();
     Ok(summary)
+}
+
+/// PNG files of a texture. A variant or two stand beside each other, larger
+/// sets get a folder.
+fn pictures(mut list: Vec<Texture>) -> Result<Files> {
+    if list.is_empty() {
+        bail!("enthält keine Bilder");
+    }
+    let count = list.len();
+    let mut used = HashSet::new();
+    let png = |t: &mut Texture| {
+        if t.is_invisible() {
+            t.make_opaque();
+        }
+        let end = match count {
+            1 => String::new(),
+            2 => format!(" – {}", file_name(&t.name)),
+            _ => format!("{}{}", std::path::MAIN_SEPARATOR, file_name(&t.name)),
+        };
+        let end = unique(&mut used, PathBuf::new(), &end.replace(std::path::MAIN_SEPARATOR, "/"));
+        let mut data = std::io::Cursor::new(Vec::new());
+        image::write_buffer_with_format(&mut data, &t.rgba, t.width, t.height, image::ExtendedColorType::Rgba8, image::ImageFormat::Png)?;
+        Ok((format!("{}.png", end.to_string_lossy()), data.into_inner()))
+    };
+    list.iter_mut().map(png).collect()
 }
 
 /// Leaves no half-written file under the final name.
@@ -125,10 +173,11 @@ fn new_folder(parent: &Path, name: &str) -> Result<PathBuf> {
     unreachable!()
 }
 
-/// Windows does not tell upper and lower case apart.
+/// Path without an extension that no other asset has. Windows does not tell
+/// upper and lower case apart.
 fn unique(used: &mut HashSet<String>, folder: PathBuf, name: &str) -> PathBuf {
     (1..)
-        .map(|n| folder.join(if n == 1 { format!("{name}.glb") } else { format!("{name} ({n}).glb") }))
+        .map(|n| folder.join(if n == 1 { name.to_owned() } else { format!("{name} ({n})") }))
         .find(|p| used.insert(p.to_string_lossy().to_lowercase()))
         .unwrap()
 }
@@ -181,8 +230,10 @@ mod tests {
                 }
             }
         }
-        fn load_textures(&self, _: usize) -> Result<Vec<Texture>> {
-            bail!("")
+        fn load_textures(&self, i: usize) -> Result<Vec<Texture>> {
+            // The name lists the pictures.
+            let picture = |n: &str| Texture { name: n.into(), width: 1, height: 1, rgba: vec![1, 2, 3, 0], format: String::new() };
+            Ok(self.0[i].name.split_whitespace().skip(1).map(picture).collect())
         }
         fn load_sound(&self, _: usize) -> Result<Sound> {
             bail!("")
@@ -230,6 +281,20 @@ mod tests {
         assert_eq!(s.dir, dir.join("Modelle"));
         assert_eq!(files(&s.dir), ["a", "b_c"]);
         assert_eq!(files(&s.dir.join("b_c")), ["x.glb"]);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn textures_become_pictures() {
+        let dir = folder("textures");
+        let mut source = fake(&[("Items", "Ball a"), ("Items", "Paar a b"), ("Items", "Menü a A c/d"), ("Items", "leer")]);
+        source.0.iter_mut().for_each(|a| a.kind = Kind::Texture);
+        let s = export(&source, &[0, 1, 2, 3], &dir, &Progress::default()).unwrap();
+        assert_eq!((s.written, s.files, s.failed.len()), (3, 6, 1));
+        assert_eq!(files(&s.dir), ["Ball a.png", "Menü a A c_d", "Paar a b – a.png", "Paar a b – b.png"]);
+        assert_eq!(files(&s.dir.join("Menü a A c_d")), ["A (2).png", "a.png", "c_d.png"]);
+        // Pictures without any opaque pixel would look empty.
+        assert_eq!(image::open(s.dir.join("Ball a.png")).unwrap().to_rgba8().into_raw(), [1, 2, 3, 255]);
         std::fs::remove_dir_all(dir).unwrap();
     }
 

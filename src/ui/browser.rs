@@ -21,11 +21,11 @@ pub struct Browser {
     rows: Vec<Row>,
     dirty: bool,
     reveal: bool,
-    /// Models ticked for export
+    /// Models and textures ticked for export
     pub marked: BTreeSet<usize>,
     /// Where a range of ticks starts
     anchor: Option<usize>,
-    /// Set in the frame in which the user asks to export these models
+    /// Set in the frame in which the user asks to export these
     pub export: Option<Vec<usize>>,
 }
 
@@ -106,8 +106,10 @@ impl Browser {
             self.rebuild(assets);
         }
 
-        if self.kind == Kind::Model {
-            self.export_bar(ui);
+        let ticks = matches!(self.kind, Kind::Model | Kind::Texture);
+        let what = if self.kind == Kind::Texture { "Texturen" } else { "Modelle" };
+        if ticks {
+            self.export_bar(ui, assets);
         }
 
         let mut picked = step;
@@ -128,16 +130,16 @@ impl Browser {
         ui.spacing_mut().item_spacing.y = 0.0;
         let mut toggled = None;
         let mut ticked = None;
-        // Models have a checkbox in front of the name.
-        let (group_indent, indent, mark_x) = if self.kind == Kind::Model { (36.0, 36.0, 31.0) } else { (14.0, 24.0, 0.0) };
+        // What can be exported has a checkbox in front of the name.
+        let (group_indent, indent, mark_x) = if ticks { (36.0, 36.0, 31.0) } else { (14.0, 24.0, 0.0) };
         area.show_rows(ui, height, self.rows.len(), |ui, range| {
             for row in &self.rows[range] {
                 match row {
                     Row::Group { name, items, open } => {
                         let r = theme::group_row(ui, *open, name, items.len(), group_indent);
-                        if self.kind == Kind::Model {
+                        if ticks {
                             let mark = self.mark(items);
-                            let hint = format!("Alle {} Modelle der Gruppe auswählen", items.len());
+                            let hint = format!("Alle {} {what} der Gruppe für den Export auswählen", items.len());
                             if theme::row_mark(ui, &r, mark_x, mark, name).on_hover_text(hint).clicked() {
                                 ticked = Some((items.clone(), mark != Mark::All));
                             }
@@ -148,7 +150,7 @@ impl Browser {
                     }
                     Row::Asset(i) => {
                         let r = theme::row(ui, self.selected == Some(*i), &assets[*i].name, "", indent);
-                        if self.kind == Kind::Model {
+                        if ticks {
                             let mark = self.mark(&[*i]);
                             let hint = "Für den Export auswählen, mit Umschalt bis hierher";
                             if theme::row_mark(ui, &r, mark_x, mark, &assets[*i].name).on_hover_text(hint).clicked() {
@@ -202,24 +204,28 @@ impl Browser {
         rows.iter().filter_map(|r| if let Row::Asset(i) = r { Some(*i) } else { None }).collect()
     }
 
-    /// Below the list, as long as something is ticked.
-    fn export_bar(&mut self, ui: &mut Ui) {
-        if self.marked.is_empty() {
+    /// Below the list, as long as something of this kind is ticked.
+    fn export_bar(&mut self, ui: &mut Ui, assets: &[Asset]) {
+        let kind = self.kind;
+        let list: Vec<usize> = self.marked.iter().copied().filter(|&i| assets[i].kind == kind).collect();
+        if list.is_empty() {
             return;
         }
         let frame = egui::Frame::new().inner_margin(egui::Margin { top: 10, ..Default::default() });
         egui::Panel::bottom("export").show_separator_line(false).frame(frame).show(ui, |ui| {
             ui.horizontal(|ui| {
-                let n = self.marked.len();
-                let text = if n == 1 { "1 Modell exportieren …".into() } else { format!("{n} Modelle exportieren …") };
+                let (one, many, hint) = match kind {
+                    Kind::Texture => ("Textur", "Texturen", "Schreibt jede Textur als PNG-Datei in einen neuen Ordner"),
+                    _ => ("Modell", "Modelle", "Schreibt jedes Modell als GLB-Datei in einen neuen Ordner"),
+                };
+                let text = format!("{} {} exportieren …", list.len(), if list.len() == 1 { one } else { many });
                 let size = egui::vec2(ui.available_width() - 90.0, 30.0);
-                let hint = "Schreibt jedes Modell als GLB-Datei in einen neuen Ordner";
                 if ui.add(egui::Button::new(text).fill(theme::ACCENT_DIM).min_size(size)).on_hover_text(hint).clicked() {
-                    self.export = Some(self.marked.iter().copied().collect());
+                    self.export = Some(list);
                 }
                 let size = egui::vec2(ui.available_width(), 30.0);
                 if ui.add(egui::Button::new("Aufheben").min_size(size)).on_hover_text("Auswahl aufheben").clicked() {
-                    self.marked.clear();
+                    self.marked.retain(|&i| assets[i].kind != kind);
                 }
             });
         });
@@ -324,6 +330,24 @@ mod tests {
         // The export button sits at the bottom of the panel.
         d.click(pos2(100.0, 580.0), &mut |ui: &mut Ui| picked.extend(b.show(ui, &assets)));
         assert_eq!(b.export, Some(vec![0]));
+    }
+
+    #[test]
+    fn models_and_textures_are_exported_apart() {
+        let mut assets = assets();
+        assets.push(Asset { kind: Kind::Texture, group: "Items".into(), name: "Ball".into(), path: "t".into() });
+        let mut b = Browser::new(&assets);
+        b.marked.insert(0);
+        b.kind = Kind::Texture;
+        let mut d = Driver::new();
+        let mut ui = |ui: &mut Ui| _ = b.show(ui, &assets);
+        // The box of the category, then the button below the list
+        d.click(pos2(31.0, 95.0), &mut ui);
+        d.click(pos2(100.0, 580.0), &mut ui);
+        assert_eq!(b.export, Some(vec![4]));
+        // Clearing the textures leaves the models ticked.
+        d.click(pos2(370.0, 580.0), &mut |ui: &mut Ui| _ = b.show(ui, &assets));
+        assert_eq!(b.marked, BTreeSet::from([0]));
     }
 
     #[test]

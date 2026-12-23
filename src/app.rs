@@ -71,6 +71,7 @@ struct Game {
 
 /// An export of many models, independent of what is being viewed.
 struct Batch {
+    kind: Kind,
     total: usize,
     progress: Arc<Progress>,
     rx: Receiver<Result<Summary, String>>,
@@ -204,20 +205,21 @@ impl App {
         });
     }
 
-    fn export_many(&mut self, ctx: &egui::Context, models: Vec<usize>, folder: Option<PathBuf>) {
+    fn export_many(&mut self, ctx: &egui::Context, list: Vec<usize>, folder: Option<PathBuf>) {
         let Some(source) = self.game.as_ref().map(|g| g.source.clone()) else { return };
         if self.batch.as_ref().is_some_and(|b| b.result.is_none()) {
             self.toast = Some(("Es läuft bereits ein Export.".into(), true, Instant::now()));
             return;
         }
-        let title = format!("Zielordner für {} Modelle wählen", models.len());
+        let Some(kind) = list.first().map(|&i| source.assets()[i].kind) else { return };
+        let title = format!("Zielordner für {} wählen", amount(kind, list.len()));
         let Some(folder) = folder.or_else(|| rfd::FileDialog::new().set_title(title).pick_folder()) else { return };
         let progress = Arc::new(Progress::default());
         let (tx, rx) = channel();
-        self.batch = Some(Batch { total: models.len(), progress: progress.clone(), rx, result: None });
+        self.batch = Some(Batch { kind, total: list.len(), progress: progress.clone(), rx, result: None });
         let ctx = ctx.clone();
         std::thread::spawn(move || {
-            let result = batch::export(&*source, &models, &folder, &progress);
+            let result = batch::export(&*source, &list, &folder, &progress);
             let _ = tx.send(result.map_err(|e| format!("{e:#}")));
             ctx.request_repaint();
         });
@@ -237,7 +239,7 @@ impl App {
                 ui.horizontal(|ui| {
                     let (done, stop) = (b.progress.done.load(Relaxed), b.progress.cancel.load(Relaxed));
                     let size = b.progress.bytes.load(Relaxed) as f32 / 1e6;
-                    let verb = if stop { "Wird abgebrochen" } else { "Modelle werden exportiert" };
+                    let verb = if stop { "Wird abgebrochen" } else if b.kind == Kind::Texture { "Texturen werden exportiert" } else { "Modelle werden exportiert" };
                     ui.label(format!("{verb} … {done} von {}  ·  {size:.1} MB", b.total));
                     let width = (ui.available_width() - 110.0).max(60.0);
                     ui.add(egui::ProgressBar::new(done as f32 / b.total.max(1) as f32).desired_width(width).desired_height(8.0));
@@ -250,7 +252,7 @@ impl App {
             Some(result) => {
                 ui.horizontal(|ui| {
                     match result {
-                        Ok(s) => ui.label(outcome(s, b.total)),
+                        Ok(s) => ui.label(outcome(s, b.kind, b.total)),
                         Err(e) => ui.colored_label(theme::ERROR, e),
                     };
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -270,7 +272,7 @@ impl App {
                             ui.colored_label(theme::ERROR, format!("{name}: {why}"));
                         }
                         for (note, n) in &s.notes {
-                            let models = if *n == 1 { "1 Modell".into() } else { format!("{n} Modelle") };
+                            let models = amount(b.kind, *n);
                             ui.label(theme::muted(format!("Hinweis ({models}): {note}")));
                         }
                     });
@@ -302,11 +304,13 @@ impl App {
                 self.apply_selection(ctx);
                 if let Some((group, folder)) = self.args.export.take() {
                     let Some(g) = &mut self.game else { continue };
-                    let assets = g.source.assets().iter().enumerate();
-                    let models: Vec<_> =
-                        assets.filter(|(_, a)| a.kind == Kind::Model && a.group == group).map(|(i, _)| i).collect();
-                    g.browser.marked.extend(&models);
-                    self.export_many(ctx, models, Some(folder));
+                    let of = |kind| -> Vec<usize> {
+                        let assets = g.source.assets().iter().enumerate();
+                        assets.filter(|(_, a)| a.kind == kind && a.group == group).map(|(i, _)| i).collect()
+                    };
+                    let list = Some(of(Kind::Model)).filter(|l| !l.is_empty()).unwrap_or_else(|| of(Kind::Texture));
+                    g.browser.marked.extend(&list);
+                    self.export_many(ctx, list, Some(folder));
                 }
                 continue;
             }
@@ -548,10 +552,22 @@ impl eframe::App for App {
     }
 }
 
-fn outcome(s: &Summary, total: usize) -> String {
+/// "1 Modell", "12 Texturen"
+fn amount(kind: Kind, n: usize) -> String {
+    match (kind, n) {
+        (Kind::Texture, 1) => "1 Textur".into(),
+        (Kind::Texture, _) => format!("{n} Texturen"),
+        (_, 1) => "1 Modell".into(),
+        _ => format!("{n} Modelle"),
+    }
+}
+
+fn outcome(s: &Summary, kind: Kind, total: usize) -> String {
     let head = if s.cancelled { "Export abgebrochen" } else { "Export fertig" };
     let failed = if s.failed.is_empty() { String::new() } else { format!(", {} fehlgeschlagen", s.failed.len()) };
-    format!("{head}: {} von {total} Modellen gespeichert{failed}", s.written)
+    let what = if kind == Kind::Texture { "Texturen" } else { "Modellen" };
+    let files = if s.files > s.written { format!(" als {} Bilder", s.files) } else { String::new() };
+    format!("{head}: {} von {total} {what}{files} gespeichert{failed}", s.written)
 }
 
 fn open_folder(dir: &Path) {

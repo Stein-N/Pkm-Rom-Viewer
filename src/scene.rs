@@ -15,6 +15,18 @@ pub struct Texture {
     pub format: String,
 }
 
+impl Texture {
+    /// Some textures keep data for the game in their alpha channel or nothing
+    /// at all.
+    pub fn is_invisible(&self) -> bool {
+        self.rgba.as_chunks::<4>().0.iter().all(|p| p[3] == 0)
+    }
+
+    pub fn make_opaque(&mut self) {
+        self.rgba.as_chunks_mut::<4>().0.iter_mut().for_each(|p| p[3] = 255);
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
 pub enum Wrap {
     #[default]

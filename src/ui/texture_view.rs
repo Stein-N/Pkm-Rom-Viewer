@@ -22,11 +22,6 @@ pub struct TextureView {
     smooth: bool,
 }
 
-/// Some textures keep data for the game in their alpha channel or none at all.
-fn invisible(t: &Texture) -> bool {
-    t.rgba.as_chunks::<4>().0.iter().all(|p| p[3] == 0)
-}
-
 /// Half the size. Transparent pixels do not bleed their color.
 fn halve(t: &Texture) -> Texture {
     let (w, h) = ((t.width / 2).max(1), (t.height / 2).max(1));
@@ -87,8 +82,8 @@ impl TextureView {
     /// The texture as it is shown.
     fn look(&self, t: &Texture) -> Texture {
         let mut t = t.clone();
-        if !self.alpha || invisible(&t) {
-            t.rgba.as_chunks_mut::<4>().0.iter_mut().for_each(|p| p[3] = 255);
+        if !self.alpha || t.is_invisible() {
+            t.make_opaque();
         }
         t
     }
@@ -126,7 +121,7 @@ impl TextureView {
                 self.refresh(ui.ctx());
             }
         });
-        if invisible(&self.textures[self.selected]) {
+        if self.textures[self.selected].is_invisible() {
             ui.label(theme::muted("Im Spiel vollständig durchsichtig, hier deckend gezeigt"));
         }
         if ui.button("Als PNG speichern").clicked() {

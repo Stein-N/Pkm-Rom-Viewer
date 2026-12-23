@@ -51,6 +51,14 @@ Grafik zuordnet.
 - „Geglättet“ schaltet zwischen weichen Übergängen und harten Pixeln um.
 - Texturen ohne jede Deckkraft zeigt der Viewer deckend und weist darauf hin.
 
+### Texturen exportieren
+
+Das Kästchen vor einer Kategorie wählt alle ihre Texturen, einzelne lassen sich
+wie bei den Modellen dazu- oder abwählen. „… Texturen exportieren“ unter der
+Liste schreibt sie als PNG-Dateien in einen neuen Unterordner, bei mehreren
+Kategorien mit einem Ordner je Kategorie. Einträge mit mehr als zwei Bildern,
+etwa Menüs oder Kartensätze, bekommen einen eigenen Ordner.
+
 ## Starten
 
 ```powershell
