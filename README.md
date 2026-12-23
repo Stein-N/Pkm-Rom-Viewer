@@ -44,6 +44,8 @@ Grafik zuordnet.
   Farben, etwa einige Bänder.
 - Karmesin: Normal-Maps erhalten ihren Blaukanal zurück, Lichtkarten werden so
   weit abgedunkelt, dass ihre Abstufungen sichtbar sind.
+- Karmesin: Items ohne eigenes Bild stehen unter „Items · Nicht im Spiel“. Das
+  graue Pokéball-Zeichen ist der Platzhalter des Spiels.
 - „Geglättet“ schaltet zwischen weichen Übergängen und harten Pixeln um.
 - Texturen ohne jede Deckkraft zeigt der Viewer deckend und weist darauf hin.
 

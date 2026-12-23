@@ -706,6 +706,30 @@ fn main() -> Result<()> {
             }).collect();
             lines.iter().for_each(|l| println!("{l}"));
         }
+        // tr-items <game>: items by picture; which ones only have a placeholder
+        "tr-items" => {
+            let dir = Path::new(arg(1)?);
+            let fs = Trpfs::open(&pkm_rom_viewer::switch::source::SwitchSource::find_arc(dir).context("arc")?)?;
+            let names = pkm_rom_viewer::text::lines(&fs.read("message/dat/German/common/itemname.dat")?)?;
+            let picture = |i: usize| fs.read(&format!("appli/tex/icon_item/item_{i:04}/item_{i:04}.bntx")).ok();
+            let pixels = |d: &[u8]| pkm_rom_viewer::switch::bntx::raw(d).map(|r| r.data).unwrap_or_default();
+            let t = Instant::now();
+            let empty = pixels(&picture(0).context("item 0")?);
+            let blank: Vec<bool> = (0..names.len()).map(|i| picture(i).is_none_or(|d| pixels(&d) == empty)).collect();
+            println!("{} names, {} without a picture, {:?}", names.len(), blank.iter().filter(|b| **b).count(), t.elapsed());
+            let data = fs.read("world/data/item/itemdata/itemdata_array.bin")?;
+            let (mut listed, mut other, mut bad) = (0, Vec::new(), Vec::new());
+            for t in flat::root(&data)?.vec(0).tables() {
+                let id = t.u32(0, 0) as usize;
+                let icon = t.str(2).unwrap_or("-").to_owned();
+                let own: Option<usize> = icon.trim_start_matches("item_").parse().ok();
+                listed += 1;
+                let name = names.get(id).cloned().unwrap_or_default();
+                if own != Some(id) { other.push(format!("{id} {name} -> {icon}")); }
+                if blank.get(id) == Some(&true) { bad.push(format!("{id} {name} -> {icon}{}", if own.is_some_and(|o| blank.get(o) == Some(&false)) { " HAS PICTURE" } else { "" })); }
+            }
+            println!("listed {listed}\nother picture {}: {:?}\nlisted but blank {}: {:?}", other.len(), &other[..other.len().min(80)], bad.len(), &bad[..bad.len().min(120)]);
+        }
         // tr-packs <arc>: names and sizes of all packs
         "tr-packs" => {
             let fs = Trpfs::open(Path::new(arg(1)?))?;

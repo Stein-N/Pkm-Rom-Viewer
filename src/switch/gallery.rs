@@ -1,8 +1,9 @@
 //! Finds and sorts the textures of a Trinity game.
 
-use super::{bntx, trpfs::Trpfs};
+use super::{bntx, flat, trpfs::Trpfs};
 use crate::cast::readable;
 use crate::text;
+use anyhow::Result;
 use rayon::prelude::*;
 use std::collections::BTreeSet;
 
@@ -116,6 +117,38 @@ fn numbered(pattern: &[String]) -> impl Iterator<Item = String> {
     })
 }
 
+const ITEM_PICTURES: &str = "appli/tex/icon_item/";
+
+fn item_picture(id: usize) -> String {
+    format!("{ITEM_PICTURES}item_{id:04}/item_{id:04}.bntx")
+}
+
+/// Pairs of item and number of its picture, for all items of the game.
+fn item_table(fs: &Trpfs) -> Result<Vec<(usize, usize)>> {
+    let data = fs.read("world/data/item/itemdata/itemdata_array.bin")?;
+    let row = |t: flat::Table| Some((t.u32(0, 0) as usize, t.str(2)?.strip_prefix("item_")?.parse().ok()?));
+    Ok(flat::root(&data)?.vec(0).tables().filter_map(row).collect())
+}
+
+/// Category, name and path of every item picture. Many items, such as
+/// machines, use the picture of another one. Numbers of items that are not in
+/// the game have a placeholder.
+fn arrange_items(
+    names: &[String], table: &[(usize, usize)], pictures: &BTreeSet<usize>, blank: impl Fn(usize) -> bool,
+) -> Vec<(String, String, String)> {
+    let label = |id: usize| match names.get(id).filter(|n| readable(n)) {
+        Some(n) => format!("{id:04} {n}"),
+        None => format!("item_{id:04}"),
+    };
+    let mut rows: Vec<(&str, usize, usize)> = Vec::new();
+    let known = |id: usize| names.get(id).is_some_and(|n| readable(n));
+    rows.extend(table.iter().filter(|(id, p)| known(*id) && pictures.contains(p)).map(|&(id, p)| ("Items", id, p)));
+    let shown: BTreeSet<usize> = rows.iter().flat_map(|r| [r.1, r.2]).collect();
+    rows.extend(pictures.difference(&shown).map(|&p| (if blank(p) { "Items · Nicht im Spiel" } else { "Items · Weitere" }, p, p)));
+    rows.sort();
+    rows.into_iter().map(|(group, id, p)| (group.to_owned(), label(id), item_picture(p))).collect()
+}
+
 /// Names of what the pictures show.
 #[derive(Default)]
 pub struct Names {
@@ -133,6 +166,18 @@ impl Names {
         Self { species, items: list("itemname"), moves: list("wazaname") }
     }
 
+    /// Takes the item pictures out of `textures` and sorts them.
+    pub fn items(&self, fs: &Trpfs, textures: &mut Vec<String>) -> Vec<(String, String, String)> {
+        let number = |p: &str| p.strip_prefix(ITEM_PICTURES)?.split_once('/')?.0.strip_prefix("item_")?.parse().ok();
+        let pictures: BTreeSet<usize> = textures.iter().filter_map(|p| number(p)).collect();
+        textures.retain(|p| number(p).is_none());
+        let table = item_table(fs).unwrap_or_default();
+        let pixels = |id: usize| Some(bntx::raw(&fs.read(&item_picture(id)).ok()?).ok()?.data);
+        // The first number stands for no item at all.
+        let placeholder = pixels(0);
+        arrange_items(&self.items, &table, &pictures, |p| placeholder.is_some() && pixels(p) == placeholder)
+    }
+
     /// Category and name of a texture.
     pub fn describe(&self, path: &str) -> (String, String) {
         let (_, stem) = split(path);
@@ -148,7 +193,6 @@ impl Names {
             numbered(list).map(|n| n + &rest.unwrap_or_default())
         };
         let (group, name) = match parts[..] {
-            ["appli", "tex", "icon_item", ..] => ("Items", numbered(&self.items)),
             ["appli", "tex", "waza_thum", ..] => ("Overlay · Attacken", numbered(&self.moves)),
             ["appli", "tex", folder, ..] => {
                 let has = |words: &[&str]| words.iter().any(|w| folder.contains(w));
@@ -222,14 +266,29 @@ mod tests {
     }
 
     #[test]
+    fn items_use_the_picture_from_the_table() {
+        let names: Vec<String> = ["Kein Item", "Meisterball", "TM001", "Lavakeks", "TM002", "Karte"].map(str::to_owned).into();
+        // Both machines share picture 4, 3 is not in the game, 5 has an unused picture.
+        let list = arrange_items(&names, &[(1, 1), (2, 4), (4, 4)], &(0..6).collect(), |p| [0, 3].contains(&p));
+        let list: Vec<_> = list.iter().map(|(g, n, p)| (&g[..], &n[..], &p[ITEM_PICTURES.len()..][..9])).collect();
+        assert_eq!(list, [
+            ("Items", "0001 Meisterball", "item_0001"),
+            ("Items", "0002 TM001", "item_0004"),
+            ("Items", "0004 TM002", "item_0004"),
+            ("Items · Nicht im Spiel", "0000 Kein Item", "item_0000"),
+            ("Items · Nicht im Spiel", "0003 Lavakeks", "item_0003"),
+            ("Items · Weitere", "0005 Karte", "item_0005"),
+        ]);
+    }
+
+    #[test]
     fn textures_are_sorted_by_use_and_map() {
         let n = Names {
             species: vec!["Ei".into(), "Bisasam".into()],
-            items: vec!["-".into(), "Meisterball".into()],
+            items: Vec::new(),
             moves: Vec::new(),
         };
         let of = |p: &str| { let (g, n) = n.describe(p); format!("{g}: {n}") };
-        assert_eq!(of("appli/tex/icon_item/item_0001/item_0001.bntx"), "Items: 0001 Meisterball");
         assert_eq!(of("pokemon/data/pm0001/pm0001_00_00/icon/pm0001_00_00_00.bntx"), "Pokémon-Icons: 0001 Bisasam");
         assert_eq!(of("pokemon/data/pm0001/pm0001_00_00/pm0001_00_00_body_a_alb.bntx"), "Pokémon · Farbe: 0001 Bisasam · body_a_alb");
         assert_eq!(of("chara/share/x_nrm/x_nrm.bntx"), "Trainer & Figuren · Normal-Maps: x_nrm");

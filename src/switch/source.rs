@@ -131,8 +131,9 @@ impl SwitchSource {
         // The shared body skeletons have a model file but no geometry.
         let mut models: Vec<String> = models.into_iter().filter(|m| !m.contains("c_base/model/")).collect();
         models.sort();
-        let textures = gallery::with_siblings(&fs, &textures);
+        let mut textures = gallery::with_siblings(&fs, &textures);
         let names = Names::read(&fs, names);
+        let items = names.items(&fs, &mut textures);
         for (kind, list) in [(Kind::Model, models), (Kind::Texture, textures)] {
             for path in list {
                 let (group, mut name) =
@@ -143,6 +144,7 @@ impl SwitchSource {
                 assets.push(Asset { kind, group, name, path });
             }
         }
+        assets.extend(items.into_iter().map(|(group, name, path)| Asset { kind: Kind::Texture, group, name, path }));
         if PLAYER_LOOKS.iter().all(|(_, parts)| parts.iter().all(|p| fs.contains(&player_part(p)))) {
             for (i, (name, _)) in PLAYER_MOTIONS.iter().enumerate() {
                 let (group, name) = ("Spielfigur & Kleidung".into(), format!("Spielfigur · {name}"));
