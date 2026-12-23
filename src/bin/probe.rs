@@ -681,6 +681,20 @@ fn main() -> Result<()> {
                 std::fs::write(Path::new(arg(2)?).join(spec.replace(['/', '#'], "_")), g.get(member.parse()?))?;
             }
         }
+        // ctr-code <rom> <out folder>: the program and the German texts
+        "ctr-code" => {
+            let rom = n3ds::rom::Rom::open(Path::new(arg(1)?))?;
+            let out = Path::new(arg(2)?);
+            std::fs::write(out.join("code.bin"), rom.program()?)?;
+            for path in ["a/0/7/6", "a/0/7/3"] {
+                let g = n3ds::rom::Garc::parse(rom.data(rom.find(path).context("texts")?))?;
+                for i in 0..g.members.len() {
+                    let Ok(l) = pkm_rom_viewer::text::lines(&g.get(i)) else { continue };
+                    println!("{path} {i} {} {:?}", l.len(), l.iter().take(4).map(|t| t.chars().take(20).collect::<String>()).collect::<Vec<_>>());
+                    if l.get(1).is_some_and(|n| n == "Meisterball") { std::fs::write(out.join(format!("items_{i}.txt")), l.join("\n"))?; }
+                }
+            }
+        }
         // ctr-magic <rom>: kinds of archive members of a 3DS game
         "ctr-magic" => {
             use rayon::prelude::*;

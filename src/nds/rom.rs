@@ -97,7 +97,7 @@ impl Rom {
 
 /// Unpacks code, which is stored so that it can be unpacked in place, from
 /// its end to its start.
-fn unpack_backwards(d: &[u8]) -> Result<Vec<u8>> {
+pub fn unpack_backwards(d: &[u8]) -> Result<Vec<u8>> {
     let foot = d.len().checked_sub(8).context("packed code")?;
     let (head, extra) = (d.u32_at(foot)?, d.u32_at(foot + 4)? as usize);
     if extra == 0 || extra > 32 << 20 {

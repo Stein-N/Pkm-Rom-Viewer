@@ -2,7 +2,7 @@
 //! Game Freak's GARC archives. Only decrypted dumps can be read.
 
 use crate::bytes::Bytes;
-use crate::nds::rom::decompress;
+use crate::nds::rom::{decompress, unpack_backwards};
 use anyhow::{Context, Result, bail};
 use memmap2::Mmap;
 use std::borrow::Cow;
@@ -48,6 +48,16 @@ impl Rom {
         self.files.get(i).and_then(|f| self.map.get(f.start..f.start + f.len)).unwrap_or(&[])
     }
 
+    /// The main program, unpacked.
+    pub fn program(&self) -> Result<Vec<u8>> {
+        let d: &[u8] = &self.map;
+        let base = ncch_offset(d)?;
+        let (at, size) = exefs_file(d, base, ".code").context("no program")?;
+        let code = d.sub(at, size)?;
+        // The extended header says whether it is packed.
+        if d.u8_at(base + 0x200 + 0x0D)? & 1 != 0 { unpack_backwards(code) } else { Ok(code.to_vec()) }
+    }
+
     pub fn find(&self, path: &str) -> Option<usize> {
         self.files.iter().position(|f| f.path == path)
     }
@@ -74,11 +84,16 @@ fn ncch_offset(d: &[u8]) -> Result<usize> {
     bail!("Keine 3DS-ROM")
 }
 
+/// Position and size of a system file.
+fn exefs_file(d: &[u8], base: usize, name: &str) -> Option<(usize, usize)> {
+    let exefs = base + d.u32_at(base + 0x1A0).ok()? as usize * UNIT;
+    let entry = (0..10).map(|i| exefs + 16 * i).find(|&e| d.fixed_str(e, 8).is_ok_and(|n| n == name))?;
+    Some((exefs + UNIT + d.u32_at(entry + 8).ok()? as usize, d.u32_at(entry + 12).ok()? as usize))
+}
+
 /// Reads the title from the SMDH icon, preferring German.
 fn exefs_title(d: &[u8], base: usize) -> Option<String> {
-    let exefs = base + d.u32_at(base + 0x1A0).ok()? as usize * UNIT;
-    let entry = (0..10).map(|i| exefs + 16 * i).find(|&e| d.fixed_str(e, 8).is_ok_and(|n| n == "icon"))?;
-    let icon = exefs + UNIT + d.u32_at(entry + 8).ok()? as usize;
+    let (icon, _) = exefs_file(d, base, "icon")?;
     if d.get(icon..icon + 4)? != b"SMDH" {
         return None;
     }

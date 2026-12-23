@@ -43,6 +43,41 @@ const MENU_ARCHIVES: [(&str, &str); 6] = [
     ("a/0/1/8", "Overlay · PokéMonAmi"),
 ];
 
+pub const ITEMS: &str = "a/0/9/2";
+
+/// The program lists the picture of every item. The table is found by its
+/// start: a picture for "no item", then the first ones in order.
+fn item_table(program: &[u8], items: usize, pictures: usize) -> Option<Vec<usize>> {
+    const KNOWN: usize = 17;
+    let word = |d: &[u8]| u32::from_le_bytes([d[0], d[1], d[2], d[3]]) as usize;
+    let start: Vec<u8> = (0..KNOWN as u32).flat_map(u32::to_le_bytes).collect();
+    let mut at = 4;
+    while let Some(d) = program.get(at - 4..at - 4 + 4 * items) {
+        if d[4..].starts_with(&start) {
+            let table: Vec<usize> = d.chunks_exact(4).map(word).collect();
+            if table.iter().all(|p| *p < pictures) {
+                return Some(table);
+            }
+        }
+        at += 4;
+    }
+    None
+}
+
+/// Category, name and number of each item picture. Several items may share a
+/// picture, which is then listed for all of them.
+pub fn items(program: &[u8], names: &[String], pictures: usize) -> Option<Vec<(&'static str, String, usize)>> {
+    let table = item_table(program, names.len(), pictures)?;
+    let nothing = table[0];
+    // Items without a picture point to the first one, a ball.
+    let shown = |(id, p): &(usize, usize)| readable(&names[*id]) && *id > 0 && *p != nothing && (*p > 0 || *id == 1);
+    let rows: Vec<(usize, usize)> = table.into_iter().enumerate().filter(shown).collect();
+    let used: std::collections::HashSet<usize> = rows.iter().map(|r| r.1).collect();
+    let mut out: Vec<_> = rows.into_iter().map(|(id, p)| ("Items", format!("{id:04} {}", names[id]), p)).collect();
+    out.extend((0..pictures).filter(|p| !used.contains(p)).map(|p| ("Items · Weitere", format!("Bild {p:04}"), p)));
+    Some(out)
+}
+
 pub fn picture(path: &str, member: usize, species: &[String]) -> (String, String) {
     let Some((_, group, label)) = PICTURES.iter().find(|p| p.0 == path) else {
         return ("Overlay · Weitere".into(), format!("Bild {} · {member:04}", &path[path.len().min(2)..]));
@@ -86,6 +121,22 @@ mod tests {
         assert_eq!(menu("a/0/3/3", "contest01_start"), "Overlay · Wettbewerb");
         assert_eq!(menu("a/1/7/9", "friend_safari_lower"), "Overlay · PSS & Online");
         assert_eq!(menu("a/0/6/1", "bag"), "Overlay · Menüs");
+    }
+
+    #[test]
+    fn items_get_the_picture_of_the_table() {
+        // Twenty items: none, 17 in order, one sharing a picture, one without
+        let mut table: Vec<u32> = vec![19];
+        table.extend(0..17);
+        table.extend([3, 0]);
+        let program: Vec<u8> = [7u32, 0].iter().chain(&table).flat_map(|v| v.to_le_bytes()).collect();
+        let names: Vec<String> = (0..20).map(|i| format!("Name {i}")).collect();
+        let list = items(&program, &names, 20).unwrap();
+        assert_eq!(list[0], ("Items", "0001 Name 1".into(), 0));
+        assert_eq!(list[17], ("Items", "0018 Name 18".into(), 3));
+        assert_eq!(list[18], ("Items · Weitere", "Bild 0017".into(), 17));
+        assert_eq!(list.len(), 18 + 3);
+        assert!(items(&program, &names, 10).is_none());
     }
 
     #[test]

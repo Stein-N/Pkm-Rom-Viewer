@@ -88,6 +88,7 @@ impl N3dsSource {
         }
         if oras {
             name_characters(&mut assets, &trainers(&rom));
+            name_items(&rom, &mut assets, &mut locs);
         }
         let atlas = if oras { Atlas::read(&rom).ok() } else { None };
         for e in atlas.iter().flat_map(Atlas::entries) {
@@ -310,14 +311,35 @@ fn name_characters(assets: &mut [Asset], cast: &Cast) {
     }
 }
 
+/// Replaces the numbered item pictures by one entry for each item. They stay
+/// as they are if the names or the table are missing.
+fn name_items(rom: &Rom, assets: &mut Vec<Asset>, locs: &mut Vec<Loc>) {
+    let Some(file) = rom.find(gallery::ITEMS) else { return };
+    let named = text_lists(rom).find(|l| l.len() > 700 && ["Meisterball", "Master Ball"].contains(&l[1].as_str()));
+    let count = Garc::parse(rom.data(file)).map_or(0, |g| g.members.len());
+    let (Some(names), Ok(program)) = (named, rom.program()) else { return };
+    let Some(items) = gallery::items(&program, &names, count) else { return };
+    let old = |l: &Loc| matches!(l, Loc::Picture(f, _) if *f == file);
+    let mut keep = locs.iter().map(|l| !old(l)).collect::<Vec<_>>().into_iter();
+    assets.retain(|_| keep.next().unwrap_or(true));
+    locs.retain(|l| !old(l));
+    for (group, name, p) in items {
+        assets.push(Asset { kind: Kind::Texture, group: group.into(), name, path: format!("{}#{p}", gallery::ITEMS) });
+        locs.push(Loc::Picture(file, p));
+    }
+}
+
+/// All texts. There is one archive per language; German comes first if it is
+/// present.
+fn text_lists(rom: &Rom) -> impl Iterator<Item = Vec<String>> {
+    ["a/0/7/6", "a/0/7/3"].iter().filter_map(|p| rom.find(p)).flat_map(|f| {
+        let g = Garc::parse(rom.data(f)).ok();
+        (0..g.as_ref().map_or(0, |g| g.members.len())).filter_map(move |i| text::lines(&g.as_ref()?.get(i)).ok())
+    })
+}
+
 fn species_names(rom: &Rom) -> Vec<String> {
-    // One text archive per language; German comes first if it is present.
-    let lists = ["a/0/7/6", "a/0/7/3"].iter().filter_map(|p| rom.find(p));
-    lists
-        .flat_map(|f| {
-            let g = Garc::parse(rom.data(f)).ok();
-            (0..g.as_ref().map_or(0, |g| g.members.len())).filter_map(move |i| text::lines(&g.as_ref()?.get(i)).ok())
-        })
+    text_lists(rom)
         .find(|l| l.len() > 700 && matches!((l[1].as_str(), l[2].as_str()), ("Bisasam", "Bisaknosp") | ("Bulbasaur", "Ivysaur")))
         .unwrap_or_default()
 }

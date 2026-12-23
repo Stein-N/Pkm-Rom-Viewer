@@ -42,6 +42,8 @@ Grafik zuordnet.
   Kacheln stehen am Ende. Welche Farben zu einer Menügrafik gehören, steht nur
   im Programm. Der Viewer schätzt das, einzelne Grafiken haben deshalb falsche
   Farben, etwa einige Bänder.
+- Omega Rubin: Items tragen ihre deutschen Namen. Pokémon-Icons und Trainer
+  haben nur Nummern.
 - Karmesin: Normal-Maps erhalten ihren Blaukanal zurück, Lichtkarten werden so
   weit abgedunkelt, dass ihre Abstufungen sichtbar sind.
 - Karmesin: Items ohne eigenes Bild stehen unter „Items · Nicht im Spiel“. Das
