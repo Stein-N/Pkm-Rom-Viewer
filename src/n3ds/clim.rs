@@ -65,7 +65,8 @@ fn unpack(d: &[u8]) -> Option<Vec<u8>> {
     }
     let mut out = Vec::with_capacity(d.len());
     for i in 0..total {
-        let r = if nibbles { used[i / 2] >> (4 * (i & 1)) & 15 } else { used[i] } as usize;
+        // The upper half of a byte comes first.
+        let r = if nibbles { used[i / 2] >> (4 * (1 - (i & 1))) & 15 } else { used[i] } as usize;
         out.extend_from_slice(values.get(2 * r..2 * r + 2)?);
     }
     Some(out)
@@ -160,7 +161,7 @@ mod tests {
         let mut d = vec![2, 0, 2, 0, 0x34, 0x12, 0x78, 0x56, 0x10];
         d.resize(32, 0);
         let out = unpack(&d).unwrap();
-        assert_eq!((out.len(), &out[..6]), (32, &[0x34, 0x12, 0x78, 0x56, 0x34, 0x12][..]));
+        assert_eq!((out.len(), &out[..6]), (32, &[0x78, 0x56, 0x34, 0x12, 0x34, 0x12][..]));
         d[31] = 1;
         assert!(unpack(&d).is_none());
     }

@@ -212,8 +212,10 @@ pub fn row(ui: &mut Ui, selected: bool, label: &str, detail: &str, indent: f32) 
 }
 
 /// Checkerboard behind transparent images.
+/// Shows where a picture is transparent. Neither black outlines nor white
+/// areas may disappear in it.
 pub fn checkerboard(painter: &egui::Painter, rect: egui::Rect) {
-    painter.rect_filled(rect, 0.0, Color32::from_gray(38));
+    painter.rect_filled(rect, 0.0, Color32::from_gray(92));
     let clip = rect.intersect(painter.clip_rect());
     let s = 12.0;
     let (x0, x1) = (((clip.left() - rect.left()) / s) as i32, ((clip.right() - rect.left()) / s).ceil() as i32);
@@ -222,7 +224,7 @@ pub fn checkerboard(painter: &egui::Painter, rect: egui::Rect) {
         for x in x0..x1 {
             if (x + y) % 2 == 0 {
                 let r = egui::Rect::from_min_size(rect.min + vec2(x as f32 * s, y as f32 * s), vec2(s, s));
-                painter.rect_filled(r.intersect(rect), 0.0, Color32::from_gray(52));
+                painter.rect_filled(r.intersect(rect), 0.0, Color32::from_gray(108));
             }
         }
     }
