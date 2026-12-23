@@ -1,5 +1,7 @@
 pub mod bch;
+pub mod clim;
 pub mod combiner;
+pub mod gallery;
 pub mod motion;
 pub mod rom;
 pub mod sound;

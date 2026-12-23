@@ -3,6 +3,7 @@
 use super::anim::TrinityClip;
 use super::model::{dir_of, join};
 use super::trpfs::{Trpfs, hash_path};
+use super::gallery::{self, Names};
 use super::{bntx, flat, model, world, wwise};
 use crate::audio::Sound;
 use crate::cast::{Cast, readable};
@@ -130,10 +131,12 @@ impl SwitchSource {
         // The shared body skeletons have a model file but no geometry.
         let mut models: Vec<String> = models.into_iter().filter(|m| !m.contains("c_base/model/")).collect();
         models.sort();
-        textures.sort();
+        let textures = gallery::with_siblings(&fs, &textures);
+        let names = Names::read(&fs, names);
         for (kind, list) in [(Kind::Model, models), (Kind::Texture, textures)] {
             for path in list {
-                let (group, mut name) = describe(&path, &names);
+                let (group, mut name) =
+                    if kind == Kind::Texture { names.describe(&path) } else { describe(&path, &names.species) };
                 if let Some(label) = character(&path).and_then(|(id, class)| cast.label(id).or_else(|| classes.get(class).cloned())) {
                     name += &format!(" ({label})");
                 }
@@ -330,8 +333,7 @@ fn describe(path: &str, species: &[String]) -> (String, String) {
             if gender > 0 {
                 label += &format!(" · {gender}");
             }
-            let group = if path.contains("/icon/") { "Pokémon-Icons" } else { "Pokémon" };
-            return (group.into(), format!("{:04} {label}", id.unwrap_or(0)));
+            return ("Pokémon".into(), format!("{:04} {label}", id.unwrap_or(0)));
         }
     }
     let group = match path.split('/').take(2).collect::<Vec<_>>()[..] {
@@ -339,11 +341,9 @@ fn describe(path: &str, species: &[String]) -> (String, String) {
         ["chara", "model_pc" | "model_pc_base"] => "Spielfigur & Kleidung".into(),
         ["chara", "model_ob"] => "Gegenstände".into(),
         ["chara", m] if m.starts_with("model_") => "Charaktere".into(),
-        ["chara", _] => "Charakter-Texturen".into(),
         ["field_graphic", "common_model"] => "Feldobjekte".into(),
         ["field_graphic", "terrain_model"] => "Umgebung".into(),
         ["field_graphic", "terrain_clod"] => "Gelände".into(),
-        ["field_graphic", _] => "Umgebungs-Texturen".into(),
         [a, _] => a.to_owned(),
         _ => "Sonstiges".to_owned(),
     };
@@ -393,7 +393,7 @@ impl Source for SwitchSource {
     }
 
     fn load_textures(&self, asset: usize) -> Result<Vec<Texture>> {
-        bntx::load(&self.fs.read(&self.assets.get(asset).context("asset")?.path)?)
+        bntx::load_visible(&self.fs.read(&self.assets.get(asset).context("asset")?.path)?)
     }
 
     fn load_world(&self, asset: usize, _variant: usize) -> Result<World> {

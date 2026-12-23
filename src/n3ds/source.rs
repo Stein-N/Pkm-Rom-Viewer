@@ -3,7 +3,7 @@
 use super::bch::{Bch, Kind as Table};
 use super::rom::{Garc, Rom, leaves, package};
 use super::world::Atlas;
-use super::{motion, sound};
+use super::{clim, gallery, motion, sound};
 use crate::audio::Sound;
 use crate::bytes::Bytes;
 use crate::cast::{Cast, readable};
@@ -24,6 +24,10 @@ enum Loc {
     /// ROM file, member, BCH inside the member, model
     Model(usize, usize, usize, usize),
     Textures(usize, usize, usize),
+    /// ROM file and member with a single picture
+    Picture(usize, usize),
+    /// ROM file, member and menu archive inside of it
+    Pictures(usize, usize, usize),
     Stream(usize),
     /// ROM file, archive member, position and size of a wave
     Wave(usize, Option<usize>, usize, usize),
@@ -370,6 +374,27 @@ fn scan(rom: &Rom, file: usize, oras: bool, species: &[String]) -> Found {
         .iter()
         .find(|(p, _)| oras && p == path)
         .map_or_else(|| format!("Archiv {path}"), |(_, n)| (*n).to_owned());
+    // Menu pictures
+    let pictures: Vec<(usize, bool, Vec<(String, usize)>)> = (0..g.members.len())
+        .into_par_iter()
+        .filter_map(|m| {
+            let d = g.get(m);
+            let sets: Vec<_> = clim::menus(&d).into_iter().map(|m| (m.title, m.images.len())).collect();
+            let single = sets.is_empty() && clim::is_image(&d);
+            (single || !sets.is_empty()).then_some((m, single, sets))
+        })
+        .collect();
+    for (m, single, sets) in pictures {
+        if single {
+            let (group, name) = if oras { gallery::picture(path, m, species) } else { (group.clone(), format!("Bild {m:04}")) };
+            add(Kind::Texture, &group, name, format!("{path}#{m}"), Loc::Picture(file, m));
+        }
+        for (i, (title, count)) in sets.into_iter().enumerate() {
+            let group = if oras { gallery::menu(path, &title).to_owned() } else { group.clone() };
+            let name = if count > 1 { format!("{title} · {count} Bilder") } else { title };
+            add(Kind::Texture, &group, name, format!("{path}#{m}.{i}"), Loc::Pictures(file, m, i));
+        }
+    }
     let mut cries = 0;
     let members: Vec<_> = (0..g.members.len())
         .into_par_iter()
@@ -402,7 +427,8 @@ fn scan(rom: &Rom, file: usize, oras: bool, species: &[String]) -> Found {
                 add(Kind::Model, &group, format!("{m:04} {n}"), at.clone(), Loc::Model(file, m, e, i));
             }
             if models.is_empty() && !textures.is_empty() {
-                add(Kind::Texture, &group, format!("{m:04} {}", textures[0]), at.clone(), Loc::Textures(file, m, e));
+                let group = if oras { gallery::textures(path).unwrap_or(&group) } else { &group };
+                add(Kind::Texture, group, format!("{m:04} {}", textures[0]), at.clone(), Loc::Textures(file, m, e));
             }
             out.textures.extend(textures.into_iter().map(|n| (n, (file, m, e))));
             if !waves.is_empty() {
@@ -457,11 +483,20 @@ impl Source for N3dsSource {
     }
 
     fn load_textures(&self, asset: usize) -> Result<Vec<Texture>> {
-        let Some(&Loc::Textures(file, member, part)) = self.locs.get(asset) else { bail!("not a texture") };
-        self.member(file, member, |parts| {
-            let b = Bch::parse(parts.get(part).context("texture file")?)?;
-            (0..b.count(Table::Texture)).map(|i| b.texture(i)).collect()
-        })
+        let unpacked = |file: usize, member: usize| Ok::<_, anyhow::Error>(Garc::parse(self.rom.data(file))?.get(member));
+        match *self.locs.get(asset).context("asset")? {
+            Loc::Textures(file, member, part) => self.member(file, member, |parts| {
+                let b = Bch::parse(parts.get(part).context("texture file")?)?;
+                (0..b.count(Table::Texture)).map(|i| b.texture(i)).collect()
+            }),
+            Loc::Picture(file, member) => Ok(vec![clim::image(&unpacked(file, member)?, &self.assets[asset].name)?]),
+            Loc::Pictures(file, member, set) => {
+                let d = unpacked(file, member)?;
+                let menus = clim::menus(&d);
+                menus.get(set).context("menu archive")?.images.iter().map(|(name, d)| clim::image(d, name)).collect()
+            }
+            _ => bail!("not a texture"),
+        }
     }
 
     fn load_world(&self, asset: usize, _variant: usize) -> Result<World> {

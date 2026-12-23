@@ -13,6 +13,20 @@ pub fn load(d: &[u8]) -> Result<Vec<Texture>> {
     (0..count).map(|i| texture(d, d.u64_at(table + 8 * i)? as usize)).collect()
 }
 
+/// Like `load`, but turned into what people expect to see: normal maps get
+/// their blue channel, which the game computes, back.
+pub fn load_visible(d: &[u8]) -> Result<Vec<Texture>> {
+    let mut list = load(d)?;
+    for t in list.iter_mut().filter(|t| t.format == "BC5" && !t.name.ends_with("_flw")) {
+        for p in t.rgba.as_chunks_mut::<4>().0 {
+            let [x, y] = [p[0], p[1]].map(|v| v as f32 / 127.5 - 1.0);
+            let z = (1.0 - x * x - y * y).max(0.0).sqrt();
+            (p[2], p[3]) = ((z * 127.5 + 127.5) as u8, 255);
+        }
+    }
+    Ok(list)
+}
+
 /// A texture before decoding, in rows of pixels or compression blocks.
 pub struct Raw {
     pub name: String,
@@ -37,6 +51,12 @@ fn first(d: &[u8]) -> Result<usize> {
         bail!("not a BNTX file");
     }
     Ok(d.u64_at(d.u64_at(0x28)? as usize)? as usize)
+}
+
+/// Name of the first texture.
+pub fn name(d: &[u8]) -> Result<String> {
+    let at = d.u64_at(first(d)? + 0x60)? as usize;
+    d.fixed_str(at + 2, d.u16_at(at)? as usize)
 }
 
 /// The first texture in the largest stored size within `limit` pixels.
@@ -152,6 +172,9 @@ struct Format {
 enum Kind {
     Raw(fn(&[u8]) -> [u8; 4]),
     Block(fn(&[u8], usize, usize, &mut [u32]) -> Result<(), &'static str>),
+    /// Values above one, read as red, green, blue and alpha
+    Bright(fn(&[u8]) -> [f32; 4]),
+    BrightBlocks,
     Astc,
 }
 
@@ -159,6 +182,7 @@ impl Format {
     fn from_id(id: u32) -> Option<Self> {
         use texture2ddecoder as t;
         let raw = |name, bpb, f| Format { name, bw: 1, bh: 1, bpb, kind: Kind::Raw(f) };
+        let bright = |name, bpb, f| Format { name, bw: 1, bh: 1, bpb, kind: Kind::Bright(f) };
         let bc = |name, bpb, f| Format { name, bw: 4, bh: 4, bpb, kind: Kind::Block(f) };
         let astc = |name, bw, bh| Format { name, bw, bh, bpb: 16, kind: Kind::Astc };
         Some(match id {
@@ -176,18 +200,16 @@ impl Format {
                 let v = u32::from_le_bytes([p[0], p[1], p[2], p[3]]);
                 [(v >> 2) as u8, (v >> 12) as u8, (v >> 22) as u8, (v >> 30) as u8 * 85]
             }),
-            0x15 => raw("RGBA16F", 8, |p| {
-                std::array::from_fn(|i| {
-                    let v = half(u16::from_le_bytes([p[2 * i], p[2 * i + 1]]));
-                    if i == 3 { (v.clamp(0.0, 1.0) * 255.0) as u8 } else { encode_srgb(v) }
-                })
+            0x15 => bright("RGBA16F", 8, |p| std::array::from_fn(|i| half(u16::from_le_bytes([p[2 * i], p[2 * i + 1]])))),
+            0x19 => bright("RGBA32F", 16, |p| {
+                std::array::from_fn(|i| f32::from_le_bytes([p[4 * i], p[4 * i + 1], p[4 * i + 2], p[4 * i + 3]]))
             }),
             0x1A => bc("BC1", 8, t::decode_bc1a),
             0x1B => bc("BC2", 16, t::decode_bc2),
             0x1C => bc("BC3", 16, t::decode_bc3),
             0x1D => bc("BC4", 8, t::decode_bc4),
             0x1E => bc("BC5", 16, t::decode_bc5),
-            0x1F => bc("BC6H", 16, t::decode_bc6_unsigned),
+            0x1F => Format { name: "BC6H", bw: 4, bh: 4, bpb: 16, kind: Kind::BrightBlocks },
             0x20 => bc("BC7", 16, t::decode_bc7),
             0x2D => astc("ASTC 4x4", 4, 4),
             0x2E => astc("ASTC 5x4", 5, 4),
@@ -211,6 +233,8 @@ impl Format {
         let mut px = vec![0u32; w * h];
         match self.kind {
             Kind::Raw(f) => return Ok(blocks.chunks_exact(self.bpb).flat_map(f).collect()),
+            Kind::Bright(f) => return Ok(expose(&blocks.chunks_exact(self.bpb).map(f).collect::<Vec<_>>())),
+            Kind::BrightBlocks => return Ok(expose(&bright_blocks(blocks, w, h))),
             Kind::Block(f) => f(blocks, w, h, &mut px),
             Kind::Astc => {
                 texture2ddecoder::decode_astc(blocks, w, h, self.bw as usize, self.bh as usize, &mut px)
@@ -220,6 +244,32 @@ impl Format {
         // The decoder packs pixels as BGRA.
         Ok(px.iter().flat_map(|p| [(p >> 16) as u8, (p >> 8) as u8, *p as u8, (p >> 24) as u8]).collect())
     }
+}
+
+fn bright_blocks(blocks: &[u8], w: usize, h: usize) -> Vec<[f32; 4]> {
+    let mut out = vec![[0.0, 0.0, 0.0, 1.0]; w * h];
+    for (i, block) in blocks.chunks_exact(16).enumerate() {
+        let mut texels = [0f32; 48];
+        bcdec_rs::bc6h_float(block, &mut texels, 12, false);
+        let (bx, by) = (i % w.div_ceil(4) * 4, i / w.div_ceil(4) * 4);
+        for (k, c) in texels.as_chunks::<3>().0.iter().enumerate() {
+            let (x, y) = (bx + k % 4, by + k / 4);
+            if x < w && y < h {
+                out[y * w + x][..3].copy_from_slice(c);
+            }
+        }
+    }
+    out
+}
+
+/// Turns light into colors. Brighter pictures are darkened so that nearly all
+/// of them stays below white.
+fn expose(light: &[[f32; 4]]) -> Vec<u8> {
+    let level = |p: &[f32; 4]| p[0].max(p[1]).max(p[2]);
+    let mut levels: Vec<f32> = light.iter().step_by(light.len() / 4096 + 1).map(level).filter(|v| v.is_finite()).collect();
+    levels.sort_by(f32::total_cmp);
+    let white = levels.get(levels.len() * 98 / 100).copied().unwrap_or(1.0).max(1.0);
+    light.iter().flat_map(|p| [encode_srgb(p[0] / white), encode_srgb(p[1] / white), encode_srgb(p[2] / white), (p[3].clamp(0.0, 1.0) * 255.0) as u8]).collect()
 }
 
 pub fn half(v: u16) -> f32 {
@@ -240,4 +290,20 @@ pub fn encode_srgb(v: f32) -> u8 {
 pub fn decode_srgb(v: u8) -> f32 {
     let v = v as f32 / 255.0;
     if v <= 0.040_45 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bright_pictures_keep_their_shades() {
+        let light: Vec<[f32; 4]> = (0..100).map(|i| [i as f32 / 10.0, 0.0, 0.0, 1.0]).collect();
+        let out = expose(&light);
+        assert_eq!(out[..4], [0, 0, 0, 255]);
+        // Without exposure everything from the tenth value on would be white.
+        assert!(out[4 * 20] < out[4 * 60] && out[4 * 60] < 255);
+        let dim = expose(&[[0.5, 0.0, 0.0, 1.0]; 10]);
+        assert_eq!(dim[0], encode_srgb(0.5));
+    }
 }

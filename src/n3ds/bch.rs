@@ -784,7 +784,8 @@ fn texture_matrix(p: &Placement) -> UvTransform {
     UvTransform { x: [m11, -m21, m21 + m41], y: [-m12, m22, 1.0 - m22 - m42] }
 }
 
-fn decode_texture(d: &[u8], w: usize, h: usize, format: u8) -> Result<(Vec<u8>, &'static str)> {
+/// Decodes a texture in one of the formats of the GPU.
+pub fn decode_texture(d: &[u8], w: usize, h: usize, format: u8) -> Result<(Vec<u8>, &'static str)> {
     let (bits, label) = match format {
         0 => (32, "RGBA8"),
         1 => (24, "RGB8"),

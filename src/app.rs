@@ -325,7 +325,7 @@ impl App {
                     self.view = View::Model;
                 }
                 Loaded::Textures(t) => {
-                    self.textures.set(ctx, a.name.clone(), t);
+                    self.textures.set(ctx, a.name.clone(), t, g.source.platform() == "Nintendo DS");
                     self.view = View::Texture;
                 }
                 Loaded::Sound(s) => {
@@ -531,7 +531,8 @@ impl eframe::App for App {
             }
             Some(Action::OpenTexture(i)) => {
                 if let Some(t) = self.models.texture(i) {
-                    self.textures.set(&ctx, t.name.clone(), vec![t]);
+                    let pixels = self.game.as_ref().is_some_and(|g| g.source.platform() == "Nintendo DS");
+                    self.textures.set(&ctx, t.name.clone(), vec![t], pixels);
                     self.view = View::Texture;
                 }
             }
