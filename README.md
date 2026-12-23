@@ -8,7 +8,7 @@ Sounds aus eigenen Spiel-Dumps. Es läuft kein Browser und kein Webserver mit.
 | Plattform | Eingabe | Inhalt |
 | --- | --- | --- |
 | Nintendo DS | `.nds` | Nitro-3D-Modelle, Texturen, 5 Animationstypen, 2D-Grafiken, SDAT-Sound |
-| Nintendo 3DS | entschlüsselte `.cia`, `.3ds`, `.cci`, `.cxi` | BCH-Modelle, PICA-Texturen, Skelett-, Material- und Sichtbarkeitsanimationen, CSTM-, CWAV- und CSAR-Sound |
+| Nintendo 3DS | entschlüsselte `.cia`, `.3ds`, `.cci`, `.cxi` | BCH-Modelle, PICA-Texturen, CLIM-Menübilder, Skelett-, Material- und Sichtbarkeitsanimationen, CSTM-, CWAV- und CSAR-Sound |
 | Switch | entpackter Spielordner mit `romfs/arc/data.trpfd` | Trinity-Modelle, BNTX-Texturen, Skelett- und Materialanimationen, Wwise-Sound |
 
 Getestet mit Pokémon Schwarz (DE), Pokémon Omega Rubin und Pokémon Karmesin
@@ -30,6 +30,22 @@ Das Spiel legt häufige Gebäude und Möbel in das Paket jedes Gebiets. Der View
 zeigt jedes Modell nur einmal und nimmt die Texturen aus dem Paket, zu dem es
 gehört. Verschiedene Modelle mit gleichem Namen tragen eine Nummer in Klammern.
 Der Speicherort in der ROM steht im Tooltip der Liste.
+
+## Texturen
+
+Der Reiter „Texturen“ ist nach Verwendung sortiert, zum Beispiel Items, Trainer,
+Pokémon-Icons, „Overlay · Kampf“, „Overlay · Menüs“ oder Effekte. Die Suche findet
+auch deutsche Namen von Items, Attacken und Pokémon, soweit das Spiel sie einer
+Grafik zuordnet.
+
+- Schwarz/Weiß: Menüs und Sprites erscheinen fertig zusammengesetzt, die rohen
+  Kacheln stehen am Ende. Welche Farben zu einer Menügrafik gehören, steht nur
+  im Programm. Der Viewer schätzt das, einzelne Grafiken haben deshalb falsche
+  Farben, etwa einige Bänder.
+- Karmesin: Normal-Maps erhalten ihren Blaukanal zurück, Lichtkarten werden so
+  weit abgedunkelt, dass ihre Abstufungen sichtbar sind.
+- „Geglättet“ schaltet zwischen weichen Übergängen und harten Pixeln um.
+- Texturen ohne jede Deckkraft zeigt der Viewer deckend und weist darauf hin.
 
 ## Starten
 
