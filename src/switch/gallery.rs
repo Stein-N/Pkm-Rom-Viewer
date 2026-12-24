@@ -1,11 +1,12 @@
 //! Finds and sorts the textures of a Trinity game.
 
-use super::{bntx, flat, trpfs::Trpfs};
+use super::{bntx, flat, source::messages, trpfs::Trpfs};
+use crate::bytes::Bytes;
 use crate::cast::readable;
 use crate::text;
 use anyhow::Result;
 use rayon::prelude::*;
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 
 /// Kinds of texture maps by the end of their name.
 const MAPS: [(&str, &str); 14] = [
@@ -149,12 +150,43 @@ fn arrange_items(
     rows.into_iter().map(|(group, id, p)| (group.to_owned(), label(id), item_picture(p))).collect()
 }
 
-/// Names of what the pictures show.
+/// Models of Pokémon carry numbers of their own, which stop following the
+/// species at 650. The catalog says which species and form each one shows:
+/// `(name of the model, species, form)`.
+fn catalog(fs: &Trpfs) -> Result<Vec<(String, usize, usize)>> {
+    let data = fs.read("pokemon/catalog/catalog/poke_resource_table.trpmcatalog")?;
+    let row = |t: flat::Table| {
+        let (id, path) = (t.table(0)?, t.str(1)?);
+        let short = |i: usize| id.field(i).and_then(|at| id.buf.u16_at(at).ok()).unwrap_or(0) as usize;
+        Some((path.split('/').nth(1)?.to_owned(), short(0), short(1)))
+    };
+    Ok(flat::root(&data)?.vec(1).tables().filter_map(row).collect())
+}
+
+/// Numbers in the National Pokédex by species. The game counts the ninth
+/// generation in another order.
+fn national_numbers(fs: &Trpfs) -> Result<HashMap<usize, usize>> {
+    let data = fs.read("avalon/data/personal_array.bin")?;
+    let row = |t: flat::Table| {
+        let at = t.field(0)?;
+        let short = |i: usize| t.buf.u16_at(at + 2 * i).ok().map(usize::from);
+        Some((short(0)?, short(2)?)).filter(|n| n.1 > 0)
+    };
+    Ok(flat::root(&data)?.vec(0).tables().filter_map(row).collect())
+}
+
+/// Names of what the pictures and models show.
 #[derive(Default)]
 pub struct Names {
     pub species: Vec<String>,
-    items: Vec<String>,
-    moves: Vec<String>,
+    /// Name of a model like "pm0917_11_00" -> species and form
+    pub(super) models: HashMap<String, (usize, usize)>,
+    /// Species -> number in the National Pokédex, where it differs
+    pub(super) numbers: HashMap<usize, usize>,
+    /// Name of a form by species and form
+    pub(super) forms: HashMap<(usize, usize), String>,
+    pub(super) items: Vec<String>,
+    pub moves: Vec<String>,
 }
 
 impl Names {
@@ -163,7 +195,18 @@ impl Names {
             let read = |l: &&str| text::lines(&fs.read(&format!("message/dat/{l}/common/{name}.dat")).ok()?).ok();
             ["German", "English"].iter().find_map(read).unwrap_or_default()
         };
-        Self { species, items: list("itemname"), moves: list("wazaname") }
+        let mut models = HashMap::new();
+        for (model, species, form) in catalog(fs).unwrap_or_default() {
+            // Forms without a model of their own come later.
+            models.entry(model).or_insert((species, form));
+        }
+        let form = |(label, name): (String, String)| {
+            let (species, form) = label.strip_prefix("ZKN_FORM_")?.split_once('_')?;
+            readable(&name).then_some(((species.parse().ok()?, form.parse().ok()?), name))
+        };
+        let forms = messages(fs, "zkn_form").unwrap_or_default().into_iter().filter_map(form).collect();
+        let numbers = national_numbers(fs).unwrap_or_default();
+        Self { species, models, numbers, forms, items: list("itemname"), moves: list("wazaname") }
     }
 
     /// Takes the item pictures out of `textures` and sorts them.
@@ -183,17 +226,17 @@ impl Names {
         let (_, stem) = split(path);
         let parts: Vec<&str> = path.split('/').collect();
         let map = map_of(stem);
-        let numbered = |list: &[String]| {
-            let id = stem.split('_').find_map(|p| p.parse::<usize>().ok())?;
-            let name = list.get(id).filter(|n| readable(n))?;
-            Some(format!("{id:04} {name}"))
+        let number = || stem.split('_').find_map(|p| p.parse::<usize>().ok());
+        let of_move = || {
+            let id = number()?;
+            Some(format!("{id:04} {}", self.moves.get(id).filter(|n| readable(n))?))
         };
-        let with_rest = |prefix: &str, list: &[String]| {
-            let rest = stem.strip_prefix(prefix).and_then(|r| r.split_once('_')).map(|r| format!(" · {}", r.1));
-            numbered(list).map(|n| n + &rest.unwrap_or_default())
+        let photo = || {
+            let rest = stem.strip_prefix("pokedex_capture_thum_").and_then(|r| r.split_once('_')).map(|r| format!(" · {}", r.1));
+            self.label(number()?).map(|n| n + &rest.unwrap_or_default())
         };
         let (group, name) = match parts[..] {
-            ["appli", "tex", "waza_thum", ..] => ("Overlay · Attacken", numbered(&self.moves)),
+            ["appli", "tex", "waza_thum", ..] => ("Overlay · Attacken", of_move()),
             ["appli", "tex", folder, ..] => {
                 let has = |words: &[&str]| words.iter().any(|w| folder.contains(w));
                 let group = match () {
@@ -207,10 +250,10 @@ impl Names {
                     _ if has(&["icon"]) => "Overlay · Symbole",
                     _ => "Overlay · Menüs",
                 };
-                let name = if has(&["pokedex_capture"]) { with_rest("pokedex_capture_thum_", &self.species) } else { None };
+                let name = if has(&["pokedex_capture"]) { photo() } else { None };
                 (group, name)
             }
-            ["demo", "appli", "pokedex", ..] => ("Overlay · Pokédex", with_rest("pokedex_capture_thum_", &self.species)),
+            ["demo", "appli", "pokedex", ..] => ("Overlay · Pokédex", photo()),
             ["demo", ..] => ("Zwischensequenzen", None),
             ["effect", ..] | ["system_resource", ..] => ("Effekte", None),
             ["env", ..] => ("Licht & Spiegelungen", None),
@@ -223,8 +266,7 @@ impl Names {
                     ["chara", ..] => "Trainer & Figuren",
                     ["field_graphic", "common_model", ..] => "Feldobjekte",
                     ["field_graphic", ..] => "Umgebung",
-                    [first, ..] if parts.len() > 1 => first,
-                    _ => "Sonstiges",
+                    _ => "Weitere",
                 };
                 let name = self.pokemon(stem).filter(|_| area == "Pokémon");
                 let part = stem.splitn(4, '_').nth(3).unwrap_or("");
@@ -234,16 +276,41 @@ impl Names {
         (group.to_owned(), name.unwrap_or_else(|| stem.to_owned()))
     }
 
-    /// "pm0025_11_00…" -> "0025 Pikachu · Form 11"
-    fn pokemon(&self, stem: &str) -> Option<String> {
-        let mut parts = stem.strip_prefix("pm")?.split('_').map(|p| p.parse::<usize>().unwrap_or(0));
-        let (id, form, gender) = (parts.next()?, parts.next().unwrap_or(0), parts.next().unwrap_or(0));
-        let mut label = format!("{id:04} {}", self.species.get(id).filter(|n| !n.is_empty())?);
+    /// Number and name of a species.
+    fn label(&self, species: usize) -> Option<String> {
+        let name = self.species.get(species).filter(|n| readable(n))?;
+        Some(format!("{:04} {name}", self.numbers.get(&species).unwrap_or(&species)))
+    }
+
+    /// "pm0917_12_00…" -> "0982 Dummimisel · Dreisegmentform"
+    pub fn pokemon(&self, stem: &str) -> Option<String> {
+        let model = stem.get(..12).unwrap_or(stem);
+        let mut parts = model.strip_prefix("pm")?.split('_').map(|p| p.parse::<usize>().unwrap_or(0));
+        let (number, form, region) = (parts.next()?, parts.next().unwrap_or(0), parts.next().unwrap_or(0));
+        if let Some(&(species, form)) = self.models.get(model) {
+            let mut label = self.label(species)?;
+            match self.forms.get(&(species, form)) {
+                Some(f) if *f != self.species[species] => label += &format!(" · {f}"),
+                // Females, unless the form already says so
+                _ if form == 0 && model.get(7..9) == Some("01") => label += " · Weiblich",
+                None if form > 0 => label += &format!(" · Form {form}"),
+                _ => {}
+            }
+            return Some(label);
+        }
+        // Another model with the same number shows the same species.
+        let start = &model[..model.len().min(7)];
+        let species = self.models.iter().find(|(m, _)| m.starts_with(start)).map(|(_, s)| s.0);
+        let mut label = match species {
+            Some(s) => self.label(s)?,
+            None if self.models.is_empty() || number < 650 => self.label(number)?,
+            None => return None,
+        };
         if form > 0 {
             label += &format!(" · Form {form}");
         }
-        if gender > 0 {
-            label += &format!(" · {gender}");
+        if region > 0 {
+            label += &format!(" · {region}");
         }
         Some(label)
     }
@@ -282,11 +349,29 @@ mod tests {
     }
 
     #[test]
+    fn models_are_named_by_the_catalog() {
+        let n = Names {
+            species: ["Ei", "Bisasam", "Dummimisel", "Fragrunz"].map(str::to_owned).into(),
+            models: [("pm0917_11_00", (2, 0)), ("pm0917_12_00", (2, 1)), ("pm1020_00_00", (3, 0)), ("pm1020_01_00", (3, 0))]
+                .map(|(m, s)| (m.to_owned(), s)).into(),
+            numbers: [(2, 982)].into(),
+            forms: [((2, 1), "Dreisegmentform".to_owned())].into(),
+            ..Names::default()
+        };
+        assert_eq!(n.pokemon("pm0917_11_00").as_deref(), Some("0982 Dummimisel"));
+        assert_eq!(n.pokemon("pm0917_12_00_body_a_alb").as_deref(), Some("0982 Dummimisel · Dreisegmentform"));
+        assert_eq!(n.pokemon("pm1020_01_00").as_deref(), Some("0003 Fragrunz · Weiblich"));
+        assert_eq!(n.pokemon("pm0917_13_00").as_deref(), Some("0982 Dummimisel · Form 13"));
+        assert_eq!(n.pokemon("pm0001_00_00").as_deref(), Some("0001 Bisasam"));
+        // The number of a model is not that of a species.
+        assert_eq!(n.pokemon("pm0720_00_00"), None);
+    }
+
+    #[test]
     fn textures_are_sorted_by_use_and_map() {
         let n = Names {
             species: vec!["Ei".into(), "Bisasam".into()],
-            items: Vec::new(),
-            moves: Vec::new(),
+            ..Names::default()
         };
         let of = |p: &str| { let (g, n) = n.describe(p); format!("{g}: {n}") };
         assert_eq!(of("pokemon/data/pm0001/pm0001_00_00/icon/pm0001_00_00_00.bntx"), "Pokémon-Icons: 0001 Bisasam");

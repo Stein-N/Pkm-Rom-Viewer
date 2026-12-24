@@ -9,7 +9,7 @@ use crate::audio::Sound;
 use crate::cast::{Cast, readable};
 use crate::library::{Asset, Kind, LoadedModel, Source};
 use crate::scene::*;
-use crate::text;
+use crate::{sorting, text};
 use crate::world::World;
 use anyhow::{Context, Result};
 use rayon::prelude::*;
@@ -137,13 +137,15 @@ impl SwitchSource {
         for (kind, list) in [(Kind::Model, models), (Kind::Texture, textures)] {
             for path in list {
                 let (group, mut name) =
-                    if kind == Kind::Texture { names.describe(&path) } else { describe(&path, &names.species) };
+                    if kind == Kind::Texture { names.describe(&path) } else { describe(&path, &names) };
                 if let Some(label) = character(&path).and_then(|(id, class)| cast.label(id).or_else(|| classes.get(class).cloned())) {
                     name += &format!(" ({label})");
                 }
                 assets.push(Asset { kind, group, name, path });
             }
         }
+        // Their files are not in the order of the Pokédex.
+        assets.sort_by_cached_key(|a| if a.group.starts_with("Pokémon") { (a.kind, a.name.clone()) } else { (a.kind, String::new()) });
         assets.extend(items.into_iter().map(|(group, name, path)| Asset { kind: Kind::Texture, group, name, path }));
         if PLAYER_LOOKS.iter().all(|(_, parts)| parts.iter().all(|p| fs.contains(&player_part(p)))) {
             for (i, (name, _)) in PLAYER_MOTIONS.iter().enumerate() {
@@ -318,38 +320,40 @@ fn trainers(fs: &Trpfs) -> Result<(Cast, HashMap<String, String>)> {
     Ok((cast, classes))
 }
 
-/// Group and display name for a path.
-fn describe(path: &str, species: &[String]) -> (String, String) {
+/// Group and display name for the path of a model.
+fn describe(path: &str, names: &Names) -> (String, String) {
     let dir = dir_of(path);
     let stem = path[dir.len()..].rsplit_once('.').map_or(path, |s| s.0);
-    if let Some(rest) = stem.strip_prefix("pm") {
-        let mut parts = rest.split('_');
-        let id: Option<usize> = parts.next().and_then(|p| p.parse().ok());
-        let form: usize = parts.next().and_then(|p| p.parse().ok()).unwrap_or(0);
-        let gender: usize = parts.next().and_then(|p| p.parse().ok()).unwrap_or(0);
-        if let Some(name) = id.and_then(|i| species.get(i)).filter(|n| !n.is_empty()) {
-            let mut label = name.clone();
-            if form > 0 {
-                label += &format!(" · Form {form}");
-            }
-            if gender > 0 {
-                label += &format!(" · {gender}");
-            }
-            return ("Pokémon".into(), format!("{:04} {label}", id.unwrap_or(0)));
-        }
+    if let Some(name) = names.pokemon(stem) {
+        return ("Pokémon".into(), name);
     }
-    let group = match path.split('/').take(2).collect::<Vec<_>>()[..] {
-        ["pokemon", _] => "Pokémon".into(),
-        ["chara", "model_pc" | "model_pc_base"] => "Spielfigur & Kleidung".into(),
-        ["chara", "model_ob"] => "Gegenstände".into(),
-        ["chara", m] if m.starts_with("model_") => "Charaktere".into(),
-        ["field_graphic", "common_model"] => "Feldobjekte".into(),
-        ["field_graphic", "terrain_model"] => "Umgebung".into(),
-        ["field_graphic", "terrain_clod"] => "Gelände".into(),
-        [a, _] => a.to_owned(),
-        _ => "Sonstiges".to_owned(),
+    let starts = |list: &[&str]| list.iter().any(|p| stem.starts_with(p));
+    let parts: Vec<&str> = path.split('/').collect();
+    let group = match parts[..] {
+        _ if starts(&["test_"]) || parts.contains(&"test") => "Testmodelle",
+        ["pokemon", ..] => "Pokémon",
+        ["chara", "model_pc" | "model_pc_base", ..] => "Spielfigur & Kleidung",
+        ["chara", "model_ob", ..] => "Gegenstände",
+        ["chara", ..] => "Charaktere",
+        ["effect", "battle_ew", ..] => {
+            let label = sorting::move_label(&names.moves, stem);
+            return ("Attacken".into(), label.unwrap_or_else(|| stem.to_owned()));
+        }
+        ["effect", "battle_ej", ..] => "Tera-Raids",
+        ["effect", ..] => "Kampf-Effekte",
+        ["demo", "appli", ..] | ["system_resource", ..] => "Menü-Szenen",
+        ["demo", ..] => "Zwischensequenzen",
+        ["field_graphic", "common_model", ..] if starts(&["pi_"]) => "Picknick & Zutaten",
+        ["field_graphic", "common_model", ..] if starts(&["a_sch"]) => "Akademie",
+        ["field_graphic", "common_model", ..] => "Gebäude & Innenräume",
+        ["field_graphic", "terrain_clod", ..] => "Gelände",
+        ["field_graphic", ..] if starts(&["plants_"]) => "Umgebung · Pflanzen",
+        ["field_graphic", ..] if starts(&["ground_"]) => "Umgebung · Felsen & Höhlen",
+        ["field_graphic", ..] if starts(&["objects_"]) => "Umgebung · Bauwerke & Objekte",
+        ["field_graphic", ..] => "Umgebung · Weitere",
+        _ => "Weitere Modelle",
     };
-    (group, stem.to_owned())
+    (group.into(), stem.to_owned())
 }
 
 impl Source for SwitchSource {
@@ -410,5 +414,22 @@ impl Source for SwitchSource {
         let path = &self.assets.get(asset).context("asset")?.path;
         let index = path.rsplit_once('#').context("sound path")?.1.parse()?;
         self.audio.load(index)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn models_are_sorted_by_folder() {
+        let names = Names { species: vec!["Ei".into(), "Bisasam".into()], moves: vec!["-".into(), "Pfund".into()], ..Names::default() };
+        let of = |p: &str| { let (g, n) = describe(p, &names); format!("{g}: {n}") };
+        assert_eq!(of("pokemon/data/pm0001/pm0001_00_00/pm0001_00_00.trmdl"), "Pokémon: 0001 Bisasam");
+        assert_eq!(of("effect/battle_ew/ew0001/ew0001_hand/ew0001_hand.trmdl"), "Attacken: 0001 Pfund · ew0001_hand");
+        assert_eq!(of("effect/battle_cmn/test/test_cursor/test_cursor_1.trmdl"), "Testmodelle: test_cursor_1");
+        assert_eq!(of("field_graphic/common_model/pi_cup01/pi_cup01.trmdl"), "Picknick & Zutaten: pi_cup01");
+        assert_eq!(of("field_graphic/terrain_model/plants_me_x/plants_me_x.trmdl"), "Umgebung · Pflanzen: plants_me_x");
+        assert_eq!(of("neu/x/x.trmdl"), "Weitere Modelle: x");
     }
 }
