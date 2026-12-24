@@ -12,8 +12,9 @@ Sounds aus eigenen Spiel-Dumps. Es läuft kein Browser und kein Webserver mit.
 | Switch | entpackter Spielordner mit `romfs/arc/data.trpfd` | Trinity-Modelle, BNTX-Texturen, Skelett- und Materialanimationen, Wwise-Sound |
 
 Getestet mit Pokémon Schwarz (DE), Pokémon Omega Rubin und Pokémon Karmesin
-4.0.0. Andere NDS- und 3DS-Spiele mit denselben Formaten öffnen sich ebenfalls,
-dort fehlen aber die lesbaren Kategorienamen. Verschlüsselte ROMs und Container
+4.0.0. Andere NDS- und 3DS-Spiele mit denselben Formaten öffnen sich ebenfalls.
+Dort sortiert der Viewer nach dem Aufbau der Archive und den Namen im Spiel, das
+ist gröber und an keinem weiteren Spiel geprüft. Verschlüsselte ROMs und Container
 (auch NSP, XCI, NCA) liest das Programm nicht.
 
 ## Namen der Charaktere
@@ -31,6 +32,18 @@ zeigt jedes Modell nur einmal und nimmt die Texturen aus dem Paket, zu dem es
 gehört. Verschiedene Modelle mit gleichem Namen tragen eine Nummer in Klammern.
 Der Speicherort in der ROM steht im Tooltip der Liste.
 
+## Kategorien und Namen
+
+Modelle, Texturen und Sounds stehen unter dem, was sie zeigen, nicht unter ihrem
+Archiv. Der Speicherort steht im Tooltip der Liste. Was sich nicht zuordnen ließ,
+steht am Ende unter „Weitere“.
+
+- Attacken-Effekte und ihre Sounds tragen den Namen der Attacke, zum Beispiel
+  `0011 Klammer · ew0011_hasami`.
+- Omega Rubin: Die Namen der Sound-Effekte stammen aus dem Soundarchiv des Spiels.
+- Karmesin: Welches Pokémon ein Modell zeigt, steht im Katalog des Spiels. Die
+  Nummer im Dateinamen (`pm0720`) ist nicht die Pokédex-Nummer.
+
 ## Texturen
 
 Der Reiter „Texturen“ ist nach Verwendung sortiert, zum Beispiel Items, Trainer,
@@ -42,8 +55,8 @@ Grafik zuordnet.
   Kacheln stehen am Ende. Welche Farben zu einer Menügrafik gehören, steht nur
   im Programm. Der Viewer schätzt das, einzelne Grafiken haben deshalb falsche
   Farben, etwa einige Bänder.
-- Omega Rubin: Items tragen ihre deutschen Namen. Pokémon-Icons und Trainer
-  haben nur Nummern.
+- Omega Rubin: Items, Pokémon-Icons, Pokémon-Bilder und Trainer tragen ihre
+  deutschen Namen, Formen eingeschlossen. Die Trainer-Avatare haben nur Nummern.
 - Karmesin: Normal-Maps erhalten ihren Blaukanal zurück, Lichtkarten werden so
   weit abgedunkelt, dass ihre Abstufungen sichtbar sind.
 - Karmesin: Items ohne eigenes Bild stehen unter „Items · Nicht im Spiel“. Das
@@ -183,6 +196,7 @@ Auswahl der Variante wechselt zwischen zwei Frisuren mit passender Uniform.
 - `src/nds`: ROM-Dateisystem, Nitro-Formate, SDAT
 - `src/n3ds`: CIA und RomFS, GARC, BCH, Texture Combiner, Bewegungen, Sound
 - `src/cast.rs`: Namen der Charaktere
+- `src/sorting.rs`: Kategorien nach Namen, für Sounds, Attacken und unbekannte Spiele
 - `src/switch`: TRPFS-Archive, Trinity-Formate, BNTX, Wwise
 - `src/scene.rs`, `src/render.rs`: gemeinsames Modell und Renderer
 - `src/world.rs`, `src/render/world.rs`: zusammengesetzte Karten und ihre Darstellung
