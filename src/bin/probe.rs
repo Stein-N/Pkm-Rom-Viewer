@@ -607,6 +607,40 @@ fn main() -> Result<()> {
                 std::fs::write(Path::new(arg(2)?).join(format!("{n}.txt")), index)?;
             }
         }
+        // model-sheets <game> <out folder> <text>[;every nth[;cell size[;columns]]]...: like
+        // `sheets`, with pictures of models
+        "model-sheets" => {
+            use rayon::prelude::*;
+            let lib = library::open(Path::new(arg(1)?))?;
+            let mut r = render::headless()?;
+            for (n, spec) in args[3..].iter().enumerate() {
+                let v: Vec<&str> = spec.split(';').collect();
+                let num = |i: usize, d: usize| v.get(i).and_then(|s| s.parse().ok()).unwrap_or(d);
+                let (nth, cell, columns) = (num(1, 1), num(2, 128) as u32, num(3, 12));
+                let list: Vec<usize> = (0..lib.assets().len()).filter(|&i| { let a = &lib.assets()[i]; a.kind == Kind::Model && format!("{}|{}|{}", a.group, a.name, a.path).contains(v[0]) }).step_by(nth).take(columns * 14).collect();
+                let mut out = image::RgbaImage::new(cell * columns as u32, cell * list.len().div_ceil(columns).max(1) as u32);
+                let mut index = String::new();
+                for (k, (i, m)) in list.par_iter().map(|&i| (i, lib.load_model(i, 0))).collect::<Vec<_>>().into_iter().enumerate() {
+                    let a = &lib.assets()[i];
+                    let (row, column) = (k / columns, k % columns);
+                    index += &format!("{row},{column} {} | {} | {}", a.group, a.name, a.path);
+                    match m {
+                        Ok(m) if !m.model.indices.is_empty() => {
+                            index += &format!(" | {} clips\n", m.clips.len());
+                            let pose = m.model.rest_pose();
+                            r.set_model(Some(&m.model));
+                            let opts = ViewOptions { background: [0.2, 0.22, 0.26], ..Default::default() };
+                            r.render(&m.model, &pose, &Camera::frame(m.model.bounds(&pose), 1.0), &opts, [cell - 2; 2]);
+                            image::imageops::replace(&mut out, &r.read_back()?, (column as u32 * cell).into(), (row as u32 * cell).into());
+                        }
+                        Ok(_) => index += " | empty\n",
+                        Err(e) => index += &format!(" | ERR {e:#}\n"),
+                    }
+                }
+                out.save(Path::new(arg(2)?).join(format!("{n}.png")))?;
+                std::fs::write(Path::new(arg(2)?).join(format!("{n}.txt")), index)?;
+            }
+        }
         // textures <game> <every nth>: decodes textures, prints failures and formats
         "textures" => {
             use rayon::prelude::*;

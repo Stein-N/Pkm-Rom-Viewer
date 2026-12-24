@@ -3,6 +3,7 @@ pub mod clim;
 pub mod combiner;
 pub mod gallery;
 pub mod motion;
+pub mod names;
 pub mod rom;
 pub mod sound;
 pub mod source;

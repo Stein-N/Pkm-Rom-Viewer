@@ -3,6 +3,7 @@
 use crate::audio::Sound;
 use crate::bytes::Bytes;
 use anyhow::{Context, Result, bail};
+use std::collections::HashMap;
 
 pub fn decode(d: &[u8]) -> Result<Sound> {
     match d.get(..4) {
@@ -28,6 +29,60 @@ pub fn waves(d: &[u8]) -> Vec<(usize, usize)> {
         p += 4;
     }
     out
+}
+
+/// Names of the waves in a CSAR by their position. Waves have none of their
+/// own, but every bank does and lists the waves it plays.
+pub fn names(d: &[u8]) -> Result<HashMap<usize, String>> {
+    let strings = block(d, b"STRG")? + 8;
+    let table = strings + d.u32_at(strings + 4)? as usize;
+    let string = |i: usize| -> Result<String> {
+        let e = table + 4 + 12 * i;
+        d.fixed_str(table + d.u32_at(e + 4)? as usize, d.u32_at(e + 8)? as usize)
+    };
+    let info = block(d, b"INFO")? + 8;
+    // Positions of the entries of one of the lists
+    let list = |kind: u32| -> Result<Vec<usize>> {
+        let i = (0..8).find(|i| d.u32_at(info + 8 * i).is_ok_and(|k| k == kind)).context("list missing")?;
+        let base = info + d.u32_at(info + 8 * i + 4)? as usize;
+        (0..d.u32_at(base)? as usize).map(|i| Ok(base + d.u32_at(base + 8 + 8 * i)? as usize)).collect()
+    };
+    let (banks, archives, files) = (list(0x2101)?, list(0x2103)?, list(0x2106)?);
+    let start = block(d, b"FILE")? + 8;
+    let file = |i: usize| -> Result<(usize, usize)> {
+        let e = *files.get(i).context("file")?;
+        let at = e + d.u32_at(e + 4)? as usize;
+        if d.u32_at(e)? != 0x220C || d.u32_at(at + 4)? == u32::MAX {
+            bail!("file is stored elsewhere");
+        }
+        Ok((start + d.u32_at(at + 4)? as usize, d.u32_at(at + 8)? as usize))
+    };
+    let inside: Vec<Vec<usize>> = archives
+        .iter()
+        .map(|&e| {
+            let (at, n) = file(d.u32_at(e)? as usize)?;
+            Ok(waves(d.sub(at, n)?).into_iter().map(|w| at + w.0).collect())
+        })
+        .map(|w: Result<_>| w.unwrap_or_default())
+        .collect();
+    let mut out = HashMap::new();
+    for e in banks {
+        let Ok((at, _)) = file(d.u32_at(e)? as usize) else { continue };
+        // The first flag says that there is a name.
+        if d.get(at..at + 4) != Some(b"CBNK") || d.u32_at(e + 12)? & 1 == 0 {
+            continue;
+        }
+        let name = string(d.u32_at(e + 16)? as usize)?;
+        let info = at + d.u32_at(at + 0x18)? as usize + 8;
+        let list = info + d.u32_at(info + 4)? as usize;
+        for i in 0..d.u32_at(list)? as usize {
+            let (archive, index) = (d.u32_at(list + 4 + 8 * i)? & 0xFF_FFFF, d.u32_at(list + 8 + 8 * i)?);
+            if let Some(&w) = inside.get(archive as usize).and_then(|a| a.get(index as usize)) {
+                out.entry(w).or_insert_with(|| name.trim_start_matches("BANK_").to_owned());
+            }
+        }
+    }
+    Ok(out)
 }
 
 /// Position of a block listed in the common file header.

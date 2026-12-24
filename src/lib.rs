@@ -9,6 +9,7 @@ pub mod nds;
 pub mod render;
 pub mod scene;
 pub mod seam;
+pub mod sorting;
 pub mod switch;
 pub mod text;
 pub mod world;

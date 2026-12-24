@@ -70,8 +70,9 @@ impl Browser {
                 None => groups.push((a.group.clone(), vec![i])),
             }
         }
-        // Named categories first, generic archives last.
-        groups.sort_by_key(|(n, _)| (n.starts_with("Archiv ") || n == "Weitere Modelle", !n.starts_with("Pokémon") && n != "Overworld", n.to_lowercase()));
+        // What could not be assigned comes last.
+        let rest = |n: &str| n.starts_with("Weitere ") || n.ends_with("· Weitere") || n == "Testmodelle";
+        groups.sort_by_key(|(n, _)| (rest(n), !n.starts_with("Pokémon") && n != "Overworld", n.to_lowercase()));
         self.rows.clear();
         for (name, items) in groups {
             let open = !needles.is_empty() || self.open.contains(&(self.kind, name.clone()));

@@ -3,13 +3,14 @@
 use super::bch::{Bch, Kind as Table};
 use super::rom::{Garc, Rom, leaves, package};
 use super::world::Atlas;
+use super::names::Names;
 use super::{clim, gallery, motion, sound};
 use crate::audio::Sound;
 use crate::bytes::Bytes;
 use crate::cast::{Cast, readable};
 use crate::library::{Asset, Kind, LoadedModel, Source};
 use crate::scene::{Clip, Model, NamedClip, Pose, Texture};
-use crate::text;
+use crate::{sorting, text};
 use crate::world::World;
 use anyhow::{Context, Result, bail};
 use rayon::prelude::*;
@@ -44,17 +45,6 @@ pub struct N3dsSource {
     atlas: Option<Atlas>,
 }
 
-/// Archives of Pokémon Omega Ruby and Alpha Sapphire.
-const ORAS: [(&str, &str); 8] = [
-    ("a/0/2/1", "Charaktere"),
-    ("a/0/2/3", "Gebäude & Objekte"),
-    ("a/0/3/9", "Karten"),
-    ("a/0/1/4", "Karten-Texturen"),
-    ("a/1/3/3", "Trainer (Kampf)"),
-    ("a/1/3/6", "Kampfhintergründe"),
-    ("a/1/5/2", "Attacken-Effekte"),
-    ("a/1/6/9", "Zwischensequenzen"),
-];
 const CHARACTERS: &str = "a/0/2/1";
 const POKEMON: &str = "a/0/0/8";
 const CRIES: &str = "a/1/0/0";
@@ -72,9 +62,10 @@ impl N3dsSource {
     pub fn open(path: &Path) -> Result<Self> {
         let rom = Rom::open(path)?;
         let oras = ["ECRA", "ECLA"].iter().any(|c| rom.code.ends_with(c));
-        let species = if oras { species_names(&rom) } else { Vec::new() };
+        let mut names = if oras { Names::read(&rom) } else { Names::default() };
+        let cast = if oras { trainers(&rom, &mut names) } else { Cast::default() };
         let found: Vec<Found> =
-            (0..rom.files.len()).into_par_iter().map(|i| scan(&rom, i, oras, &species)).collect();
+            (0..rom.files.len()).into_par_iter().map(|i| scan(&rom, i, oras, &names)).collect();
         let (mut assets, mut locs) = (Vec::new(), Vec::new());
         let mut textures: HashMap<String, Vec<_>> = HashMap::new();
         for f in found {
@@ -87,8 +78,9 @@ impl N3dsSource {
             }
         }
         if oras {
-            name_characters(&mut assets, &trainers(&rom));
-            name_items(&rom, &mut assets, &mut locs);
+            name_characters(&mut assets, &cast);
+            name_items(&rom, &names.items, &mut assets, &mut locs);
+            name_pictures(&rom, &names, &mut assets);
         }
         let atlas = if oras { Atlas::read(&rom).ok() } else { None };
         for e in atlas.iter().flat_map(Atlas::entries) {
@@ -249,7 +241,7 @@ fn species_of_models(table: &[u8], count: usize) -> Vec<Option<Species>> {
 }
 
 /// Forms count from 11, mega evolutions from 51; 1 is the female model.
-fn form_label(s: Species, form: usize) -> String {
+fn form_label(s: Species, form: usize, names: &Names) -> String {
     // Only Charizard and Mewtwo have two mega evolutions.
     let two_megas = matches!(s.id, 6 | 150);
     match form {
@@ -258,16 +250,23 @@ fn form_label(s: Species, form: usize) -> String {
         51 if matches!(s.id, 382 | 383) => " · Proto".into(),
         51 | 52 if two_megas => format!(" · Mega {}", if form == 51 { 'X' } else { 'Y' }),
         51 => " · Mega".into(),
-        11..=50 => format!(" · Form {}", form - 10),
+        11..=50 => match names.form(s.id, form - 11) {
+            Some(n) => format!(" · {n}"),
+            None if form == 11 => String::new(),
+            None => format!(" · Form {}", form - 10),
+        },
         _ => format!(" · Form {form}"),
     }
 }
 
-/// Trainers by the archive member of their field model.
-fn trainers(rom: &Rom) -> Cast {
+/// Trainers by the archive member of their field model. Also names their
+/// pictures.
+fn trainers(rom: &Rom, names: &mut Names) -> Cast {
     const CLASS_NAMES: usize = 21;
     const TRAINER_NAMES: usize = 22;
-    let mut cast = Cast::default();
+    /// These trade places with other classes and look like them.
+    const BORROWED: [&str; 4] = ["Geheimbasis", "Secret Base", "Sihgers", "Pokémon-Trainer"];
+    let (mut cast, mut shown) = (Cast::default(), Cast::default());
     let archive = |p: &str| Garc::parse(rom.data(rom.find(p)?)).ok();
     let (Some(trainers), Some(classes)) = (archive("a/0/3/6"), archive("a/0/3/7")) else { return cast };
     let texts = ["a/0/7/6", "a/0/7/3"].iter().find_map(|p| {
@@ -277,8 +276,8 @@ fn trainers(rom: &Rom) -> Cast {
         // Tables and texts have to describe the same entries.
         (c.len() == classes.members.len() && n.len() == trainers.members.len()).then_some((c, n))
     });
-    let Some((class_names, names)) = texts else { return cast };
-    for (i, name) in names.iter().enumerate() {
+    let Some((class_names, people)) = texts else { return cast };
+    for (i, name) in people.iter().enumerate() {
         let Ok(class) = trainers.get(i).u16_at(2).map(usize::from) else { continue };
         if class >= class_names.len() {
             continue;
@@ -286,7 +285,17 @@ fn trainers(rom: &Rom) -> Cast {
         if let Ok(model) = classes.get(class).u16_at(8) {
             cast.add(&model.to_string(), name, &class_names[class]);
         }
+        if let Ok(picture) = classes.get(class).u16_at(4) {
+            shown.add(&picture.to_string(), name, &class_names[class]);
+        }
     }
+    let mut pictures: Vec<(usize, String)> = class_names
+        .into_iter()
+        .enumerate()
+        .filter_map(|(i, name)| Some((classes.get(i).u16_at(4).ok()? as usize, name)))
+        .collect();
+    pictures.sort_by_key(|(_, name)| BORROWED.contains(&name.as_str()));
+    names.name_trainers(&shown, &pictures);
     cast
 }
 
@@ -313,12 +322,11 @@ fn name_characters(assets: &mut [Asset], cast: &Cast) {
 
 /// Replaces the numbered item pictures by one entry for each item. They stay
 /// as they are if the names or the table are missing.
-fn name_items(rom: &Rom, assets: &mut Vec<Asset>, locs: &mut Vec<Loc>) {
+fn name_items(rom: &Rom, names: &[String], assets: &mut Vec<Asset>, locs: &mut Vec<Loc>) {
     let Some(file) = rom.find(gallery::ITEMS) else { return };
-    let named = text_lists(rom).find(|l| l.len() > 700 && ["Meisterball", "Master Ball"].contains(&l[1].as_str()));
     let count = Garc::parse(rom.data(file)).map_or(0, |g| g.members.len());
-    let (Some(names), Ok(program)) = (named, rom.program()) else { return };
-    let Some(items) = gallery::items(&program, &names, count) else { return };
+    let Ok(program) = rom.program() else { return };
+    let Some(items) = gallery::items(&program, names, count).filter(|_| !names.is_empty()) else { return };
     let old = |l: &Loc| matches!(l, Loc::Picture(f, _) if *f == file);
     let mut keep = locs.iter().map(|l| !old(l)).collect::<Vec<_>>().into_iter();
     assets.retain(|_| keep.next().unwrap_or(true));
@@ -329,23 +337,45 @@ fn name_items(rom: &Rom, assets: &mut Vec<Asset>, locs: &mut Vec<Loc>) {
     }
 }
 
-/// All texts. There is one archive per language; German comes first if it is
-/// present.
-fn text_lists(rom: &Rom) -> impl Iterator<Item = Vec<String>> {
-    ["a/0/7/6", "a/0/7/3"].iter().filter_map(|p| rom.find(p)).flat_map(|f| {
-        let g = Garc::parse(rom.data(f)).ok();
-        (0..g.as_ref().map_or(0, |g| g.members.len())).filter_map(move |i| text::lines(&g.as_ref()?.get(i)).ok())
-    })
+/// Names the large pictures of Pokémon. They are in the order of the models,
+/// first in normal, then in shiny colors.
+fn name_pictures(rom: &Rom, names: &Names, assets: &mut [Asset]) {
+    const XERNEAS: usize = 716;
+    let Some(g) = rom.find(POKEMON).and_then(|f| Garc::parse(rom.data(f)).ok()) else { return };
+    let numbers = species_of_models(&g.get(0), g.members.len().saturating_sub(SHARED) / STRIDE);
+    let member = |a: &Asset, archive: &str| -> Option<usize> { a.path.strip_prefix(archive)?.strip_prefix('#')?.parse().ok() };
+    let models: HashMap<usize, String> =
+        assets.iter().filter_map(|a| Some(((member(a, POKEMON)? - SHARED) / STRIDE, a.name.clone()))).collect();
+    let mut labels: Vec<String> = vec!["0000 Unbekannt".into()];
+    for (i, s) in numbers.iter().enumerate() {
+        // The last model is the egg, which has no picture.
+        let Some((s, name)) = s.and_then(|s| Some((s, names.species.get(s.id).filter(|n| readable(n))?))) else { continue };
+        let usual = || format!("{:04} {name}", s.id);
+        labels.push(models.get(&i).cloned().unwrap_or_else(usual));
+        // One model shows both modes, but there are two pictures.
+        if s.id == XERNEAS {
+            labels.push(format!("{} · {}", usual(), names.form(s.id, 1).unwrap_or_default()));
+        }
+    }
+    let count = labels.len() - 1;
+    let pictures = assets.iter().filter_map(|a| member(a, gallery::POKEMON)).max();
+    if pictures != Some(2 * count) {
+        return;
+    }
+    for a in assets.iter_mut() {
+        let Some(p) = member(a, gallery::POKEMON) else { continue };
+        if p <= count {
+            a.name = labels[p].clone();
+        } else {
+            a.name = labels[p - count].clone();
+            a.group += " (schillernd)";
+        }
+    }
 }
 
-fn species_names(rom: &Rom) -> Vec<String> {
-    text_lists(rom)
-        .find(|l| l.len() > 700 && matches!((l[1].as_str(), l[2].as_str()), ("Bisasam", "Bisaknosp") | ("Bulbasaur", "Ivysaur")))
-        .unwrap_or_default()
-}
-
-fn scan(rom: &Rom, file: usize, oras: bool, species: &[String]) -> Found {
+fn scan(rom: &Rom, file: usize, oras: bool, names: &Names) -> Found {
     let mut out = Found::default();
+    let species = &names.species;
     let (path, data) = (&rom.files[file].path, rom.data(file));
     let mut add = |kind, group: &str, name: String, path: String, loc| {
         out.assets.push((Asset { kind, group: group.into(), name, path }, loc));
@@ -357,15 +387,26 @@ fn scan(rom: &Rom, file: usize, oras: bool, species: &[String]) -> Found {
         return out;
     }
     if data.magic(b"CSAR") {
+        let known = sound::names(data).unwrap_or_default();
+        let mut seen: HashMap<&str, usize> = HashMap::new();
         for (i, (at, n)) in sound::waves(data).into_iter().enumerate() {
-            add(Kind::Sound, "Effekte", format!("Effekt {i:04}"), path.clone(), Loc::Wave(file, None, at, n));
+            let (group, name) = match known.get(&at) {
+                Some(name) => {
+                    let count = seen.entry(name).or_default();
+                    *count += 1;
+                    let label = sorting::move_label(&names.moves, name).unwrap_or_else(|| name.clone());
+                    (sorting::effect(name), if *count > 1 { format!("{label} ({count})") } else { label })
+                }
+                None => ("Effekte · Weitere", format!("Effekt {i:04}")),
+            };
+            add(Kind::Sound, group, name, path.clone(), Loc::Wave(file, None, at, n));
         }
         return out;
     }
     let Ok(g) = Garc::parse(data) else { return out };
     if oras && path == POKEMON {
         let count = g.members.len().saturating_sub(SHARED) / STRIDE;
-        let names: Vec<_> = (0..count)
+        let models: Vec<_> = (0..count)
             .into_par_iter()
             .map(|i| {
                 let d = g.get(SHARED + STRIDE * i);
@@ -376,7 +417,7 @@ fn scan(rom: &Rom, file: usize, oras: bool, species: &[String]) -> Found {
             .collect();
         let table = g.get(0);
         let numbers = species_of_models(&table, count);
-        for (i, internal) in names.iter().enumerate() {
+        for (i, internal) in models.iter().enumerate() {
             // A few entries are empty.
             let Some(internal) = internal else { continue };
             // Only the last part of the internal name is reliable: "pm0006_51".
@@ -384,7 +425,8 @@ fn scan(rom: &Rom, file: usize, oras: bool, species: &[String]) -> Found {
             let form = internal.split('_').nth(1).and_then(|n| n.parse().ok()).unwrap_or(0);
             let known = numbers[i].and_then(|s| Some((s, species.get(s.id).filter(|n| readable(n))?)));
             let name = match known {
-                Some((s, n)) => format!("{:04} {n}{}", s.id, form_label(s, form)),
+                Some((s, n)) => format!("{:04} {n}{}", s.id, form_label(s, form, names)),
+                None if internal.starts_with("pm0000") && !species.is_empty() => format!("0000 {}", species[0]),
                 None => format!("{i:04} {internal}"),
             };
             let first = SHARED + STRIDE * i;
@@ -392,10 +434,6 @@ fn scan(rom: &Rom, file: usize, oras: bool, species: &[String]) -> Found {
         }
         return out;
     }
-    let group = ORAS
-        .iter()
-        .find(|(p, _)| oras && p == path)
-        .map_or_else(|| format!("Archiv {path}"), |(_, n)| (*n).to_owned());
     // Menu pictures
     let pictures: Vec<(usize, bool, Vec<(String, usize)>)> = (0..g.members.len())
         .into_par_iter()
@@ -408,13 +446,13 @@ fn scan(rom: &Rom, file: usize, oras: bool, species: &[String]) -> Found {
         .collect();
     for (m, single, sets) in pictures {
         if single {
-            let (group, name) = if oras { gallery::picture(path, m, species) } else { (group.clone(), format!("Bild {m:04}")) };
+            let (group, name) = if oras { gallery::picture(path, m, names) } else { ("Bilder".into(), format!("{path} · {m:04}")) };
             add(Kind::Texture, &group, name, format!("{path}#{m}"), Loc::Picture(file, m));
         }
         for (i, (title, count)) in sets.into_iter().enumerate() {
-            let group = if oras { gallery::menu(path, &title).to_owned() } else { group.clone() };
+            let group = gallery::menu(if oras { path } else { "" }, &title);
             let name = if count > 1 { format!("{title} · {count} Bilder") } else { title };
-            add(Kind::Texture, &group, name, format!("{path}#{m}.{i}"), Loc::Pictures(file, m, i));
+            add(Kind::Texture, group, name, format!("{path}#{m}.{i}"), Loc::Pictures(file, m, i));
         }
     }
     let mut cries = 0;
@@ -446,10 +484,12 @@ fn scan(rom: &Rom, file: usize, oras: bool, species: &[String]) -> Found {
         for (e, models, textures, waves) in found {
             let at = format!("{path}#{m}.{e}");
             for (i, n) in models.iter().enumerate() {
-                add(Kind::Model, &group, format!("{m:04} {n}"), at.clone(), Loc::Model(file, m, e, i));
+                let group = if oras { gallery::model(path, n) } else { "" };
+                let known = gallery::model_name(path, n, names).filter(|_| oras);
+                add(Kind::Model, group, known.unwrap_or_else(|| format!("{m:04} {n}")), at.clone(), Loc::Model(file, m, e, i));
             }
             if models.is_empty() && !textures.is_empty() {
-                let group = if oras { gallery::textures(path).unwrap_or(&group) } else { &group };
+                let group = gallery::textures(path).filter(|_| oras).unwrap_or("");
                 add(Kind::Texture, group, format!("{m:04} {}", textures[0]), at.clone(), Loc::Textures(file, m, e));
             }
             out.textures.extend(textures.into_iter().map(|n| (n, (file, m, e))));
@@ -467,6 +507,7 @@ fn scan(rom: &Rom, file: usize, oras: bool, species: &[String]) -> Found {
             }
         }
     }
+    sorting::settle(path, None, out.assets.iter_mut().map(|a| &mut a.0));
     out
 }
 
@@ -567,7 +608,7 @@ mod tests {
 
     #[test]
     fn readable_forms() {
-        let label = |id, female, form| form_label(Species { id, female }, form);
+        let label = |id, female, form| form_label(Species { id, female }, form, &Names::default());
         assert_eq!(label(6, false, 0), "");
         assert_eq!(label(6, false, 52), " · Mega Y");
         assert_eq!(label(3, true, 51), " · Mega");

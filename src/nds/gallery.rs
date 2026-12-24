@@ -21,7 +21,7 @@ const FIRST_ICON: usize = 7;
 const FIRST_FOOTPRINT: usize = 5;
 
 /// Category of the graphics in an archive and what to call them.
-const SHELVES: [(&str, &str, &str); 75] = [
+const SHELVES: [(&str, &str, &str); 105] = [
     ("a/0/0/0", "Overlay · Fenster & Schrift", "Schrift"),
     ("a/0/0/1", "Overlay · Fenster & Schrift", "Ladezeichen"),
     ("a/0/0/4", "Pokémon-Sprites", ""),
@@ -97,7 +97,40 @@ const SHELVES: [(&str, &str, &str); 75] = [
     ("a/0/4/0", "Overlay · Menüs", "Trainerpass"),
     ("a/0/3/4", "Overlay · C-Gear & Funk", "Geschenk"),
     ("a/0/8/8", "Overlay · Menüs", "Menü 0/8/8"),
+    ("a/0/3/3", "Overlay · C-Gear & Funk", "Verbindung"),
+    ("a/0/3/5", "Overlay · C-Gear & Funk", "Übertragung"),
+    ("a/0/3/9", "Overlay · Menüs", "Menü 0/3/9"),
+    ("a/0/4/3", "Overlay · C-Gear & Funk", "Begrüßung"),
+    ("a/0/4/4", "Minispiele", "Countdown"),
+    ("a/0/5/4", "Overlay · Menüs", "Menü 0/5/4"),
+    ("a/0/5/9", "Overlay · Fenster & Schrift", "Zahleneingabe"),
+    ("a/0/6/3", "Overlay · Menüs", "Menü 0/6/3"),
+    ("a/0/6/8", "Entwickler-Werkzeuge", "Kameraeinstellung"),
+    ("a/0/7/6", "Overlay · Menüs", "Team"),
+    ("a/0/8/9", "Overlay · C-Gear & Funk", "Aktivitäten"),
+    ("a/0/9/6", "Overlay · Menüs", "Menü 0/9/6"),
+    ("a/0/9/9", "Overlay · Kampf", "Beutel"),
+    ("a/1/0/0", "Overlay · Kampf", "Team"),
+    ("a/1/0/2", "Effekte · Tausch & Entwicklung", "Tausch"),
+    ("a/1/0/3", "Effekte · Tausch & Entwicklung", "Tausch-Szene"),
+    ("a/1/0/4", "Effekte · Tausch & Entwicklung", "Infrarot-Szene"),
+    ("a/1/0/6", "Overlay · Menüs", "Pummeluff"),
+    ("a/1/3/3", "Overlay · C-Gear & Funk", "Funk 1/3/3"),
+    ("a/1/6/1", "Titelbild & Intro", "Vorspann"),
+    ("a/1/6/4", "Titelbild & Intro", "Copyright"),
+    ("a/1/7/2", "Overlay · Viso-Caster", "Zeichnen"),
+    ("a/1/8/3", "Minispiele", "Eier-Spiel"),
+    ("a/1/8/4", "Minispiele", "Start"),
+    ("a/1/8/9", "Effekte · Tausch & Entwicklung", "Entwicklung"),
+    ("a/1/9/2", "Overlay · Menüs", "Menü 1/9/2"),
+    ("a/1/9/7", "Overlay · C-Gear & Funk", "Weltkugel"),
+    ("a/2/0/6", "Overlay · Menüs", "Metro-Karte"),
+    ("a/2/1/6", "Overlay · Kampf", "Einleitung"),
+    ("a/2/3/4", "Overlay · Fenster & Schrift", "Fehlermeldung"),
 ];
+
+/// Category of all other archives
+const UNKNOWN: &str = "Overlay · Weitere";
 
 /// Colors of a graphic.
 #[derive(Clone, Copy, Debug)]
@@ -143,6 +176,7 @@ const JAPANESE: [Option<usize>; 26] = [
 #[derive(Default)]
 pub struct Gallery {
     pub species: Vec<String>,
+    pub moves: Vec<String>,
     /// Item graphic -> palette and name
     items: HashMap<usize, (usize, String)>,
     classes: Vec<String>,
@@ -165,6 +199,7 @@ impl Gallery {
         let mut out = Self {
             species: species.cloned().unwrap_or_default(),
             classes: find(2, &["Teenager", "Youngster"]),
+            moves: find(1, &["Pfund", "Pound"]),
             ..Self::default()
         };
         let Ok(program) = rom.program() else { return out };
@@ -230,6 +265,8 @@ impl Gallery {
             _ => (None, None),
         };
         let name = name.unwrap_or_else(|| match label {
+            // Several archives share the category without a name.
+            "" if group == UNKNOWN => format!("Grafik {} · {k:04}", path.strip_prefix("a/").unwrap_or(path)),
             "" => format!("Grafik {k:04}"),
             l => format!("{l} {k:04}"),
         });
@@ -271,7 +308,7 @@ impl Gallery {
 pub fn shelf(path: &str) -> (String, &'static str) {
     match SHELVES.iter().find(|s| s.0 == path) {
         Some((_, group, label)) => ((*group).to_owned(), label),
-        None => ("Overlay · Weitere".into(), ""),
+        None => (UNKNOWN.into(), ""),
     }
 }
 
@@ -329,6 +366,7 @@ mod tests {
     fn names_say_what_a_graphic_shows() {
         let g = Gallery {
             species: vec!["-".into(), "Bisasam".into()],
+            moves: Vec::new(),
             items: [(4, (5, "001 Meisterball".into()))].into(),
             classes: (0..105).map(|i| format!("\u{2486}\u{2487}-Klasse {i}")).collect(),
             icons: vec![0, 0x21],

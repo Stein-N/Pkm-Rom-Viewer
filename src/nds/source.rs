@@ -7,6 +7,7 @@ use super::{anim, g2d::{self, Layout}, gallery, sdat::Sdat, world::{self, Atlas}
 use crate::audio::Sound;
 use crate::library::{Asset, Kind, LoadedModel, Source};
 use crate::scene::{NamedClip, Texture};
+use crate::sorting;
 use crate::world::World;
 use anyhow::{Context, Result, bail};
 use rayon::prelude::*;
@@ -47,25 +48,72 @@ struct Found {
     sounds: Vec<Vec<u8>>,
 }
 
-/// Archives of Pokémon Black/White with known contents.
-const BW_ARCHIVES: [(&str, &str); 11] = [
-    ("a/0/0/4", "Pokémon-Sprites"),
-    ("a/0/0/7", "Pokémon-Icons"),
+/// Archives of Pokémon Black/White with models. Some models exist in several;
+/// the first of these lists them.
+const BW_MODELS: [(&str, &str); 48] = [
     ("a/0/0/8", "Karten"),
     ("a/0/1/1", "Kampf"),
-    ("a/0/1/4", "Karten-Texturen"),
     ("a/0/4/9", "Overworld-Sprites"),
-    ("a/1/7/6", "Gebäude-Texturen (außen)"),
-    ("a/1/7/7", "Gebäude-Texturen (innen)"),
     ("a/2/2/9", "Gebäude (außen)"),
     ("a/2/3/0", "Gebäude (innen)"),
     ("a/1/1/5", "Zwischensequenzen"),
+    ("a/1/6/0", "Zwischensequenzen"),
+    ("a/1/5/0", "Zwischensequenzen"),
+    ("a/2/0/5", "Zwischensequenzen"),
+    ("a/0/4/0", "Menü-Szenen"),
+    ("a/0/4/7", "Musical"),
+    ("a/0/7/4", "Feld-Effekte"),
+    ("a/0/7/5", "Feld-Effekte"),
+    ("a/0/8/9", "Menü-Szenen"),
+    ("a/0/9/4", "Tausch & Entwicklung"),
+    ("a/1/0/2", "Tausch & Entwicklung"),
+    ("a/1/0/3", "Tausch & Entwicklung"),
+    ("a/1/0/4", "Tausch & Entwicklung"),
+    ("a/1/0/7", "Arenen & Pokémon Liga"),
+    ("a/1/1/0", "Arenen & Pokémon Liga"),
+    ("a/1/2/1", "Arenen & Pokémon Liga"),
+    ("a/1/2/2", "Arenen & Pokémon Liga"),
+    ("a/1/2/7", "Schiffe & Fahrzeuge"),
+    ("a/1/2/9", "Kampfübergänge"),
+    ("a/1/3/0", "Bewegte Kartenobjekte"),
+    ("a/1/3/5", "Arenen & Pokémon Liga"),
+    ("a/1/3/8", "Bewegte Kartenobjekte"),
+    ("a/1/4/8", "Schiffe & Fahrzeuge"),
+    ("a/1/5/3", "Arenen & Pokémon Liga"),
+    ("a/1/5/7", "Arenen & Pokémon Liga"),
+    ("a/1/6/2", "Arenen & Pokémon Liga"),
+    ("a/1/7/0", "Titelbild & Abspann"),
+    ("a/1/8/1", "Kampfübergänge"),
+    ("a/1/8/2", "Tausch & Entwicklung"),
+    ("a/1/8/3", "Minispiele"),
+    ("a/1/8/9", "Tausch & Entwicklung"),
+    ("a/1/9/0", "Bewegte Kartenobjekte"),
+    ("a/1/9/7", "Menü-Szenen"),
+    ("a/2/0/4", "Feld-Effekte"),
+    ("a/2/0/7", "Bewegte Kartenobjekte"),
+    ("a/2/1/0", "Bewegte Kartenobjekte"),
+    ("a/2/1/7", "Schiffe & Fahrzeuge"),
+    ("a/2/1/8", "Feld-Effekte"),
+    ("a/2/1/9", "Feld-Effekte"),
+    ("a/2/2/0", "Titelbild & Abspann"),
+    ("a/2/2/2", "Schiffe & Fahrzeuge"),
+    ("a/2/2/8", "Bewegte Kartenobjekte"),
+    ("titledemo.narc", "Titelbild & Abspann"),
 ];
+
+/// Category of a model; empty for archives without a known purpose.
+fn model_group(path: &str, name: &str) -> &'static str {
+    match name {
+        // The trains between the effects of the field
+        _ if path == "a/0/7/5" && name.starts_with("b_train") => "Schiffe & Fahrzeuge",
+        _ if path == "a/1/6/0" && (name.starts_with("title_") || name.starts_with("ending_")) => "Titelbild & Abspann",
+        _ => BW_MODELS.iter().find(|m| m.0 == path).map_or("", |m| m.1),
+    }
+}
+
 /// Building packs and the texture packs with the same numbering.
 const BW_BUILDINGS: [(&str, &str); 2] = [("a/2/2/9", "a/1/7/6"), ("a/2/3/0", "a/1/7/7")];
 const BW_MAPS: &str = "a/0/0/8";
-/// Group for models from archives without a known purpose.
-const OTHER_MODELS: &str = "Weitere Modelle";
 
 impl NdsSource {
     pub fn open(path: &Path) -> Result<Self> {
@@ -75,7 +123,7 @@ impl NdsSource {
         let mut found: Vec<Found> =
             (0..rom.files.len()).into_par_iter().map(|i| scan(&rom, i, gallery.as_ref())).collect();
 
-        let species = gallery.map(|g| g.species).unwrap_or_default();
+        let (species, moves) = gallery.map(|g| (g.species, g.moves)).unwrap_or_default();
         let (mut assets, mut locs) = (Vec::new(), Vec::new());
         let mut texture_index: HashMap<String, Vec<_>> = HashMap::new();
         let mut sounds = Vec::new();
@@ -89,7 +137,7 @@ impl NdsSource {
             }
             for d in f.sounds.drain(..) {
                 let Ok(s) = Sdat::parse(&d) else { continue };
-                list_sounds(&s, sounds.len(), &rom.files[i].path, &species, &mut assets, &mut locs);
+                list_sounds(&s, sounds.len(), &rom.files[i].path, (&species, &moves), &mut assets, &mut locs);
                 sounds.push(s);
             }
         }
@@ -142,8 +190,11 @@ impl NdsSource {
             .into_par_iter()
             .filter(|(_, list)| list.len() > 1)
             .flat_map_iter(|((d, index), mut list)| {
-                // Prefer the copy in a group that says what it is.
-                list.sort_by_key(|&i| (self.assets[i].group == OTHER_MODELS, i));
+                let rank = |i: usize| {
+                    let file = self.assets[i].path.split('#').next();
+                    BW_MODELS.iter().position(|m| Some(m.0) == file).unwrap_or(BW_MODELS.len())
+                };
+                list.sort_by_key(|&i| (rank(i), i));
                 let own = TexSet::parse(&d).ok().flatten().is_some();
                 let mut kept: Vec<Option<Vec<Texture>>> = Vec::new();
                 list.retain(|&i| {
@@ -227,10 +278,6 @@ fn scan(rom: &Rom, file: usize, gallery: Option<&Gallery>) -> Found {
     let mut out = Found::default();
     let bw = gallery.is_some();
     let (path, data) = (&rom.files[file].path, rom.data(file));
-    let named = BW_ARCHIVES.iter().find(|(p, _)| bw && p == path);
-    let known = named.is_some();
-    let group = named
-        .map_or_else(|| format!("Archiv {}", path.trim_end_matches(".narc")), |(_, n)| (*n).to_owned());
     if data.starts_with(b"SDAT") {
         out.sounds.push(data.to_vec());
         return out;
@@ -253,7 +300,7 @@ fn scan(rom: &Rom, file: usize, gallery: Option<&Gallery>) -> Found {
                     let e = g.entry(path, k);
                     (e.group, e.name, e.look)
                 }
-                None => (group.clone(), format!("Grafik {k:04}"), None),
+                None => (String::new(), format!("Grafik {} · {k:04}", path.trim_end_matches(".narc")), None),
             };
             if copy {
                 continue;
@@ -274,26 +321,51 @@ fn scan(rom: &Rom, file: usize, gallery: Option<&Gallery>) -> Found {
                     let first = set.textures.first().map_or("", |t| t.0.as_str());
                     let (group, name) = match gallery {
                         Some(_) => (gallery::shelf(path).0, Gallery::set_name(path, k, first, set.textures.len())),
-                        None => (group.clone(), format!("{k:04} {first}")),
+                        None => (String::new(), format!("{k:04} {first}")),
                     };
                     let asset = Asset { kind: Kind::Texture, group, name, path: at.clone() };
                     out.assets.push((asset, Loc::Textures(file, k, e)));
                 }
             }
             if d.starts_with(b"BMD0") {
-                let group = if bw && !known { OTHER_MODELS } else { &group };
                 for (m, name) in nitro::model_names(d).unwrap_or_default().into_iter().enumerate() {
+                    let group = if bw { model_group(path, &name) } else { "" };
                     let asset = Asset { kind: Kind::Model, group: group.into(), name, path: at.clone() };
                     out.assets.push((asset, Loc::Model(file, k, e, m)));
                 }
             }
         }
     }
+    sorting::settle(path, contents(&members), out.assets.iter_mut().map(|a| &mut a.0));
     out
 }
 
+/// What the structure of an archive says about its contents. The layouts are
+/// those of the fifth generation.
+fn contents(members: &[&[u8]]) -> Option<&'static str> {
+    let is = |i: usize, magic: &[u8]| {
+        members.get(i).is_some_and(|m| m.starts_with(magic) || (matches!(m.first(), Some(0x10 | 0x11)) && m.get(5..9) == Some(magic)))
+    };
+    let all = |list: &[&[u8]]| members.len() > 20 && members.iter().all(|m| list.iter().any(|l| m.starts_with(l)));
+    // Graphics at some and colors at other places of the first groups of files
+    let groups = |stride: usize, graphic: usize, colors: usize| {
+        members.len() >= 40 * stride && (0..4).all(|g| is(g * stride + graphic, b"RGCN") && is(g * stride + colors, b"RLCN"))
+    };
+    match () {
+        _ if all(&[b"WB", b"GC", b"NG", b"RD"]) => Some("Karten"),
+        _ if all(&[b"AB"]) => Some("Gebäude & Objekte"),
+        _ if groups(20, 0, 18) => Some("Pokémon-Sprites"),
+        _ if groups(8, 0, 7) => Some("Trainer"),
+        _ if members.len() > 400 && groups(2, 2, 3) => Some("Items"),
+        _ if members.len() > 1000 && is(0, b"RLCN") && (7..40).step_by(2).all(|i| is(i, b"RGCN")) => Some("Pokémon-Icons"),
+        _ if members.len() > 300 && (members.len() / 2..members.len()).all(|i| is(i, b"BTX0")) => Some("Overworld-Sprites"),
+        _ => None,
+    }
+}
+
+/// `species` and `moves` are the names of those in the language of the game.
 fn list_sounds(
-    s: &Sdat, index: usize, path: &str, species: &[String], assets: &mut Vec<Asset>, locs: &mut Vec<Loc>,
+    s: &Sdat, index: usize, path: &str, (species, moves): (&[String], &[String]), assets: &mut Vec<Asset>, locs: &mut Vec<Loc>,
 ) {
     let mut add = |group: &str, name: String, loc| {
         assets.push(Asset { kind: Kind::Sound, group: group.into(), name, path: path.into() });
@@ -304,11 +376,12 @@ fn list_sounds(
         let group = match name.split('_').next() {
             Some("BGM") => "Musik",
             Some("ME") => "Jingles",
-            Some("SE") => "Effekte",
+            Some("SE") => sorting::effect(&name),
             Some("PV") => "Pokémon-Rufe (Sequenz)",
             _ => "Sequenzen",
         };
-        add(group, name, Loc::Sequence(index, i));
+        let label = sorting::move_label(moves, &name).filter(|_| name.starts_with("SE_"));
+        add(group, label.unwrap_or(name), Loc::Sequence(index, i));
     }
     for (i, q) in s.streams.iter().enumerate() {
         add("Streams", q.name.clone(), Loc::Stream(index, i));
@@ -476,5 +549,24 @@ mod tests {
         ];
         number_namesakes(&mut list);
         assert_eq!(list.map(|a| a.name), ["tv01", "tv01", "tv01 (2)", "tv01"]);
+    }
+
+    #[test]
+    fn archives_are_recognized_by_their_structure() {
+        let map: &[u8] = b"WB\x04\0";
+        assert_eq!(contents(&[map; 30]), Some("Karten"));
+        assert_eq!(contents(&[map; 3]), None);
+        let sprites: Vec<&[u8]> = (0..2000).map(|i| match i % 20 { 0 => &b"RGCN"[..], 18 | 19 => b"RLCN", _ => b"" }).collect();
+        assert_eq!(contents(&sprites), Some("Pokémon-Sprites"));
+        let items: Vec<&[u8]> = (0..500).map(|i| match i { 0 => &b"RNAN"[..], 1 => b"RECN", _ if i % 2 == 0 => b"RGCN", _ => b"RLCN" }).collect();
+        assert_eq!(contents(&items), Some("Items"));
+    }
+
+    #[test]
+    fn models_are_sorted_by_archive_and_name() {
+        assert_eq!(model_group("a/0/7/5", "b_train01"), "Schiffe & Fahrzeuge");
+        assert_eq!(model_group("a/0/7/5", "kage"), "Feld-Effekte");
+        assert_eq!(model_group("a/1/6/0", "ending_b_01"), "Titelbild & Abspann");
+        assert_eq!(model_group("a/9/9/9", "x"), "");
     }
 }
