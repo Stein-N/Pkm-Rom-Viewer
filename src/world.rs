@@ -25,11 +25,23 @@ pub struct Batch {
     pub indices: Range<u32>,
 }
 
+/// A placed model within a cell.
+pub struct Part {
+    pub name: String,
+    pub layer: Layer,
+    pub vertices: Range<u32>,
+    /// Already applied to the vertices
+    pub transform: Mat4,
+    /// Equal for the same model in different places
+    pub shape: u64,
+}
+
 #[derive(Default)]
 pub struct Cell {
     pub vertices: Vec<Vertex>,
     pub indices: Vec<u32>,
     pub batches: Vec<Batch>,
+    pub parts: Vec<Part>,
     pub bounds: Option<(Vec3, Vec3)>,
 }
 
@@ -263,6 +275,16 @@ impl Builder {
             let first = cell.vertices.len() as u32;
             let palette = p.model.resolve(&p.model.rest_pose()).palette;
             cell.vertices.extend(p.model.vertices.iter().map(|v| place(v, &palette, &p.transform)));
+            let mut shape = DefaultHasher::new();
+            (bytemuck::cast_slice::<_, u8>(&p.model.vertices), &p.model.indices).hash(&mut shape);
+            p.model.meshes.iter().for_each(|m| (materials[m.material], &m.indices).hash(&mut shape));
+            cell.parts.push(Part {
+                name: p.model.name.clone(),
+                layer: p.layer,
+                vertices: first..cell.vertices.len() as u32,
+                transform: p.transform,
+                shape: shape.finish(),
+            });
             for m in &p.model.meshes {
                 let layer = if p.backdrop.contains(&m.material) { Layer::Backdrop } else { p.layer };
                 let list = lists.entry((layer, materials[m.material])).or_default();

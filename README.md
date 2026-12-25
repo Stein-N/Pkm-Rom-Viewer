@@ -160,6 +160,30 @@ schreibt jedes Modell als eigene `.glb`-Datei in einen neuen Unterordner, bei
 mehreren Gruppen mit einem Ordner je Gruppe. Exportiert wird die normale
 Variante. Während des Exports lässt sich der Viewer weiter benutzen.
 
+### Karten der Welt
+
+„Modelle als GLB exportieren (Godot)“ rechts in der Weltansicht schreibt die
+angezeigte Karte in einen neuen Unterordner, in Schwarz/Weiß in der gewählten
+Jahreszeit. Mehrere Karten lassen sich im Reiter „Welt“ wie Modelle anhaken, dann
+immer im Frühling.
+
+- Jedes Gebäude und jeder Baum, den das Spiel einzeln platziert, ist ein eigenes
+  Objekt mit Namen unter „Objekte“. Der Untergrund liegt unter „Boden“. Gleiche
+  Modelle teilen sich ihre Geometrie.
+- Karmesin: Jede Welt wird ein Ordner mit einer Datei je Kachel von 500 × 500
+  Metern, benannt nach Spalte, Reihe und größtem Ort, zum Beispiel
+  `Kachel 08-05 Fermanca City.glb`. Alle Kacheln behalten ihre Position und passen
+  ohne Verschieben aneinander. Meer und andere sehr große Modelle stehen in
+  `Umgebung.glb`.
+- Paldea ergibt 101 Dateien mit zusammen 2,5 GB und dauert einige Minuten.
+- Karmesin: Der Boden bekommt eine fertig gemischte Textur mit etwa 12 cm je
+  Bildpunkt. Modelle haben die verkleinerten Texturen der Weltansicht. In voller
+  Auflösung lassen sie sich einzeln im Reiter „Modelle“ exportieren.
+- Bewegtes Wasser läuft in der Animation `Umgebung`, die in Godot von selbst eine
+  Schleife ist. Drehende Texturen stehen still.
+- Die gemalte Kulisse (Himmel und Fernsicht) wird nicht exportiert.
+- Geprüft mit Godot 4.8 und Blender 5.3.
+
 ## Spielfigur aus Karmesin
 
 Unter „Spielfigur & Kleidung“ stehen vier Einträge „Spielfigur · …“. Sie setzen
@@ -202,6 +226,7 @@ Auswahl der Variante wechselt zwischen zwei Frisuren mit passender Uniform.
 - `src/world.rs`, `src/render/world.rs`: zusammengesetzte Karten und ihre Darstellung
 - `src/seam.rs`: Nähte zwischen überlappenden Karten
 - `src/export.rs`, `src/batch.rs`: GLB-Export, einzeln und gesammelt
+- `src/export/world.rs`: GLB-Export ganzer Karten
 - `src/ui`, `src/app.rs`: Oberfläche
 - `src/bin/probe.rs`: Kommandozeilenwerkzeug zum Untersuchen und Testen
 

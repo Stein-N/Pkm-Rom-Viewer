@@ -252,6 +252,15 @@ fn main() -> Result<()> {
             if args.get(5).is_none() { return Ok(()); }
             std::fs::write(format!("{}.json", arg(3)?), serde_json::Value::from(checks).to_string())?;
         }
+        // export-worlds <game> <part of names> <folder> [variant]: writes maps as GLB
+        "export-worlds" => {
+            let lib = library::open(Path::new(arg(1)?))?;
+            let list: Vec<usize> = (0..lib.assets().len()).filter(|&i| lib.assets()[i].kind == Kind::World && lib.assets()[i].name.contains(&args[2])).collect();
+            let variant = args.get(4).and_then(|s| s.parse().ok()).unwrap_or(0);
+            let (t, progress) = (Instant::now(), pkm_rom_viewer::batch::Progress::default());
+            let s = pkm_rom_viewer::batch::export(&*lib, &list, variant, Path::new(arg(3)?), &progress)?;
+            println!("{} maps, {} files, {:.1} MB in {:?}, failed {:?}, notes {:?}", s.written, s.files, progress.bytes.into_inner() as f32 / 1e6, t.elapsed(), s.failed, s.notes);
+        }
         // exports <game> <every nth>: exports models to memory
         "exports" => {
             use rayon::prelude::*;

@@ -48,6 +48,8 @@ struct Flight {
 
 pub enum Action {
     Variant(usize),
+    /// Write the map with all models in this variant
+    Export(usize),
     Message(String),
 }
 
@@ -221,6 +223,15 @@ impl WorldView {
         if !c.world.places.is_empty() {
             let tabs = [(Tab::Places, format!("Orte {}", c.world.places.len())), (Tab::Info, "Info".into())];
             theme::segmented(ui, &mut self.tab, &tabs);
+        }
+        let button = egui::Button::new("Modelle als GLB exportieren (Godot)").min_size(vec2(ui.available_width(), 30.0));
+        let hint = if c.world.terrain.tiles.is_empty() {
+            "Schreibt die ganze Karte in eine GLB-Datei, jedes Gebäude als eigenes Objekt"
+        } else {
+            "Schreibt die Welt in einen Ordner mit einer GLB-Datei je Kachel, jedes Modell als eigenes Objekt"
+        };
+        if ui.add(button).on_hover_text(hint).clicked() {
+            action = Some(Action::Export(c.variant));
         }
         ui.add_space(2.0);
         match self.tab {

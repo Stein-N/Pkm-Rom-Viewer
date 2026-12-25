@@ -8,6 +8,8 @@
 use crate::library::LoadedModel;
 use crate::scene::*;
 
+pub mod world;
+
 use anyhow::{Context, Result};
 use glam::{Mat3, Mat4, Quat, Vec3};
 use rayon::prelude::*;
@@ -122,7 +124,7 @@ pub fn glb(data: &LoadedModel, name: &str, scale: f32) -> Result<Exported> {
         let k = tiling.place();
         let fades = color_moves[s.source] && all().any(|p| p.color[s.source][3] < 0.99);
         let tex = s.switch.map_or(m.texture, |s| s.1);
-        let mut v = material(model, m, tex, &tiling, fades, &mut images);
+        let mut v = material(&model.textures, m, tex, &tiling, fades, &mut images);
         if let Some((mesh, _)) = s.switch {
             v["name"] = json!(format!("{}_{}", m.name, materials.len()));
             if v["alphaMode"] == "OPAQUE" {
@@ -282,6 +284,11 @@ pub fn glb(data: &LoadedModel, name: &str, scale: f32) -> Result<Exported> {
         root["animations"] = json!(animations);
     }
     images.write(&mut w, &mut root)?;
+    declare_extensions(&mut root);
+    Ok(Exported { glb: w.finish(root), animations: count, notes })
+}
+
+fn declare_extensions(root: &mut Value) {
     let text = root.to_string();
     let extensions: Vec<&str> =
         ["KHR_materials_unlit", "KHR_texture_transform", "KHR_animation_pointer"]
@@ -291,7 +298,6 @@ pub fn glb(data: &LoadedModel, name: &str, scale: f32) -> Result<Exported> {
     if !extensions.is_empty() {
         root["extensionsUsed"] = json!(extensions);
     }
-    Ok(Exported { glb: w.finish(root), animations: count, notes })
 }
 
 /// Evaluates all clips frame by frame. DS games split one movement into
@@ -581,7 +587,7 @@ type Place = [(f32, f32); 2];
 
 /// How a texture is rebuilt so that plain tiling or clamping suffices. Engines
 /// like Godot cannot mirror and have one tiling switch for both axes.
-#[derive(Hash, Clone, Copy)]
+#[derive(Hash, PartialEq, Eq, Clone, Copy)]
 struct Tiling {
     mirror: [bool; 2],
     /// First tile and number of tiles covered by stretching the border.
@@ -646,10 +652,10 @@ impl Tiling {
 }
 
 fn material(
-    model: &Model, m: &Material, tex: Option<usize>, tiling: &Tiling, alpha_moves: bool, images: &mut Images,
+    textures: &[Texture], m: &Material, tex: Option<usize>, tiling: &Tiling, alpha_moves: bool, images: &mut Images,
 ) -> Value {
     let mut pbr = json!({"baseColorFactor": linear(m.color), "metallicFactor": 0.0, "roughnessFactor": 0.85});
-    let texture = tex.and_then(|t| model.textures.get(t));
+    let texture = tex.and_then(|t| textures.get(t));
     // Many materials ask for blending although their texture is solid, which
     // would only cause sorting problems in an engine.
     let (mut soft, mut holes) = (false, false);
@@ -677,7 +683,7 @@ fn material(
     }
     if m.unlit {
         v["extensions"] = json!({"KHR_materials_unlit": {}});
-    } else if let Some(n) = m.normal_map.and_then(|n| model.textures.get(n)) {
+    } else if let Some(n) = m.normal_map.and_then(|n| textures.get(n)) {
         v["normalTexture"] = json!({"index": images.texture(n, m, tiling, true)});
     }
     v
@@ -687,6 +693,8 @@ fn material(
 struct Images {
     /// Name, size and pixels
     images: Vec<(String, u32, u32, Vec<u8>)>,
+    /// Images with three bytes per pixel, stored as JPEG because of their size
+    large: Vec<usize>,
     samplers: Vec<Value>,
     textures: Vec<Value>,
     known: HashMap<u64, usize>,
@@ -718,6 +726,15 @@ impl Images {
         position(&mut self.textures, json!({"sampler": sampler, "source": image}))
     }
 
+    /// Texture of a terrain tile from RGB pixels
+    fn ground(&mut self, rgb: Vec<u8>, size: u32) -> usize {
+        self.large.push(self.images.len());
+        self.images.push(("Gelaende".into(), size, size, rgb));
+        let sampler = json!({"wrapS": 33071, "wrapT": 33071, "magFilter": 9729, "minFilter": 9987});
+        let sampler = position(&mut self.samplers, sampler);
+        position(&mut self.textures, json!({"sampler": sampler, "source": self.images.len() - 1}))
+    }
+
     fn write(self, w: &mut Writer, root: &mut Value) -> Result<()> {
         if self.images.is_empty() {
             return Ok(());
@@ -725,8 +742,14 @@ impl Images {
         let encoded: Vec<Result<Vec<u8>>> = self
             .images
             .par_iter()
-            .map(|(_, w, h, px)| {
+            .enumerate()
+            .map(|(i, (_, w, h, px))| {
                 let mut out = std::io::Cursor::new(Vec::new());
+                if self.large.contains(&i) {
+                    let jpeg = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 90);
+                    image::ImageEncoder::write_image(jpeg, px, *w, *h, image::ExtendedColorType::Rgb8)?;
+                    return Ok(out.into_inner());
+                }
                 let opaque = px.chunks_exact(4).all(|p| p[3] == 255);
                 if opaque {
                     let rgb: Vec<u8> = px.chunks_exact(4).flat_map(|p| [p[0], p[1], p[2]]).collect();
@@ -742,9 +765,10 @@ impl Images {
             })
             .collect();
         let mut images = Vec::new();
-        for ((name, ..), png) in self.images.iter().zip(encoded) {
-            let view = w.view(&png?, None);
-            images.push(json!({"name": name, "mimeType": "image/png", "bufferView": view}));
+        for (i, ((name, ..), data)) in self.images.iter().zip(encoded).enumerate() {
+            let view = w.view(&data?, None);
+            let kind = if self.large.contains(&i) { "image/jpeg" } else { "image/png" };
+            images.push(json!({"name": name, "mimeType": kind, "bufferView": view}));
         }
         root["images"] = json!(images);
         root["samplers"] = json!(self.samplers);

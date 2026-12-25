@@ -1,4 +1,4 @@
-//! Exports many models or textures of a game at once.
+//! Exports many models, textures or maps of a game at once.
 
 use crate::export;
 use crate::library::{Kind, Source};
@@ -15,6 +15,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::Relaxed};
 #[derive(Default)]
 pub struct Progress {
     pub done: AtomicUsize,
+    pub files: AtomicUsize,
     pub bytes: AtomicU64,
     pub cancel: AtomicBool,
 }
@@ -23,11 +24,12 @@ pub struct Progress {
 pub struct Summary {
     /// The new folder holding the files
     pub dir: PathBuf,
-    /// Models or textures
+    /// Models, textures or maps
     pub written: usize,
-    /// More than `written` if textures consist of several pictures
+    /// More than `written` if textures consist of several pictures or maps of
+    /// several tiles
     pub files: usize,
-    /// Models or textures that could not be exported, with the reason
+    /// What could not be exported, with the reason
     pub failed: Vec<(String, String)>,
     /// Hints of the exporter and the number of models they apply to
     pub notes: BTreeMap<String, usize>,
@@ -38,18 +40,21 @@ pub struct Summary {
 /// string stands for the path itself.
 type Files = Vec<(String, Vec<u8>)>;
 
-/// Writes models as GLB and textures as PNG files into a new folder below
-/// `parent`. The assets are of one kind; those from several groups get a
-/// folder per group.
-pub fn export(source: &dyn Source, list: &[usize], parent: &Path, progress: &Progress) -> Result<Summary> {
+/// Writes models and maps as GLB and textures as PNG files into a new folder
+/// below `parent`. The assets are of one kind; those from several groups get a
+/// folder per group. Only maps are exported in the given `variant`.
+pub fn export(source: &dyn Source, list: &[usize], variant: usize, parent: &Path, progress: &Progress) -> Result<Summary> {
     let assets = source.assets();
     let Some(&first) = list.first() else { bail!("Nichts ausgewählt") };
-    let textures = assets[first].kind == Kind::Texture;
+    let kind = assets[first].kind;
     let groups: HashSet<&str> = list.iter().map(|&i| assets[i].group.as_str()).collect();
     let name = match groups.len() {
         1 => file_name(&assets[first].group),
-        _ if textures => "Texturen".into(),
-        _ => "Modelle".into(),
+        _ => match kind {
+            Kind::Texture => "Texturen".into(),
+            Kind::World => "Karten".into(),
+            _ => "Modelle".into(),
+        },
     };
     let dir = new_folder(parent, &name)?;
 
@@ -63,47 +68,87 @@ pub fn export(source: &dyn Source, list: &[usize], parent: &Path, progress: &Pro
     let summary = Mutex::new(Summary { dir: dir.clone(), ..Default::default() });
     let fatal = Mutex::new(None);
     // Switch models take hundreds of megabytes each, so only a few at a time.
-    let threads = std::thread::available_parallelism().map_or(1, |n| n.get() / 2).clamp(1, if textures { 8 } else { 4 });
+    // Maps use all threads on their own and come one after the other.
+    let half = std::thread::available_parallelism().map_or(1, |n| n.get() / 2);
+    let threads = match kind {
+        Kind::World => half.max(1),
+        Kind::Texture => half.clamp(1, 8),
+        _ => half.clamp(1, 4),
+    };
+    let save = |path: &Path, end: &str, data: &[u8]| -> Result<()> {
+        if progress.cancel.load(Relaxed) {
+            bail!("abgebrochen");
+        }
+        let mut full = path.to_path_buf().into_os_string();
+        full.push(end);
+        // A full disk or a missing folder would fail every time.
+        if let Err(e) = write(Path::new(&full), data) {
+            progress.cancel.store(true, Relaxed);
+            fatal.lock().unwrap().get_or_insert(e);
+            bail!("abgebrochen");
+        }
+        progress.files.fetch_add(1, Relaxed);
+        progress.bytes.fetch_add(data.len() as u64, Relaxed);
+        Ok(())
+    };
     rayon::ThreadPoolBuilder::new().num_threads(threads).build()?.install(|| {
-        jobs.par_iter().for_each(|(i, path)| {
+        let job = |(i, path): &(usize, PathBuf)| {
             if progress.cancel.load(Relaxed) {
                 return;
             }
-            let convert = || -> Result<(Files, Vec<String>)> {
-                if textures {
-                    return Ok((pictures(source.load_textures(*i)?)?, Vec::new()));
-                }
+            // Number of files and hints
+            let convert = || -> Result<(usize, Vec<String>)> {
                 let node = path.file_name().unwrap_or_default().to_string_lossy();
-                let out = export::glb(&source.load_model(*i, 0)?, &node, source.unit())?;
-                Ok((vec![(".glb".into(), out.glb)], out.notes))
+                match kind {
+                    Kind::Texture => {
+                        let files = pictures(source.load_textures(*i)?)?;
+                        files.iter().try_for_each(|(end, data)| save(path, end, data))?;
+                        Ok((files.len(), Vec::new()))
+                    }
+                    Kind::World => {
+                        let world = source.load_world(*i, variant)?;
+                        // Seasons other than the first one are part of the name.
+                        let look = world.variants.get(variant).filter(|_| variant > 0);
+                        let look = look.map_or(String::new(), |v| format!(" – {}", file_name(v)));
+                        let found = Mutex::new((0, Vec::new()));
+                        export::world::world(&world, &format!("{node}{look}"), source.unit(), &|end, out| {
+                            save(path, &format!("{look}{end}"), &out.glb)?;
+                            let mut f = found.lock().unwrap();
+                            f.0 += 1;
+                            f.1.extend(out.notes);
+                            Ok(())
+                        })?;
+                        let (files, mut notes) = found.into_inner().unwrap();
+                        notes.sort();
+                        notes.dedup();
+                        Ok((files, notes))
+                    }
+                    _ => {
+                        let out = export::glb(&source.load_model(*i, 0)?, &node, source.unit())?;
+                        save(path, ".glb", &out.glb)?;
+                        Ok((1, out.notes))
+                    }
+                }
             };
             // One damaged asset must not end the whole export.
             let result = catch_unwind(AssertUnwindSafe(convert))
                 .unwrap_or_else(|_| Err(anyhow::anyhow!("beschädigt oder nicht unterstützt")));
             match result {
                 Ok((files, notes)) => {
-                    for (end, data) in &files {
-                        let mut full = path.clone().into_os_string();
-                        full.push(end);
-                        // A full disk or a missing folder would fail every time.
-                        if let Err(e) = write(Path::new(&full), data) {
-                            progress.cancel.store(true, Relaxed);
-                            fatal.lock().unwrap().get_or_insert(e);
-                            return;
-                        }
-                        progress.bytes.fetch_add(data.len() as u64, Relaxed);
-                    }
                     let mut s = summary.lock().unwrap();
                     s.written += 1;
-                    s.files += files.len();
+                    s.files += files;
                     for n in notes {
                         *s.notes.entry(n).or_default() += 1;
                     }
                 }
+                // Interrupted, not damaged
+                Err(_) if progress.cancel.load(Relaxed) => return,
                 Err(e) => summary.lock().unwrap().failed.push((assets[*i].name.clone(), format!("{e:#}"))),
             }
             progress.done.fetch_add(1, Relaxed);
-        });
+        };
+        if kind == Kind::World { jobs.iter().for_each(job) } else { jobs.par_iter().for_each(job) }
     });
 
     let mut summary = summary.into_inner().unwrap();
@@ -114,7 +159,11 @@ pub fn export(source: &dyn Source, list: &[usize], parent: &Path, progress: &Pro
         }
     }
     if let Some(e) = fatal.into_inner().unwrap() {
-        return Err(e.context(format!("Export nach {} {} abgebrochen", summary.written, if textures { "Texturen" } else { "Modellen" })));
+        return Err(e.context(format!("Export nach {} {} abgebrochen", summary.written, match kind {
+            Kind::Texture => "Texturen",
+            Kind::World => "Karten",
+            _ => "Modellen",
+        })));
     }
     summary.failed.sort();
     summary.cancelled = summary.written + summary.failed.len() < list.len();
@@ -199,7 +248,9 @@ mod tests {
     use super::*;
     use crate::audio::Sound;
     use crate::library::{Asset, Kind, LoadedModel};
-    use crate::scene::{Model, Rig, Texture};
+    use crate::scene::*;
+    use crate::world::{Builder, Layer, Motion, Piece, World};
+    use glam::{Mat4, Vec3};
 
     struct Fake(Vec<Asset>);
 
@@ -238,6 +289,28 @@ mod tests {
         fn load_sound(&self, _: usize) -> Result<Sound> {
             bail!("")
         }
+        fn load_world(&self, _: usize, _: usize) -> Result<World> {
+            let look = |x: f32| (UvTransform { x: [1.0, 0.0, x], ..Default::default() }, Some(0));
+            let piece = |layer, x: f32| Piece {
+                backdrop: Vec::new(),
+                model: Model {
+                    name: "haus".into(),
+                    vertices: [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]].map(|pos| Vertex { pos, ..Default::default() }).to_vec(),
+                    indices: vec![0, 1, 2],
+                    meshes: vec![Mesh { name: String::new(), material: 0, indices: 0..3 }],
+                    materials: vec![Material { texture: Some(0), ..Default::default() }],
+                    textures: vec![Texture { name: "t".into(), width: 1, height: 1, rgba: vec![9; 4], format: String::new() }],
+                    joint_names: Vec::new(), rest: vec![Joint::default()],
+                    rig: Rig::Tree(TreeRig { parents: vec![None], scale_compensate: vec![false], skin: vec![(0, Mat4::IDENTITY)] }),
+                },
+                motions: vec![Motion { material: 0, fps: 30.0, frames: vec![look(0.0), look(0.1)] }],
+                transform: Mat4::from_translation(Vec3::X * x),
+                layer,
+            };
+            let mut b = Builder::default();
+            b.cell(vec![piece(Layer::Ground, 1.0), piece(Layer::Objects, 5.0), piece(Layer::Objects, 9.0)]);
+            Ok(World { variants: ["Frühling", "Winter"].map(String::from).to_vec(), ..b.finish() })
+        }
     }
 
     fn fake(list: &[(&str, &str)]) -> Fake {
@@ -264,12 +337,12 @@ mod tests {
         let dir = folder("damaged");
         let source = fake(&[("a", "tv"), ("a", "kaputt"), ("a", "panik"), ("a", "TV")]);
         let progress = Progress::default();
-        let s = export(&source, &[0, 1, 2, 3], &dir, &progress).unwrap();
+        let s = export(&source, &[0, 1, 2, 3], 0, &dir, &progress).unwrap();
         assert_eq!((s.written, s.failed.len(), s.cancelled), (2, 2, false));
         assert_eq!(progress.done.load(Relaxed), 4);
         assert_eq!(files(&dir.join("a")), ["TV (2).glb", "tv.glb"]);
         // A second run leaves the first one alone.
-        assert_eq!(export(&source, &[0], &dir, &progress).unwrap().dir, dir.join("a (2)"));
+        assert_eq!(export(&source, &[0], 0, &dir, &progress).unwrap().dir, dir.join("a (2)"));
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -277,7 +350,7 @@ mod tests {
     fn groups_get_their_own_folders() {
         let dir = folder("groups");
         let source = fake(&[("a", "x"), ("b/c", "x")]);
-        let s = export(&source, &[0, 1], &dir, &Progress::default()).unwrap();
+        let s = export(&source, &[0, 1], 0, &dir, &Progress::default()).unwrap();
         assert_eq!(s.dir, dir.join("Modelle"));
         assert_eq!(files(&s.dir), ["a", "b_c"]);
         assert_eq!(files(&s.dir.join("b_c")), ["x.glb"]);
@@ -289,7 +362,7 @@ mod tests {
         let dir = folder("textures");
         let mut source = fake(&[("Items", "Ball a"), ("Items", "Paar a b"), ("Items", "Menü a A c/d"), ("Items", "leer")]);
         source.0.iter_mut().for_each(|a| a.kind = Kind::Texture);
-        let s = export(&source, &[0, 1, 2, 3], &dir, &Progress::default()).unwrap();
+        let s = export(&source, &[0, 1, 2, 3], 0, &dir, &Progress::default()).unwrap();
         assert_eq!((s.written, s.files, s.failed.len()), (3, 6, 1));
         assert_eq!(files(&s.dir), ["Ball a.png", "Menü a A c_d", "Paar a b – a.png", "Paar a b – b.png"]);
         assert_eq!(files(&s.dir.join("Menü a A c_d")), ["A (2).png", "a.png", "c_d.png"]);
@@ -299,10 +372,35 @@ mod tests {
     }
 
     #[test]
+    fn maps_keep_their_models_apart() {
+        let dir = folder("maps");
+        let mut source = fake(&[("Overworld", "Einall")]);
+        source.0[0].kind = Kind::World;
+        let progress = Progress::default();
+        let s = export(&source, &[0], 1, &dir, &progress).unwrap();
+        assert_eq!((s.written, s.files, progress.files.into_inner(), s.failed.len()), (1, 1, 1, 0));
+        // The season is part of the name, except for the first one.
+        assert_eq!(files(&s.dir), ["Einall – Winter.glb"]);
+        let glb = std::fs::read(s.dir.join("Einall – Winter.glb")).unwrap();
+        let length = u32::from_le_bytes(glb[12..16].try_into().unwrap()) as usize;
+        let json: serde_json::Value = serde_json::from_slice(&glb[20..20 + length]).unwrap();
+        let nodes: Vec<(&str, f64)> =
+            json["nodes"].as_array().unwrap().iter().map(|n| (n["name"].as_str().unwrap(), n["translation"][0].as_f64().unwrap_or(-1.0))).collect();
+        assert_eq!(nodes, [
+            ("Einall – Winter", -1.0), ("Material_Animation", -1.0),
+            ("Boden", -1.0), ("haus", 1.0), ("Objekte", -1.0), ("haus_2", 5.0), ("haus_3", 9.0),
+        ]);
+        // All three share one mesh; the other one drives the animation.
+        assert_eq!(json["meshes"].as_array().unwrap().len(), 2);
+        assert_eq!(json["animations"][0]["name"], "Umgebung_loop");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn cancelling_leaves_no_empty_folder() {
         let dir = folder("cancel");
         let progress = Progress { cancel: true.into(), ..Default::default() };
-        let s = export(&fake(&[("a", "x")]), &[0], &dir, &progress).unwrap();
+        let s = export(&fake(&[("a", "x")]), &[0], 0, &dir, &progress).unwrap();
         assert!(s.cancelled && s.written == 0);
         assert!(files(&dir).is_empty());
         std::fs::remove_dir_all(dir).unwrap();

@@ -21,7 +21,7 @@ pub struct Browser {
     rows: Vec<Row>,
     dirty: bool,
     reveal: bool,
-    /// Models and textures ticked for export
+    /// Models, textures and maps ticked for export
     pub marked: BTreeSet<usize>,
     /// Where a range of ticks starts
     anchor: Option<usize>,
@@ -107,8 +107,7 @@ impl Browser {
             self.rebuild(assets);
         }
 
-        let ticks = matches!(self.kind, Kind::Model | Kind::Texture);
-        let what = if self.kind == Kind::Texture { "Texturen" } else { "Modelle" };
+        let ticks = self.kind != Kind::Sound;
         if ticks {
             self.export_bar(ui, assets);
         }
@@ -140,7 +139,7 @@ impl Browser {
                         let r = theme::group_row(ui, *open, name, items.len(), group_indent);
                         if ticks {
                             let mark = self.mark(items);
-                            let hint = format!("Alle {} {what} der Gruppe für den Export auswählen", items.len());
+                            let hint = format!("Für den Export auswählen: {}", super::amount(self.kind, items.len()));
                             if theme::row_mark(ui, &r, mark_x, mark, name).on_hover_text(hint).clicked() {
                                 ticked = Some((items.clone(), mark != Mark::All));
                             }
@@ -215,11 +214,12 @@ impl Browser {
         let frame = egui::Frame::new().inner_margin(egui::Margin { top: 10, ..Default::default() });
         egui::Panel::bottom("export").show_separator_line(false).frame(frame).show(ui, |ui| {
             ui.horizontal(|ui| {
-                let (one, many, hint) = match kind {
-                    Kind::Texture => ("Textur", "Texturen", "Schreibt jede Textur als PNG-Datei in einen neuen Ordner"),
-                    _ => ("Modell", "Modelle", "Schreibt jedes Modell als GLB-Datei in einen neuen Ordner"),
+                let hint = match kind {
+                    Kind::Texture => "Schreibt jede Textur als PNG-Datei in einen neuen Ordner",
+                    Kind::World => "Schreibt jede Karte mit allen Modellen als GLB-Datei in einen neuen Ordner, offene Welten in Kacheln",
+                    _ => "Schreibt jedes Modell als GLB-Datei in einen neuen Ordner",
                 };
-                let text = format!("{} {} exportieren …", list.len(), if list.len() == 1 { one } else { many });
+                let text = format!("{} exportieren …", super::amount(kind, list.len()));
                 let size = egui::vec2(ui.available_width() - 90.0, 30.0);
                 if ui.add(egui::Button::new(text).fill(theme::ACCENT_DIM).min_size(size)).on_hover_text(hint).clicked() {
                     self.export = Some(list);

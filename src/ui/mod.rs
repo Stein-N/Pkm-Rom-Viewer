@@ -7,6 +7,7 @@ pub mod world_view;
 
 use eframe::egui::{self, Rect, Ui};
 use eframe::{egui_wgpu, wgpu};
+use pkm_rom_viewer::library::Kind;
 use pkm_rom_viewer::render::Renderer;
 
 /// Shows the output of a [`Renderer`] as an image.
@@ -38,6 +39,16 @@ pub fn floating(ui: &Ui, rect: Rect, id: &str, align: egui::Align2, add: &mut dy
         .pivot(align)
         .fixed_pos(align.pos_in_rect(&rect) + offset)
         .show(ui.ctx(), |ui| theme::overlay().show(ui, |ui| add(ui)));
+}
+
+/// "1 Modell", "12 Texturen"
+pub fn amount(kind: Kind, n: usize) -> String {
+    let (one, many) = match kind {
+        Kind::Texture => ("Textur", "Texturen"),
+        Kind::World => ("Karte", "Karten"),
+        _ => ("Modell", "Modelle"),
+    };
+    format!("{n} {}", if n == 1 { one } else { many })
 }
 
 /// Asks for a file and saves the last rendered image.
