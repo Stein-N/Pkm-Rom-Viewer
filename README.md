@@ -130,8 +130,6 @@ PkmViewer
   Vorhandene Dateien verschiebt der Viewer nicht.
 - Der gewählte Ort steht in `PkmViewer/settings.json` im Benutzerprofil, unter Windows
   in `%APPDATA%`.
-- Spiele in einem Ordner `roms` neben dem Programm oder Projekt findet der Viewer
-  weiterhin.
 
 ## Bedienung
 

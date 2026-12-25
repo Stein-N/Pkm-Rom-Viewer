@@ -200,7 +200,6 @@ impl App {
     /// Updates the list of games. Those opened from elsewhere stay in it.
     fn find_games(&mut self) {
         let mut found = self.folders.as_ref().map(|f| library::discover(&f.games())).unwrap_or_default();
-        found.extend(games_nearby());
         found.extend(std::mem::take(&mut self.games).into_iter().filter(|p| p.exists()));
         for g in found {
             if !self.games.contains(&g) {
@@ -804,20 +803,6 @@ fn tidy(stem: &str) -> String {
 
 fn file_label(path: &Path) -> String {
     path.file_name().unwrap_or_default().to_string_lossy().into_owned()
-}
-
-/// Games in a `roms` folder in the working directory or near the program, the
-/// place used before there was a folder of the user's choice.
-fn games_nearby() -> Vec<PathBuf> {
-    let exe = std::env::current_exe().ok();
-    let near = exe.iter().flat_map(|e| e.ancestors().skip(1).take(4)).map(Path::to_path_buf);
-    let bases = std::env::current_dir().into_iter().chain(near);
-    bases.flat_map(|b| library::discover(&b.join("roms"))).map(|g| g.canonicalize().map(simplify).unwrap_or(g)).collect()
-}
-
-/// Drops the `\\?\` prefix Windows adds to canonical paths.
-fn simplify(p: PathBuf) -> PathBuf {
-    p.to_str().and_then(|s| s.strip_prefix(r"\\?\")).map_or(p.clone(), PathBuf::from)
 }
 
 #[cfg(test)]
