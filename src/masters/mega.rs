@@ -8,7 +8,6 @@ use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::time::Duration;
 use ureq::Agent;
-use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
 
 type Block = [u8; 16];
 
@@ -69,13 +68,7 @@ pub struct Folder {
 impl Folder {
     /// `id` and `key` are the two parts of the link: mega.nz/folder/<id>#<key>
     pub fn new(id: &str, key: &str) -> Result<Self> {
-        let tls = TlsConfig::builder().provider(TlsProvider::NativeTls).root_certs(RootCerts::PlatformVerifier).build();
-        let agent = Agent::config_builder()
-            .tls_config(tls)
-            .timeout_connect(Some(Duration::from_secs(20)))
-            .timeout_global(Some(Duration::from_secs(120)))
-            .build()
-            .new_agent();
+        let agent = crate::net::agent(Duration::from_secs(120));
         let key = base64(key).and_then(|k| k.try_into().ok()).context("key of the folder")?;
         Ok(Self { agent, id: id.into(), key })
     }

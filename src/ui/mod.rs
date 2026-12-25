@@ -1,5 +1,6 @@
 pub mod browser;
 pub mod download;
+pub mod keyart;
 pub mod model_view;
 pub mod setup;
 pub mod sound_view;

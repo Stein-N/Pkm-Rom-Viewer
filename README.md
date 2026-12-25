@@ -118,12 +118,18 @@ PkmViewer
 │   ├── 3ds       entschlüsselte 3DS-ROMs
 │   ├── switch    entpackte Switch-Spiele, ein Ordner je Spiel
 │   └── mobile    Pokémon Masters EX (Download im Programm)
-└── Export        ein Ordner je Spiel
+├── Export        ein Ordner je Spiel
+└── Keyart        Bilder für die Startseite
 ```
 
 - Spiele unter `Games` erscheinen auf der Startseite, neue sobald das Fenster wieder
   im Vordergrund ist. Andere Dateien lassen sich weiterhin über die Schaltflächen oder
   per Drag & Drop öffnen.
+- **Keyarts:** Die Bilder der Switch-Spiele stammen aus dem Spiel selbst. Für NDS- und
+  3DS-Spiele lädt der Viewer das Cover einmalig von [GameTDB](https://www.gametdb.com),
+  für Pokémon Masters EX das App-Icon aus dem App Store. Übertragen wird dabei nur der
+  Produktcode des Spiels, etwa `IRBD`. Ohne Internet erscheint das kleine Icon aus der
+  ROM. Für ein eigenes Bild die Datei in `Keyart` ersetzen.
 - Exporte landen ohne Rückfrage in `Export/<Spielname>`. Danach führt „Ordner öffnen“
   dorthin. Frühere Exporte bleiben erhalten, gleichnamige bekommen eine Nummer.
 - „Speicherort ändern …“ im Spielmenü oben legt den Ordner an einem anderen Ort an.

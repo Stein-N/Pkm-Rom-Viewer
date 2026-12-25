@@ -48,6 +48,24 @@ impl Rom {
         self.files.get(i).and_then(|f| self.map.get(f.start..f.start + f.len)).unwrap_or(&[])
     }
 
+    /// The picture in the menu of the console, 48 pixels wide
+    pub fn icon(&self) -> Option<image::RgbaImage> {
+        let d: &[u8] = &self.map;
+        let (at, _) = exefs_file(d, ncch_offset(d).ok()?, "icon")?;
+        if d.get(at..at + 4)? != b"SMDH" {
+            return None;
+        }
+        let pixels = d.sub(at + 0x24C0, 48 * 48 * 2).ok()?;
+        Some(image::RgbaImage::from_fn(48, 48, |x, y| {
+            // Tiles of 8 x 8 pixels in Z-order
+            let z = (0..3).fold(0, |z, b| z | (x >> b & 1) << (2 * b) | (y >> b & 1) << (2 * b + 1));
+            let i = (y / 8 * 6 + x / 8) * 64 + z;
+            let c = pixels.u16_at(i as usize * 2).unwrap_or(0) as u32;
+            let part = |shift: u32, max: u32| ((c >> shift & max) * 255 / max) as u8;
+            image::Rgba([part(11, 31), part(5, 63), part(0, 31), 255])
+        }))
+    }
+
     /// The main program, unpacked.
     pub fn program(&self) -> Result<Vec<u8>> {
         let d: &[u8] = &self.map;

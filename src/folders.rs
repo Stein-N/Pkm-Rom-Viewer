@@ -54,6 +54,11 @@ impl Folders {
         self.root.join("Export")
     }
 
+    /// Downloaded pictures for the list of games
+    pub fn keyarts(&self) -> PathBuf {
+        self.root.join("Keyart")
+    }
+
     /// Folder for everything exported from a game. Notes in parentheses, such
     /// as the version of a ROM, are left out.
     pub fn export(&self, game: &str) -> PathBuf {

@@ -3,6 +3,7 @@
 use crate::ui::{Output, amount};
 use crate::ui::browser::Browser;
 use crate::ui::download::{Download, State};
+use crate::ui::keyart::{self, Keyarts};
 use crate::ui::model_view::{Action, ModelView};
 use crate::ui::setup::{Answer, Setup};
 use crate::ui::sound_view::SoundView;
@@ -126,6 +127,7 @@ pub struct App {
     focused: bool,
     batch: Option<Batch>,
     download: Download,
+    keyarts: Keyarts,
     args: Args,
     frames_idle: u32,
 }
@@ -155,6 +157,7 @@ impl App {
             batch: None,
             // Gets its place together with the folders
             download: Download::new(PathBuf::new()),
+            keyarts: Keyarts::new(),
             args,
             frames_idle: 0,
         };
@@ -522,29 +525,28 @@ impl App {
     }
 
     fn welcome(&mut self, ui: &mut Ui) {
+        // Updates of a complete pack are in the menu at the top.
+        let state = self.download.state();
+        let offer = state != State::Complete && !self.download.is_running();
+        let count = self.games.len() + offer as usize;
+        // Heading and buttons need about 130 points.
+        let height = 130.0 + count as f32 * (keyart::ENTRY.y + ui.spacing().item_spacing.y);
+        let top = ((ui.available_height() - height) * 0.4).max(24.0);
         let mut chosen = None;
-        ui.vertical_centered(|ui| {
-            ui.add_space(ui.available_height() * 0.24);
+        egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| ui.vertical_centered(|ui| {
+            ui.add_space(top);
             ui.label(egui::RichText::new("Modelle, Texturen, Animationen und Sounds ansehen").size(22.0).strong());
             ui.label(theme::muted("NDS-ROM (.nds), entschlüsselte 3DS-ROM (.cia, .3ds) oder entpackten Switch-Ordner öffnen, auch per Drag & Drop"));
             ui.add_space(20.0);
-            let entry = |ui: &mut Ui, title: &str, detail: &str| {
-                let mut job = egui::text::LayoutJob::default();
-                let part = |size, color| egui::TextFormat::simple(egui::FontId::proportional(size), color);
-                job.append(&format!("{title}\n"), 0.0, part(15.0, theme::TEXT));
-                job.append(detail, 0.0, part(12.0, theme::MUTED));
-                ui.add(egui::Button::new(job).min_size(egui::vec2(420.0, 56.0))).clicked()
-            };
+            let store = self.folders.as_ref().map(Folders::keyarts);
             for p in &self.games {
-                if entry(ui, &display_name(p), library::platform_of(p)) {
+                if self.keyarts.entry(ui, p, store.clone(), &display_name(p), library::platform_of(p)) {
                     chosen = Some(p.clone());
                 }
             }
-            // Updates of a complete pack are in the menu at the top.
-            let state = self.download.state();
-            if state != State::Complete && !self.download.is_running() {
+            if offer {
                 let detail = if state == State::Missing { pack::SIZE } else { "Ein Teil der Modelle fehlt noch" };
-                if entry(ui, self.download.label(), detail) {
+                if self.keyarts.entry(ui, &self.download.dir, store, self.download.label(), detail) {
                     self.download.ask();
                 }
             }
@@ -558,7 +560,8 @@ impl App {
                     open_folder(&f.games());
                 }
             });
-        });
+            ui.add_space(24.0);
+        }));
         if let Some(p) = chosen {
             self.open(ui.ctx(), p);
         }
@@ -621,7 +624,7 @@ impl App {
     fn screenshot(&mut self, ctx: &egui::Context) {
         let Some(path) = self.args.screenshot.clone() else { return };
         ctx.request_repaint();
-        if self.busy.is_none() && self.batch.as_ref().is_none_or(|b| b.result.is_some()) {
+        if self.busy.is_none() && !self.keyarts.is_loading() && self.batch.as_ref().is_none_or(|b| b.result.is_some()) {
             self.frames_idle += 1;
             if self.frames_idle == 60 {
                 let close = ctx.clone();

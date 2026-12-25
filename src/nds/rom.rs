@@ -80,6 +80,19 @@ impl Rom {
 }
 
 impl Rom {
+    /// The picture in the menu of the console, 32 pixels wide
+    pub fn icon(&self) -> Option<image::RgbaImage> {
+        let at = self.map.u32_at(0x68).ok().filter(|&at| at != 0)? as usize;
+        let (tiles, colors) = (self.map.sub(at + 0x20, 0x200).ok()?, self.map.sub(at + 0x220, 0x20).ok()?);
+        Some(image::RgbaImage::from_fn(32, 32, |x, y| {
+            let i = ((y / 8 * 4 + x / 8) * 64 + y % 8 * 8 + x % 8) as usize;
+            let c = tiles[i / 2] >> (i % 2 * 4) & 15;
+            let rgb = colors.u16_at(c as usize * 2).unwrap_or(0);
+            let part = |shift: u32| ((rgb >> shift & 31) * 255 / 31) as u8;
+            image::Rgba([part(0), part(5), part(10), if c == 0 { 0 } else { 255 }])
+        }))
+    }
+
     /// The main program, unpacked.
     pub fn program(&self) -> Result<Vec<u8>> {
         let (at, base, size) = (self.map.u32_at(0x20)?, self.map.u32_at(0x28)?, self.map.u32_at(0x2C)?);
