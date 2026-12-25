@@ -402,6 +402,22 @@ mod tests {
     }
 
     #[test]
+    fn the_button_exports_the_shown_season() {
+        let mut v = WorldView::new();
+        let variants = ["Frühling", "Sommer", "Herbst", "Winter"].map(String::from).to_vec();
+        v.set(World { name: "Karte".into(), variants, ..Default::default() }, String::new(), 3);
+        let mut d = crate::ui::testing::Driver::new();
+        let mut exported = Vec::new();
+        // Below the name and the seasons
+        d.click(egui::pos2(200.0, 82.0), &mut |ui: &mut Ui| {
+            if let Some(Action::Export(season)) = v.show_side(ui) {
+                exported.push(season);
+            }
+        });
+        assert_eq!(exported, [3]);
+    }
+
+    #[test]
     fn keys_fly_along_the_view() {
         let mut f = flight();
         f.camera.yaw = std::f32::consts::FRAC_PI_2;

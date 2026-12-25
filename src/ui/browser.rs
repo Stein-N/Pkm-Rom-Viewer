@@ -352,6 +352,19 @@ mod tests {
     }
 
     #[test]
+    fn maps_can_be_ticked_and_exported() {
+        let mut assets = assets();
+        assets.push(Asset { kind: Kind::World, group: "Overworld".into(), name: "Karte".into(), path: "w".into() });
+        let mut b = Browser::new(&assets);
+        b.kind = Kind::World;
+        let mut d = Driver::new();
+        let mut ui = |ui: &mut Ui| _ = b.show(ui, &assets);
+        d.click(pos2(31.0, 95.0 + 26.0), &mut ui);
+        d.click(pos2(100.0, 580.0), &mut ui);
+        assert_eq!(b.export, Some(vec![4]));
+    }
+
+    #[test]
     fn ranges_follow_the_list() {
         let assets = assets();
         let mut b = Browser::new(&assets);
