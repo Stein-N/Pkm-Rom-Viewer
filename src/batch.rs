@@ -57,6 +57,9 @@ pub fn export(source: &dyn Source, list: &[usize], variant: usize, parent: &Path
         },
     };
     let dir = new_folder(parent, &name)?;
+    if let Some(text) = source.credits() {
+        write(&dir.join("CREDITS.txt"), text.as_bytes())?;
+    }
 
     let mut used = HashSet::new();
     let mut jobs = Vec::new();

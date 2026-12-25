@@ -4,6 +4,7 @@ pub mod bytes;
 pub mod cast;
 pub mod export;
 pub mod library;
+pub mod masters;
 pub mod n3ds;
 pub mod nds;
 pub mod render;

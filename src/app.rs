@@ -2,6 +2,7 @@
 
 use crate::ui::amount;
 use crate::ui::browser::Browser;
+use crate::ui::download::{Download, State};
 use crate::ui::model_view::{Action, ModelView};
 use crate::ui::sound_view::SoundView;
 use crate::ui::texture_view::TextureView;
@@ -12,6 +13,7 @@ use pkm_rom_viewer::audio::Sound;
 use pkm_rom_viewer::batch::{self, Progress, Summary};
 use pkm_rom_viewer::export;
 use pkm_rom_viewer::library::{self, Kind, LoadedModel, Source};
+use pkm_rom_viewer::masters::{pack, source::is_pack};
 use pkm_rom_viewer::scene::Texture;
 use pkm_rom_viewer::world::World;
 use std::path::{Path, PathBuf};
@@ -20,7 +22,7 @@ use std::sync::atomic::Ordering::Relaxed;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::Instant;
 
-/// `pkm-rom-viewer [game] [--select <name>] [--clip <name>] [--place <name>] [--export <group> <folder>] [--screenshot <png>]`
+/// `pkm-rom-viewer [game] [--select <name>] [--clip <name>] [--place <name>] [--export <group> <folder>] [--download] [--screenshot <png>]`
 #[derive(Default)]
 pub struct Args {
     game: Option<PathBuf>,
@@ -28,6 +30,8 @@ pub struct Args {
     clip: Option<String>,
     place: Option<String>,
     export: Option<(String, PathBuf)>,
+    /// Shows the question about the model pack
+    download: bool,
     screenshot: Option<PathBuf>,
 }
 
@@ -40,6 +44,7 @@ impl Args {
                 "--clip" => a.clip = it.next(),
                 "--place" => a.place = it.next(),
                 "--export" => a.export = it.next().zip(it.next().map(Into::into)),
+                "--download" => a.download = true,
                 "--screenshot" => a.screenshot = it.next().map(Into::into),
                 _ => a.game = Some(s.into()),
             }
@@ -103,6 +108,7 @@ pub struct App {
     busy: Option<(String, Instant)>,
     toast: Option<(String, bool, Instant)>,
     batch: Option<Batch>,
+    download: Download,
     args: Args,
     frames_idle: u32,
 }
@@ -126,11 +132,15 @@ impl App {
             busy: None,
             toast: None,
             batch: None,
+            download: Download::new(pack_folder()),
             args,
             frames_idle: 0,
         };
         if let Some(p) = app.args.game.clone() {
             app.open(&cc.egui_ctx, p);
+        }
+        if app.args.download {
+            app.download.ask();
         }
         app
     }
@@ -386,6 +396,10 @@ impl App {
                 if self.games.is_empty() {
                     ui.label(theme::muted("Noch keine Spiele gefunden"));
                 }
+                ui.separator();
+                if ui.add_enabled(!self.download.is_running(), egui::Button::selectable(false, self.download.label())).clicked() {
+                    self.download.ask();
+                }
             });
             chosen = chosen.or(open_buttons(ui));
             if let Some(p) = chosen {
@@ -410,14 +424,24 @@ impl App {
             ui.label(egui::RichText::new("Modelle, Texturen, Animationen und Sounds ansehen").size(22.0).strong());
             ui.label(theme::muted("NDS-ROM (.nds), entschlüsselte 3DS-ROM (.cia, .3ds) oder entpackten Switch-Ordner öffnen, auch per Drag & Drop"));
             ui.add_space(20.0);
-            for p in &self.games {
-                let text = format!("{}\n", display_name(p));
+            let entry = |ui: &mut Ui, title: &str, detail: &str| {
                 let mut job = egui::text::LayoutJob::default();
                 let part = |size, color| egui::TextFormat::simple(egui::FontId::proportional(size), color);
-                job.append(&text, 0.0, part(15.0, theme::TEXT));
-                job.append(library::platform_of(p), 0.0, part(12.0, theme::MUTED));
-                if ui.add(egui::Button::new(job).min_size(egui::vec2(420.0, 56.0))).clicked() {
+                job.append(&format!("{title}\n"), 0.0, part(15.0, theme::TEXT));
+                job.append(detail, 0.0, part(12.0, theme::MUTED));
+                ui.add(egui::Button::new(job).min_size(egui::vec2(420.0, 56.0))).clicked()
+            };
+            for p in &self.games {
+                if entry(ui, &display_name(p), library::platform_of(p)) {
                     chosen = Some(p.clone());
+                }
+            }
+            // Updates of a complete pack are in the menu at the top.
+            let state = self.download.state();
+            if state != State::Complete && !self.download.is_running() {
+                let detail = if state == State::Missing { pack::SIZE } else { "Ein Teil der Modelle fehlt noch" };
+                if entry(ui, self.download.label(), detail) {
+                    self.download.ask();
                 }
             }
             ui.add_space(8.0);
@@ -485,6 +509,17 @@ impl eframe::App for App {
         egui::Panel::top("header").exact_size(50.0).show_separator_line(false).frame(header).show(ui, |ui| self.header(ui));
 
         self.batch_bar(ui);
+        let running = self.download.is_running();
+        let wanted = self.download.bar(ui);
+        // Also what an interrupted download left can be viewed.
+        let dir = &self.download.dir;
+        if running && !self.download.is_running() && is_pack(dir) && !self.games.contains(dir) {
+            self.games.push(dir.clone());
+        }
+        if let Some(p) = wanted {
+            self.open(&ctx, p);
+        }
+        self.download.window(ui);
 
         let mut picked = None;
         let mut marked = None;
@@ -614,12 +649,24 @@ fn tidy(stem: &str) -> String {
     words.collect::<Vec<_>>().join(" ")
 }
 
-/// Looks for a `roms` folder in the working directory and near the program.
-fn find_games() -> Vec<PathBuf> {
+/// The working directory and folders near the program, its own one first
+fn bases() -> Vec<PathBuf> {
     let exe = std::env::current_exe().ok();
     let near = exe.iter().flat_map(|e| e.ancestors().skip(1).take(4)).map(Path::to_path_buf);
+    std::env::current_dir().into_iter().chain(near).collect()
+}
+
+fn pack_folder() -> PathBuf {
+    let bases = bases();
+    // The working directory can be anywhere, the program's folder is known.
+    let program = bases.get(1).or(bases.first()).cloned().unwrap_or_default();
+    pack::place(&bases, &program)
+}
+
+/// Looks for `roms` folders and the model pack.
+fn find_games() -> Vec<PathBuf> {
     let mut found: Vec<PathBuf> = Vec::new();
-    for base in std::env::current_dir().into_iter().chain(near) {
+    for base in bases() {
         for g in library::discover(&base.join("roms")) {
             let g = g.canonicalize().map(simplify).unwrap_or(g);
             if !found.contains(&g) {
@@ -627,6 +674,7 @@ fn find_games() -> Vec<PathBuf> {
             }
         }
     }
+    found.extend(Some(pack_folder()).filter(|p| is_pack(p)));
     found
 }
 

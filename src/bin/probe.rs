@@ -193,6 +193,47 @@ fn main() -> Result<()> {
             let frame = args.get(5).and_then(|s| s.parse().ok()).unwrap_or(0.0);
             shoot(&m, clips.first().map(|c| &*c.clip), frame, arg(3)?)?;
         }
+        // masters-get <folder>: downloads the model pack of Pokémon Masters EX
+        "masters-get" => {
+            use std::sync::atomic::Ordering::Relaxed;
+            let (t, p) = (Instant::now(), pkm_rom_viewer::masters::pack::Progress::default());
+            let result = std::thread::scope(|s| {
+                let job = s.spawn(|| pkm_rom_viewer::masters::pack::download(Path::new(&args[1]), &p));
+                while !job.is_finished() {
+                    std::thread::sleep(std::time::Duration::from_secs(1));
+                    if t.elapsed().as_secs() % 10 == 0 {
+                        println!("{:?}: {} of {} files, {} MB", t.elapsed(), p.done.load(Relaxed), p.total.load(Relaxed), p.bytes.load(Relaxed) / 1_000_000);
+                    }
+                }
+                job.join().unwrap()
+            });
+            println!("{:?} after {:?}", result?, t.elapsed());
+        }
+        // pack-check <folder>: loads every look of every model of a pack
+        "pack-check" => {
+            use rayon::prelude::*;
+            use pkm_rom_viewer::scene::Alpha;
+            let lib = library::open(Path::new(arg(1)?))?;
+            let list: Vec<usize> = (0..lib.assets().len()).filter(|&i| lib.assets()[i].kind == Kind::Model).collect();
+            let notes: Vec<(usize, usize, Vec<String>)> = list.par_iter().map(|&i| {
+                let (mut looks, mut blended, mut notes) = (0, 0, Vec::new());
+                let count = lib.load_model(i, 0).map_or(1, |m| m.variants.len().max(1));
+                for v in 0..count {
+                    let name = format!("{} [{v}]", lib.assets()[i].name);
+                    let m = match lib.load_model(i, v) { Ok(m) => m.model, Err(e) => { notes.push(format!("ERR {name}: {e:#}")); continue; } };
+                    looks += 1;
+                    let (lo, hi) = m.bounds(&m.rest_pose());
+                    let bare = m.materials.iter().filter(|m| m.texture.is_none()).count();
+                    if bare > 0 { notes.push(format!("{name}: {bare} of {} materials without texture", m.materials.len())); }
+                    if !(5.0..30.0).contains(&(hi.y - lo.y)) { notes.push(format!("{name}: height {:.1}", hi.y - lo.y)); }
+                    let look = |a| m.materials.iter().filter(|m| m.alpha == a).map(|m| m.name.as_str()).collect::<Vec<_>>();
+                    if !look(Alpha::Blend).is_empty() || !look(Alpha::Mask).is_empty() { blended += 1; notes.push(format!("~ {name}: blend {:?} mask {:?}", look(Alpha::Blend), look(Alpha::Mask))); }
+                }
+                (looks, blended, notes)
+            }).collect();
+            println!("{} models, {} looks, {} with transparency", list.len(), notes.iter().map(|n| n.0).sum::<usize>(), notes.iter().map(|n| n.1).sum::<usize>());
+            notes.iter().flat_map(|n| &n.2).for_each(|n| println!("{n}"));
+        }
         // list <game>: catalog summary
         "list" => {
             let t = Instant::now();

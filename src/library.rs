@@ -1,6 +1,7 @@
 //! Common interface to the assets of an opened game.
 
 use crate::audio::Sound;
+use crate::masters::source::{self as masters, PackSource};
 use crate::n3ds::source::N3dsSource;
 use crate::nds::source::NdsSource;
 use crate::scene::{Model, NamedClip, Texture};
@@ -40,6 +41,10 @@ pub trait Source: Send + Sync {
     fn title(&self) -> String;
     fn platform(&self) -> &'static str;
     fn assets(&self) -> &[Asset];
+    /// Text that has to accompany exported files
+    fn credits(&self) -> Option<String> {
+        None
+    }
     fn load_model(&self, asset: usize, variant: usize) -> Result<LoadedModel>;
     fn load_textures(&self, asset: usize) -> Result<Vec<Texture>>;
     fn load_sound(&self, asset: usize) -> Result<Sound>;
@@ -48,9 +53,12 @@ pub trait Source: Send + Sync {
     }
 }
 
-/// Opens an NDS or 3DS ROM or an extracted Switch game directory.
+/// Opens an NDS or 3DS ROM, an extracted Switch game directory or a model pack.
 pub fn open(path: &Path) -> Result<Box<dyn Source>> {
     if path.is_dir() {
+        if masters::is_pack(path) {
+            return Ok(Box::new(PackSource::open(path)?));
+        }
         return Ok(Box::new(SwitchSource::open(path)?));
     }
     match path.extension().and_then(|e| e.to_str()).map(str::to_lowercase).as_deref() {
@@ -74,6 +82,7 @@ const ROMS: [&str; 5] = ["nds", "cia", "3ds", "cci", "cxi"];
 pub fn platform_of(path: &Path) -> &'static str {
     let ext = path.extension().unwrap_or_default().to_ascii_lowercase();
     match ext.to_str() {
+        _ if path.is_dir() && masters::is_pack(path) => masters::PLATFORM,
         _ if path.is_dir() => "Switch",
         Some("nds" | "srl") => "Nintendo DS",
         _ => "Nintendo 3DS",

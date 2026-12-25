@@ -1,4 +1,5 @@
 pub mod browser;
+pub mod download;
 pub mod model_view;
 pub mod sound_view;
 pub mod texture_view;

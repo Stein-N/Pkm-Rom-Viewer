@@ -17,6 +17,35 @@ Dort sortiert der Viewer nach dem Aufbau der Archive und den Namen im Spiel, das
 ist gröber und an keinem weiteren Spiel geprüft. Verschlüsselte ROMs und Container
 (auch NSP, XCI, NCA) liest das Programm nicht.
 
+## Modelle aus Pokémon Masters EX
+
+„Pokémon Masters EX herunterladen …“ auf der Startseite oder im Spielmenü oben lädt
+ein Fan-Paket mit rund 1.000 Modellen (1,1 GB). Das Paket gehört nicht zum
+Programm: Der Viewer holt es erst nach Rückfrage direkt aus dem öffentlichen
+MEGA-Ordner der Autoren. Danach öffnet es sich wie ein Spiel, mit Suche, Texturen
+und GLB-Export.
+
+- **Speicherort:** `downloads/Pokémon Masters EX` neben dem Ordner `roms`, sonst neben
+  dem Programm. Zum Entfernen den Ordner löschen.
+- **Unterbrechen:** Der Download lässt sich anhalten und später fortsetzen. Schon
+  geladene Modelle lassen sich vorher ansehen. MEGA begrenzt kostenlose Downloads,
+  dann geht es einige Stunden später weiter.
+- **Neue Modelle:** Ist das Paket vollständig, sucht derselbe Eintrag im Spielmenü nach
+  Ergänzungen der Autoren.
+- **Varianten:** „Normal“ und „EX“ sind die beiden Farbversionen eines Outfits. Der
+  Export mehrerer Modelle nimmt die normale, falls es sie gibt.
+- **Grenzen:** Das Paket enthält keine Animationen und keine Sounds. Die Namen sind
+  englisch.
+
+Die Modelle stammen aus Pokémon Masters EX (The Pokémon Company, Nintendo, DeNA),
+portiert von [Pikapika-2000](https://www.deviantart.com/pikapika-2000/art/874909161)
+und New3DsSuchti (Modelle bis 2021) mit dem Import-Skript von Turk645 und Jugolm. Laut
+den Autoren dürfen sie verwendet und bearbeitet werden, wenn man sie nennt. Der
+Export mehrerer Modelle legt deshalb eine `CREDITS.txt` dazu.
+
+Andere Ordner mit PMX-Modellen, einem Unterordner je Modell, lassen sich per Drag &
+Drop öffnen.
+
 ## Namen der Charaktere
 
 In Omega Rubin und Karmesin steht hinter Charaktermodellen in Klammern, wen sie
@@ -222,6 +251,7 @@ Auswahl der Variante wechselt zwischen zwei Frisuren mit passender Uniform.
 - `src/cast.rs`: Namen der Charaktere
 - `src/sorting.rs`: Kategorien nach Namen, für Sounds, Attacken und unbekannte Spiele
 - `src/switch`: TRPFS-Archive, Trinity-Formate, BNTX, Wwise
+- `src/masters`: Download des Modellpakets von MEGA, PMX-Modelle
 - `src/scene.rs`, `src/render.rs`: gemeinsames Modell und Renderer
 - `src/world.rs`, `src/render/world.rs`: zusammengesetzte Karten und ihre Darstellung
 - `src/seam.rs`: Nähte zwischen überlappenden Karten

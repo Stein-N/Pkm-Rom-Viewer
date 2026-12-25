@@ -7,6 +7,10 @@
 *.keys
 /export/
 
+# Vom Programm geladene Modelle
+/downloads/
+*.pmx
+
 # Rust
 /target/
 
