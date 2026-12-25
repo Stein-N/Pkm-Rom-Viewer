@@ -1,6 +1,6 @@
 //! Zoomable texture viewer.
 
-use super::theme;
+use super::{Output, theme};
 use eframe::egui::{self, Rect, Sense, Ui, Vec2, vec2};
 use pkm_rom_viewer::scene::Texture;
 
@@ -98,8 +98,8 @@ impl TextureView {
         }
     }
 
-    pub fn show_side(&mut self, ui: &mut Ui) -> Option<String> {
-        let mut message = None;
+    pub fn show_side(&mut self, ui: &mut Ui) -> Option<Output> {
+        let mut output = None;
         ui.label(egui::RichText::new(&self.name).size(17.0).strong());
         let t = self.textures.get(self.selected)?;
         theme::card().show(ui, |ui| {
@@ -125,7 +125,7 @@ impl TextureView {
             ui.label(theme::muted("Im Spiel vollständig durchsichtig, hier deckend gezeigt"));
         }
         if ui.button("Als PNG speichern").clicked() {
-            message = save(&self.look(&self.textures[self.selected]));
+            output = Some(self.save());
         }
         if self.textures.len() > 1 {
             ui.add_space(4.0);
@@ -152,7 +152,15 @@ impl TextureView {
                 self.refresh(ui.ctx());
             }
         }
-        message
+        output
+    }
+
+    fn save(&self) -> Output {
+        let t = self.look(&self.textures[self.selected]);
+        // The names of single pictures often only say "body".
+        let name = if self.textures.len() > 1 && t.name != self.name { format!("{} – {}", self.name, t.name) } else { self.name.clone() };
+        let image = image::RgbaImage::from_raw(t.width, t.height, t.rgba).ok_or_else(|| anyhow::anyhow!("Die Textur ist beschädigt"));
+        Output::png(name, image)
     }
 
     pub fn show(&mut self, ui: &mut Ui) {
@@ -195,15 +203,6 @@ impl TextureView {
             theme::MUTED,
         );
     }
-}
-
-fn save(t: &Texture) -> Option<String> {
-    let path = rfd::FileDialog::new().set_file_name(format!("{}.png", t.name)).add_filter("PNG", &["png"]).save_file()?;
-    let image = image::RgbaImage::from_raw(t.width, t.height, t.rgba.clone())?;
-    Some(match image.save(&path) {
-        Ok(()) => format!("Gespeichert: {}", path.display()),
-        Err(e) => format!("Fehler: {e}"),
-    })
 }
 
 #[cfg(test)]

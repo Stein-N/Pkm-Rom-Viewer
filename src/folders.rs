@@ -1,0 +1,189 @@
+//! The folder `PkmViewer` with the user's games and exports, and where it is.
+
+use crate::batch::file_name;
+use anyhow::{Context, Result};
+use serde_json::{Value, json};
+use std::fs;
+use std::io::{ErrorKind, Write};
+use std::path::{Path, PathBuf};
+
+pub const NAME: &str = "PkmViewer";
+pub const SYSTEMS: [&str; 4] = ["nds", "3ds", "switch", "mobile"];
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Folders {
+    pub root: PathBuf,
+}
+
+/// What the settings say
+#[derive(Debug, PartialEq)]
+pub enum Stored {
+    /// First start
+    Nothing,
+    Found(Folders),
+    /// Deleted, or on a drive that is not connected
+    Missing(PathBuf),
+}
+
+impl Folders {
+    /// Where the folder would be if the user chose `place`, which can also be
+    /// an existing one itself
+    pub fn at(place: &Path) -> Self {
+        let own = place.file_name().is_some_and(|n| n.eq_ignore_ascii_case(NAME));
+        Self { root: if own { place.to_owned() } else { place.join(NAME) } }
+    }
+
+    /// Creates what is missing and leaves everything else alone.
+    pub fn create(&self) -> Result<()> {
+        let systems = SYSTEMS.map(|s| self.games().join(s));
+        for dir in systems.iter().chain([&self.exports()]) {
+            fs::create_dir_all(dir).with_context(|| format!("{} lässt sich nicht anlegen", dir.display()))?;
+        }
+        Ok(())
+    }
+
+    pub fn games(&self) -> PathBuf {
+        self.root.join("Games")
+    }
+
+    pub fn mobile(&self) -> PathBuf {
+        self.games().join("mobile")
+    }
+
+    pub fn exports(&self) -> PathBuf {
+        self.root.join("Export")
+    }
+
+    /// Folder for everything exported from a game. Notes in parentheses, such
+    /// as the version of a ROM, are left out.
+    pub fn export(&self, game: &str) -> PathBuf {
+        let mut depth = 0;
+        let plain: String = game
+            .chars()
+            .filter(|c| {
+                depth += (*c == '(') as i32;
+                let keep = depth == 0;
+                depth = (depth - (*c == ')') as i32).max(0);
+                keep
+            })
+            .collect();
+        let plain = plain.split_whitespace().collect::<Vec<_>>().join(" ");
+        self.exports().join(file_name(if plain.is_empty() { game } else { &plain }))
+    }
+
+    pub fn load(settings: &Path) -> Stored {
+        let read = || -> Option<PathBuf> {
+            let v: Value = serde_json::from_slice(&fs::read(settings).ok()?).ok()?;
+            Some(v["folder"].as_str()?.into())
+        };
+        match read() {
+            None => Stored::Nothing,
+            Some(root) if root.is_dir() => Stored::Found(Self { root }),
+            Some(root) => Stored::Missing(root),
+        }
+    }
+
+    pub fn remember(&self, settings: &Path) -> Result<()> {
+        let write = || {
+            fs::create_dir_all(settings.parent().unwrap_or(settings))?;
+            fs::write(settings, json!({"folder": self.root.to_string_lossy()}).to_string())
+        };
+        write().with_context(|| format!("{} lässt sich nicht speichern", settings.display()))
+    }
+}
+
+/// File in the user's profile that remembers the choice
+pub fn settings() -> PathBuf {
+    let home = std::env::home_dir().unwrap_or_default();
+    let dir = if cfg!(windows) {
+        std::env::var_os("APPDATA").map(PathBuf::from).unwrap_or(home)
+    } else if cfg!(target_os = "macos") {
+        home.join("Library/Application Support")
+    } else {
+        std::env::var_os("XDG_CONFIG_HOME").map_or_else(|| home.join(".config"), PathBuf::from)
+    };
+    dir.join(NAME).join("settings.json")
+}
+
+/// The place offered first
+pub fn suggestion() -> PathBuf {
+    let home = std::env::home_dir().unwrap_or_default();
+    Some(home.join("Documents")).filter(|d| d.is_dir()).unwrap_or(home)
+}
+
+/// Writes an exported file. Earlier exports are kept, the new one gets a number.
+pub fn save(dir: &Path, name: &str, extension: &str, data: &[u8]) -> Result<PathBuf> {
+    fs::create_dir_all(dir).with_context(|| format!("{} lässt sich nicht anlegen", dir.display()))?;
+    let name = file_name(name);
+    for n in 1.. {
+        let count = if n == 1 { String::new() } else { format!(" ({n})") };
+        let path = dir.join(format!("{name}{count}.{extension}"));
+        let mut file = match fs::File::create_new(&path) {
+            Ok(f) => f,
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e).with_context(|| format!("{} lässt sich nicht speichern", path.display())),
+        };
+        if let Err(e) = file.write_all(data) {
+            drop(file);
+            let _ = fs::remove_file(&path);
+            return Err(e).with_context(|| format!("{} lässt sich nicht speichern", path.display()));
+        }
+        return Ok(path);
+    }
+    unreachable!()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("pkm-folders-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        dir
+    }
+
+    #[test]
+    fn creates_the_structure_and_finds_it_again() {
+        let dir = temp("create");
+        let settings = dir.join("profile/settings.json");
+        assert_eq!(Folders::load(&settings), Stored::Nothing);
+        let f = Folders::at(&dir);
+        f.create().unwrap();
+        fs::write(f.games().join("nds/a.nds"), "rom").unwrap();
+        for d in ["Games/nds", "Games/3ds", "Games/switch", "Games/mobile", "Export"] {
+            assert!(dir.join("PkmViewer").join(d).is_dir(), "{d}");
+        }
+        f.remember(&settings).unwrap();
+        assert_eq!(Folders::load(&settings), Stored::Found(f.clone()));
+        // Choosing the folder itself does not nest another one, and nothing is lost.
+        assert_eq!(Folders::at(&f.root), f);
+        f.create().unwrap();
+        assert_eq!(fs::read(f.games().join("nds/a.nds")).unwrap(), b"rom");
+        fs::remove_dir_all(&f.root).unwrap();
+        assert_eq!(Folders::load(&settings), Stored::Missing(f.root));
+        fs::write(&settings, "{broken").unwrap();
+        assert_eq!(Folders::load(&settings), Stored::Nothing);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn exports_are_sorted_by_game() {
+        let f = Folders::at(Path::new("x"));
+        let name = |game| f.export(game).file_name().unwrap().to_string_lossy().into_owned();
+        assert_eq!(f.export("Pokémon Scarlet"), Path::new("x/PkmViewer/Export/Pokémon Scarlet"));
+        assert_eq!(name("Pokémon Omega Ruby (W) (v3.3.0)"), "Pokémon Omega Ruby");
+        assert_eq!(name("(Demo)"), "(Demo)");
+        assert_eq!(name("a: b)"), "a_ b)");
+        assert_eq!(name(".."), "_");
+    }
+
+    #[test]
+    fn earlier_exports_are_kept() {
+        let dir = temp("save");
+        let names: Vec<_> = (0..3).map(|i| save(&dir, "N: 1", "glb", &[i]).unwrap()).collect();
+        assert_eq!(names, ["N_ 1.glb", "N_ 1 (2).glb", "N_ 1 (3).glb"].map(|n| dir.join(n)));
+        assert_eq!(fs::read(&names[0]).unwrap(), [0]);
+        fs::remove_dir_all(dir).unwrap();
+    }
+}

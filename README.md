@@ -25,8 +25,8 @@ Programm: Der Viewer holt es erst nach Rückfrage direkt aus dem öffentlichen
 MEGA-Ordner der Autoren. Danach öffnet es sich wie ein Spiel, mit Suche, Texturen
 und GLB-Export.
 
-- **Speicherort:** `downloads/Pokémon Masters EX` neben dem Ordner `roms`, sonst neben
-  dem Programm. Zum Entfernen den Ordner löschen.
+- **Speicherort:** `Games/mobile/Pokémon Masters EX` im Ordner `PkmViewer`. Zum
+  Entfernen den Ordner löschen.
 - **Unterbrechen:** Der Download lässt sich anhalten und später fortsetzen. Schon
   geladene Modelle lassen sich vorher ansehen. MEGA begrenzt kostenlose Downloads,
   dann geht es einige Stunden später weiter.
@@ -40,8 +40,8 @@ und GLB-Export.
 Die Modelle stammen aus Pokémon Masters EX (The Pokémon Company, Nintendo, DeNA),
 portiert von [Pikapika-2000](https://www.deviantart.com/pikapika-2000/art/874909161)
 und New3DsSuchti (Modelle bis 2021) mit dem Import-Skript von Turk645 und Jugolm. Laut
-den Autoren dürfen sie verwendet und bearbeitet werden, wenn man sie nennt. Der
-Export mehrerer Modelle legt deshalb eine `CREDITS.txt` dazu.
+den Autoren dürfen sie verwendet und bearbeitet werden, wenn man sie nennt. Beim
+Export liegt deshalb eine `CREDITS.txt` dabei.
 
 Andere Ordner mit PMX-Modellen, einem Unterordner je Modell, lassen sich per Drag &
 Drop öffnen.
@@ -97,7 +97,7 @@ Grafik zuordnet.
 
 Das Kästchen vor einer Kategorie wählt alle ihre Texturen, einzelne lassen sich
 wie bei den Modellen dazu- oder abwählen. „… Texturen exportieren“ unter der
-Liste schreibt sie als PNG-Dateien in einen neuen Unterordner, bei mehreren
+Liste schreibt sie als PNG-Dateien in einen neuen Ordner unter `Export`, bei mehreren
 Kategorien mit einem Ordner je Kategorie. Einträge mit mehr als zwei Bildern,
 etwa Menüs oder Kartensätze, bekommen einen eigenen Ordner.
 
@@ -107,9 +107,31 @@ etwa Menüs oder Kartensätze, bekommen einen eigenen Ordner.
 cargo run --release
 ```
 
-Spiele in einem Ordner `roms` neben dem Projekt erscheinen auf der Startseite.
-Alternativ über die Schaltflächen oder per Drag & Drop öffnen. Der Ordner `roms`
-steht in der `.gitignore` und gehört nicht ins Repository.
+### Ordner für Spiele und Exporte
+
+Beim ersten Start fragt der Viewer nach einem Ort und legt dort diesen Ordner an:
+
+```text
+PkmViewer
+├── Games
+│   ├── nds       NDS-ROMs
+│   ├── 3ds       entschlüsselte 3DS-ROMs
+│   ├── switch    entpackte Switch-Spiele, ein Ordner je Spiel
+│   └── mobile    Pokémon Masters EX (Download im Programm)
+└── Export        ein Ordner je Spiel
+```
+
+- Spiele unter `Games` erscheinen auf der Startseite, neue sobald das Fenster wieder
+  im Vordergrund ist. Andere Dateien lassen sich weiterhin über die Schaltflächen oder
+  per Drag & Drop öffnen.
+- Exporte landen ohne Rückfrage in `Export/<Spielname>`. Danach führt „Ordner öffnen“
+  dorthin. Frühere Exporte bleiben erhalten, gleichnamige bekommen eine Nummer.
+- „Speicherort ändern …“ im Spielmenü oben legt den Ordner an einem anderen Ort an.
+  Vorhandene Dateien verschiebt der Viewer nicht.
+- Der gewählte Ort steht in `PkmViewer/settings.json` im Benutzerprofil, unter Windows
+  in `%APPDATA%`.
+- Spiele in einem Ordner `roms` neben dem Programm oder Projekt findet der Viewer
+  weiterhin.
 
 ## Bedienung
 
@@ -165,8 +187,8 @@ fliegt dorthin. Getestet mit Schwarz, Omega Rubin und Karmesin.
 ## Export nach Godot
 
 Die Schaltfläche „Als GLB exportieren (Godot)“ schreibt das angezeigte Modell
-mit Skelett, Texturen und allen Animationen in eine einzige `.glb`-Datei. Datei
-in den Projektordner legen, Godot importiert sie von selbst.
+mit Skelett, Texturen und allen Animationen in eine einzige `.glb`-Datei. Diese
+in den Projektordner kopieren, Godot importiert sie von selbst.
 
 - Geprüft mit Godot 4.8. Bewegte Texturen (Augen, Wasser) brauchen mindestens
   Godot 4.4, ältere Versionen zeigen nur Modell und Skelettanimation.
@@ -251,6 +273,7 @@ Auswahl der Variante wechselt zwischen zwei Frisuren mit passender Uniform.
 - `src/cast.rs`: Namen der Charaktere
 - `src/sorting.rs`: Kategorien nach Namen, für Sounds, Attacken und unbekannte Spiele
 - `src/switch`: TRPFS-Archive, Trinity-Formate, BNTX, Wwise
+- `src/folders.rs`: Ordner für Spiele und Exporte
 - `src/masters`: Download des Modellpakets von MEGA, PMX-Modelle
 - `src/scene.rs`, `src/render.rs`: gemeinsames Modell und Renderer
 - `src/world.rs`, `src/render/world.rs`: zusammengesetzte Karten und ihre Darstellung

@@ -8,6 +8,8 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::Relaxed};
 use std::time::Duration;
 
+/// Name of the pack's folder, shown like the name of a game
+pub const NAME: &str = "Pokémon Masters EX";
 /// Page of the authors with the link to the folder
 pub const PAGE: &str = "https://www.deviantart.com/pikapika-2000/art/874909161";
 const FOLDER: (&str, &str) = ("r4pniJaJ", "iUgaKFuor6JU11uCxwvKvA");
@@ -45,14 +47,6 @@ pub struct Summary {
     /// Files that were not there before
     pub new: usize,
     pub cancelled: bool,
-}
-
-/// Where the pack is or will be: below the first folder that has one, else
-/// next to the first `roms` folder, else next to the program.
-pub fn place(bases: &[PathBuf], program: &Path) -> PathBuf {
-    let at = |b: &Path| b.join("downloads").join("Pokémon Masters EX");
-    let near = bases.iter().find(|b| at(b).is_dir()).or_else(|| bases.iter().find(|b| b.join("roms").is_dir()));
-    at(near.map_or(program, |b| b))
 }
 
 pub fn is_complete(dir: &Path) -> bool {
@@ -302,19 +296,6 @@ mod tests {
         assert_eq!(fetch_all(&dir, list(), &fake(), &progress).unwrap(), Summary { new: 0, cancelled: true });
         let e = fetch_all(&dir, list(), &Fake { exhausted: true, ..fake() }, &Progress::default()).unwrap_err();
         assert!(e.is::<Exhausted>() && !is_complete(&dir));
-        std::fs::remove_dir_all(dir).unwrap();
-    }
-
-    #[test]
-    fn stored_next_to_the_games() {
-        let dir = folder("place");
-        let (a, b) = (dir.join("a"), dir.join("b"));
-        std::fs::create_dir_all(b.join("roms")).unwrap();
-        let bases = [a.clone(), b.clone()];
-        assert!(place(&bases, &a).starts_with(&b));
-        assert!(place(&bases[..1], &a).starts_with(&a));
-        std::fs::create_dir_all(place(&bases[..1], &a)).unwrap();
-        assert!(place(&bases, &b).starts_with(&a));
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

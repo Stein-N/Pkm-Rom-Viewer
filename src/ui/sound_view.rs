@@ -1,6 +1,6 @@
 //! Sound player with waveform.
 
-use super::theme;
+use super::{Output, theme};
 use eframe::egui::{self, Sense, Ui, vec2};
 use pkm_rom_viewer::audio::{Player, Sound};
 
@@ -68,11 +68,11 @@ impl SoundView {
         (self.offset + played).min(length)
     }
 
-    /// Returns a status message, e.g. after an export.
-    pub fn show(&mut self, ui: &mut Ui) -> Option<String> {
+    /// Returns the sound if the user wants to keep it.
+    pub fn show(&mut self, ui: &mut Ui) -> Option<Output> {
         let rect = ui.available_rect_before_wrap();
         ui.painter().rect_filled(rect, 0.0, theme::BG);
-        let mut message = None;
+        let mut output = None;
         let sound = self.sound.as_ref()?;
         let (length, facts) = (
             sound.duration(),
@@ -125,7 +125,7 @@ impl SoundView {
                 }
                 ui.separator();
                 if ui.button("Als WAV speichern").clicked() {
-                    message = self.save();
+                    output = self.save();
                 }
             });
             if let Err(e) = &self.player {
@@ -135,7 +135,7 @@ impl SoundView {
         if self.playing {
             ui.ctx().request_repaint();
         }
-        message
+        output
     }
 
     fn toggle(&mut self) {
@@ -161,13 +161,9 @@ impl SoundView {
         }
     }
 
-    fn save(&self) -> Option<String> {
-        let name = self.name.replace(['·', '/', ':'], "-");
-        let path = rfd::FileDialog::new().set_file_name(format!("{name}.wav")).add_filter("WAV", &["wav"]).save_file()?;
-        Some(match std::fs::write(&path, self.sound.as_ref()?.to_wav()) {
-            Ok(()) => format!("Gespeichert: {}", path.display()),
-            Err(e) => format!("Fehler: {e}"),
-        })
+    fn save(&self) -> Option<Output> {
+        let data = Ok(self.sound.as_ref()?.to_wav());
+        Some(Output { name: self.name.clone(), extension: "wav", data })
     }
 }
 

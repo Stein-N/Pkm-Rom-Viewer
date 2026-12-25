@@ -45,7 +45,7 @@ struct Current {
 pub enum Action {
     Variant(usize),
     OpenTexture(usize),
-    Message(String),
+    Save(super::Output),
     /// Model, suggested file name
     Export(Arc<LoadedModel>, String),
 }
@@ -198,7 +198,7 @@ impl ModelView {
                     c.framed = false;
                 }
                 if ui.button("Als PNG").clicked() {
-                    action = Some(Action::Message(super::save_png(&self.renderer, &c.name)));
+                    action = Some(Action::Save(super::snapshot(&self.renderer, &c.name)));
                 }
             });
         });

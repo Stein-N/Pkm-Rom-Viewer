@@ -1,9 +1,10 @@
 //! Application state, background loading and window layout.
 
-use crate::ui::amount;
+use crate::ui::{Output, amount};
 use crate::ui::browser::Browser;
 use crate::ui::download::{Download, State};
 use crate::ui::model_view::{Action, ModelView};
+use crate::ui::setup::{Answer, Setup};
 use crate::ui::sound_view::SoundView;
 use crate::ui::texture_view::TextureView;
 use crate::ui::theme;
@@ -12,6 +13,7 @@ use eframe::egui::{self, Ui};
 use pkm_rom_viewer::audio::Sound;
 use pkm_rom_viewer::batch::{self, Progress, Summary};
 use pkm_rom_viewer::export;
+use pkm_rom_viewer::folders::{self, Folders, Stored};
 use pkm_rom_viewer::library::{self, Kind, LoadedModel, Source};
 use pkm_rom_viewer::masters::{pack, source::is_pack};
 use pkm_rom_viewer::scene::Texture;
@@ -22,16 +24,18 @@ use std::sync::atomic::Ordering::Relaxed;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::Instant;
 
-/// `pkm-rom-viewer [game] [--select <name>] [--clip <name>] [--place <name>] [--export <group> <folder>] [--download] [--screenshot <png>]`
+/// `pkm-rom-viewer [game] [--select <name>] [--clip <name>] [--place <name>] [--export <group>] [--download] [--folder <folder>] [--screenshot <png>]`
 #[derive(Default)]
 pub struct Args {
     game: Option<PathBuf>,
     select: Option<String>,
     clip: Option<String>,
     place: Option<String>,
-    export: Option<(String, PathBuf)>,
+    export: Option<String>,
     /// Shows the question about the model pack
     download: bool,
+    /// Used for this start instead of the chosen place
+    folder: Option<PathBuf>,
     screenshot: Option<PathBuf>,
 }
 
@@ -43,8 +47,9 @@ impl Args {
                 "--select" => a.select = it.next(),
                 "--clip" => a.clip = it.next(),
                 "--place" => a.place = it.next(),
-                "--export" => a.export = it.next().zip(it.next().map(Into::into)),
+                "--export" => a.export = it.next(),
                 "--download" => a.download = true,
+                "--folder" => a.folder = it.next().map(Into::into),
                 "--screenshot" => a.screenshot = it.next().map(Into::into),
                 _ => a.game = Some(s.into()),
             }
@@ -59,8 +64,14 @@ enum Loaded {
     Textures(Vec<Texture>),
     Sound(Sound),
     World(Box<World>, usize),
-    /// Finished background work without a view
-    Done(String),
+    /// Finished export, or why it failed
+    Saved(Result<Saved, String>),
+}
+
+/// What the last export wrote, until the user closes the note
+struct Saved {
+    text: String,
+    dir: PathBuf,
 }
 
 struct Reply {
@@ -106,7 +117,13 @@ pub struct App {
     /// Number of the latest request; older replies are ignored.
     job: u64,
     busy: Option<(String, Instant)>,
-    toast: Option<(String, bool, Instant)>,
+    /// Error shown for a while
+    toast: Option<(String, Instant)>,
+    saved: Option<Saved>,
+    folders: Option<Folders>,
+    /// The question about the place, while it is open
+    setup: Option<Setup>,
+    focused: bool,
     batch: Option<Batch>,
     download: Download,
     args: Args,
@@ -119,7 +136,7 @@ impl App {
         let state = cc.wgpu_render_state.as_ref().expect("the wgpu renderer is always enabled");
         let (tx, rx) = channel();
         let mut app = Self {
-            games: find_games(),
+            games: Vec::new(),
             game: None,
             view: View::Empty,
             models: ModelView::new(state),
@@ -131,11 +148,32 @@ impl App {
             job: 0,
             busy: None,
             toast: None,
+            saved: None,
+            folders: None,
+            setup: None,
+            focused: true,
             batch: None,
-            download: Download::new(pack_folder()),
+            // Gets its place together with the folders
+            download: Download::new(PathBuf::new()),
             args,
             frames_idle: 0,
         };
+        let stored = match app.args.folder.take() {
+            Some(place) => {
+                let f = Folders::at(&place);
+                if let Err(e) = f.create() {
+                    app.fail(format!("{e:#}"));
+                }
+                Stored::Found(f)
+            }
+            None => Folders::load(&folders::settings()),
+        };
+        match stored {
+            Stored::Found(f) => app.use_folders(f),
+            Stored::Missing(old) => app.setup = Some(Setup::first(Some(old))),
+            Stored::Nothing => app.setup = Some(Setup::first(None)),
+        }
+        app.find_games();
         if let Some(p) = app.args.game.clone() {
             app.open(&cc.egui_ctx, p);
         }
@@ -143,6 +181,59 @@ impl App {
             app.download.ask();
         }
         app
+    }
+
+    fn fail(&mut self, text: String) {
+        self.toast = Some((text, Instant::now()));
+    }
+
+    fn use_folders(&mut self, f: Folders) {
+        // Deleted subfolders come back; a write-protected place still works for viewing.
+        if let Err(e) = f.create() {
+            self.fail(format!("{e:#}"));
+        }
+        self.download = Download::new(f.mobile().join(pack::NAME));
+        self.folders = Some(f);
+        self.find_games();
+    }
+
+    /// Updates the list of games. Those opened from elsewhere stay in it.
+    fn find_games(&mut self) {
+        let mut found = self.folders.as_ref().map(|f| library::discover(&f.games())).unwrap_or_default();
+        found.extend(games_nearby());
+        found.extend(std::mem::take(&mut self.games).into_iter().filter(|p| p.exists()));
+        for g in found {
+            if !self.games.contains(&g) {
+                self.games.push(g);
+            }
+        }
+    }
+
+    /// Folder for exports from the open game
+    fn export_folder(&mut self) -> Option<PathBuf> {
+        let g = self.game.as_ref()?;
+        let Some(f) = &self.folders else {
+            self.setup = Some(Setup::first(None));
+            return None;
+        };
+        let dir = f.export(&display_name(&g.path));
+        if let Some(text) = g.source.credits() {
+            let write = || std::fs::create_dir_all(&dir).and_then(|()| std::fs::write(dir.join("CREDITS.txt"), text));
+            if let Err(e) = write() {
+                self.fail(format!("{} lässt sich nicht beschreiben: {e}", dir.display()));
+                return None;
+            }
+        }
+        Some(dir)
+    }
+
+    /// Puts a small file into the folder for exports.
+    fn save(&mut self, file: Output) {
+        let Some(dir) = self.export_folder() else { return };
+        match file.data.and_then(|d| folders::save(&dir, &file.name, file.extension, &d)) {
+            Ok(path) => self.saved = Some(Saved { text: format!("Gespeichert: {}", file_label(&path)), dir }),
+            Err(e) => self.fail(format!("{e:#}")),
+        }
     }
 
     /// Runs `work` on a background thread. Damaged files must never take
@@ -196,41 +287,41 @@ impl App {
 
     fn export(&mut self, ctx: &egui::Context, model: Arc<LoadedModel>, name: &str) {
         let Some(scale) = self.game.as_ref().map(|g| g.source.unit()) else { return };
-        let file = batch::file_name(name);
-        let dialog = rfd::FileDialog::new().set_file_name(format!("{file}.glb")).add_filter("glTF (GLB)", &["glb"]);
-        let Some(path) = dialog.save_file() else { return };
-        self.spawn(ctx, format!("{name} wird exportiert …"), 0, move || {
-            let node = path.file_stem().map_or(file.clone(), |s| s.to_string_lossy().into_owned());
-            let out = export::glb(&model, &node, scale)?;
-            std::fs::write(&path, &out.glb)?;
+        let Some(dir) = self.export_folder() else { return };
+        let (label, name) = (format!("{name} wird exportiert …"), name.to_owned());
+        let work = move || -> anyhow::Result<Saved> {
+            let out = export::glb(&model, &batch::file_name(&name), scale)?;
+            let path = folders::save(&dir, &name, "glb", &out.glb)?;
             let mut text = format!(
                 "Exportiert: {} ({} Animationen, {:.1} MB)",
-                path.display(),
+                file_label(&path),
                 out.animations,
                 out.glb.len() as f32 / 1e6
             );
             for n in &out.notes {
                 text += &format!("\nHinweis: {n}");
             }
-            Ok(Loaded::Done(text))
-        });
+            Ok(Saved { text, dir })
+        };
+        self.spawn(ctx, label, 0, move || Ok(Loaded::Saved(work().map_err(|e| format!("{e:#}")))));
     }
 
-    fn export_many(&mut self, ctx: &egui::Context, list: Vec<usize>, variant: usize, folder: Option<PathBuf>) {
+    fn export_many(&mut self, ctx: &egui::Context, list: Vec<usize>, variant: usize) {
         let Some(source) = self.game.as_ref().map(|g| g.source.clone()) else { return };
         if self.batch.as_ref().is_some_and(|b| b.result.is_none()) {
-            self.toast = Some(("Es läuft bereits ein Export.".into(), true, Instant::now()));
+            self.fail("Es läuft bereits ein Export.".into());
             return;
         }
         let Some(kind) = list.first().map(|&i| source.assets()[i].kind) else { return };
-        let title = format!("Zielordner für {} wählen", amount(kind, list.len()));
-        let Some(folder) = folder.or_else(|| rfd::FileDialog::new().set_title(title).pick_folder()) else { return };
+        let Some(folder) = self.export_folder() else { return };
         let progress = Arc::new(Progress::default());
         let (tx, rx) = channel();
         self.batch = Some(Batch { kind, total: list.len(), progress: progress.clone(), rx, result: None });
         let ctx = ctx.clone();
         std::thread::spawn(move || {
-            let result = batch::export(&*source, &list, variant, &folder, &progress);
+            let result = std::fs::create_dir_all(&folder)
+                .map_err(|e| anyhow::anyhow!("{} lässt sich nicht anlegen: {e}", folder.display()))
+                .and_then(|()| batch::export(&*source, &list, variant, &folder, &progress));
             let _ = tx.send(result.map_err(|e| format!("{e:#}")));
             ctx.request_repaint();
         });
@@ -305,14 +396,24 @@ impl App {
 
     fn receive(&mut self, ctx: &egui::Context) {
         while let Ok(r) = self.rx.try_recv() {
+            if r.job == self.job {
+                self.busy = None;
+            }
+            // Exports are reported even if something else was opened meanwhile.
+            if let Ok(Loaded::Saved(result)) = r.result {
+                match result {
+                    Ok(s) => self.saved = Some(s),
+                    Err(e) => self.fail(e),
+                }
+                continue;
+            }
             if r.job != self.job {
                 continue;
             }
-            self.busy = None;
             let loaded = match r.result {
                 Ok(l) => l,
                 Err(e) => {
-                    self.toast = Some((e, true, Instant::now()));
+                    self.fail(e);
                     continue;
                 }
             };
@@ -321,7 +422,7 @@ impl App {
                 let path = self.args.game.clone().unwrap_or_default();
                 self.game = Some(Game { path, source: source.into(), browser });
                 self.apply_selection(ctx);
-                if let Some((group, folder)) = self.args.export.take() {
+                if let Some(group) = self.args.export.take() {
                     let Some(g) = &mut self.game else { continue };
                     let of = |kind| -> Vec<usize> {
                         let assets = g.source.assets().iter().enumerate();
@@ -330,12 +431,8 @@ impl App {
                     let kinds = [Kind::Model, Kind::Texture, Kind::World];
                     let list = kinds.into_iter().map(of).find(|l| !l.is_empty()).unwrap_or_default();
                     g.browser.marked.extend(&list);
-                    self.export_many(ctx, list, 0, Some(folder));
+                    self.export_many(ctx, list, 0);
                 }
-                continue;
-            }
-            if let Loaded::Done(text) = loaded {
-                self.toast = Some((text, false, Instant::now()));
                 continue;
             }
             let Some(g) = &self.game else { continue };
@@ -363,7 +460,7 @@ impl App {
                     }
                     self.view = View::World;
                 }
-                Loaded::Game(_) | Loaded::Done(_) => {}
+                Loaded::Game(_) | Loaded::Saved(_) => {}
             }
         }
     }
@@ -399,6 +496,14 @@ impl App {
                 ui.separator();
                 if ui.add_enabled(!self.download.is_running(), egui::Button::selectable(false, self.download.label())).clicked() {
                     self.download.ask();
+                }
+                if let Some(f) = &self.folders {
+                    if ui.selectable_label(false, "Ordner PkmViewer öffnen").on_hover_text(f.root.display().to_string()).clicked() {
+                        open_folder(&f.root);
+                    }
+                    if ui.add_enabled(!self.download.is_running(), egui::Button::selectable(false, "Speicherort ändern …")).clicked() {
+                        self.setup = Some(Setup::change(f.clone()));
+                    }
                 }
             });
             chosen = chosen.or(open_buttons(ui));
@@ -446,8 +551,13 @@ impl App {
             }
             ui.add_space(8.0);
             ui.horizontal(|ui| {
-                ui.add_space((ui.available_width() - 235.0).max(0.0) / 2.0);
+                ui.add_space((ui.available_width() - 390.0).max(0.0) / 2.0);
                 chosen = chosen.take().or(open_buttons(ui));
+                if let Some(f) = &self.folders
+                    && ui.button("Games-Ordner öffnen").on_hover_text("Neue ROMs hier ablegen").clicked()
+                {
+                    open_folder(&f.games());
+                }
             });
         });
         if let Some(p) = chosen {
@@ -455,10 +565,43 @@ impl App {
         }
     }
 
+    /// Tells about an export and leads to its folder.
+    fn saved_bar(&mut self, ui: &mut Ui) {
+        let Some(s) = &self.saved else { return };
+        let mut close = false;
+        let line = egui::Stroke::new(1.0, theme::LINE);
+        let frame = theme::panel(theme::PANEL, 0).inner_margin(egui::Margin::symmetric(16, 10)).stroke(line);
+        egui::Panel::bottom("saved").show_separator_line(false).frame(frame).show(ui, |ui| {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                close = ui.button("Schließen").clicked();
+                if ui.button("Ordner öffnen").on_hover_text(s.dir.display().to_string()).clicked() {
+                    open_folder(&s.dir);
+                    close = true;
+                }
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| ui.add(egui::Label::new(&s.text).wrap()));
+            });
+        });
+        if close {
+            self.saved = None;
+        }
+    }
+
+    fn show_setup(&mut self, ctx: &egui::Context) {
+        let Some(answer) = self.setup.as_mut().and_then(|s| s.show(ctx)) else { return };
+        self.setup = None;
+        if let Answer::Use(f) = answer {
+            if let Err(e) = f.remember(&folders::settings()) {
+                self.fail(format!("{e:#}"));
+            }
+            // The games at the old place belong to the old folder.
+            self.games = self.game.iter().map(|g| g.path.clone()).collect();
+            self.use_folders(f);
+        }
+    }
+
     fn show_toast(&mut self, ui: &Ui) {
-        let Some((text, error, since)) = &self.toast else { return };
-        let life = if *error { 10 } else { 4 };
-        if text.is_empty() || since.elapsed().as_secs() >= life {
+        let Some((text, since)) = &self.toast else { return };
+        if since.elapsed().as_secs() >= 10 {
             self.toast = None;
             return;
         }
@@ -469,8 +612,7 @@ impl App {
             .show(ui.ctx(), |ui| {
                 theme::overlay().show(ui, |ui| {
                     ui.set_max_width(620.0);
-                    let color = if *error { theme::ERROR } else { theme::TEXT };
-                    ui.colored_label(color, text);
+                    ui.colored_label(theme::ERROR, text);
                 });
             });
         ui.ctx().request_repaint_after(std::time::Duration::from_millis(500));
@@ -508,7 +650,15 @@ impl eframe::App for App {
         let header = theme::panel(theme::PANEL, 0).inner_margin(egui::Margin::symmetric(16, 0)).stroke(line);
         egui::Panel::top("header").exact_size(50.0).show_separator_line(false).frame(header).show(ui, |ui| self.header(ui));
 
+        // ROMs are usually added in another window.
+        let focused = ctx.input(|i| i.focused);
+        if focused && !self.focused {
+            self.find_games();
+        }
+        self.focused = focused;
+
         self.batch_bar(ui);
+        self.saved_bar(ui);
         let running = self.download.is_running();
         let wanted = self.download.bar(ui);
         // Also what an interrupted download left can be viewed.
@@ -520,6 +670,7 @@ impl eframe::App for App {
             self.open(&ctx, p);
         }
         self.download.window(ui);
+        self.show_setup(&ctx);
 
         let mut picked = None;
         let mut marked = None;
@@ -534,18 +685,18 @@ impl eframe::App for App {
             self.load(&ctx, i, 0);
         }
         if let Some(models) = marked {
-            self.export_many(&ctx, models, 0, None);
+            self.export_many(&ctx, models, 0);
         }
 
         let mut action = None;
         let mut world_action = None;
-        let mut message = None;
+        let mut output = None;
         if matches!(self.view, View::Model | View::Texture | View::World) {
             let side = egui::Panel::right("details").default_size(330.0).size_range(260.0..=560.0);
             side.frame(theme::panel(theme::PANEL, 12)).show(ui, |ui| match self.view {
                 View::Model => action = self.models.show_side(ui),
                 View::World => world_action = self.worlds.show_side(ui),
-                _ => message = self.textures.show_side(ui),
+                _ => output = self.textures.show_side(ui),
             });
         }
         egui::CentralPanel::default().frame(theme::panel(theme::BG, 0)).show(ui, |ui| match self.view {
@@ -565,14 +716,14 @@ impl eframe::App for App {
                 }
             }
             View::Texture => self.textures.show(ui),
-            View::Sound => message = self.sounds.show(ui),
+            View::Sound => output = self.sounds.show(ui),
         });
         let action = match world_action {
             Some(world_view::Action::Variant(v)) => Some(Action::Variant(v)),
-            Some(world_view::Action::Message(m)) => Some(Action::Message(m)),
+            Some(world_view::Action::Save(o)) => Some(Action::Save(o)),
             Some(world_view::Action::Export(v)) => {
                 if let Some(i) = self.game.as_ref().and_then(|g| g.browser.selected) {
-                    self.export_many(&ctx, vec![i], v, None);
+                    self.export_many(&ctx, vec![i], v);
                 }
                 None
             }
@@ -587,16 +738,18 @@ impl eframe::App for App {
             Some(Action::OpenTexture(i)) => {
                 if let Some(t) = self.models.texture(i) {
                     let pixels = self.game.as_ref().is_some_and(|g| g.source.platform() == "Nintendo DS");
-                    self.textures.set(&ctx, t.name.clone(), vec![t], pixels);
+                    let model = self.game.as_ref().and_then(|g| Some(&g.source.assets()[g.browser.selected?].name));
+                    let name = model.map_or_else(|| t.name.clone(), |m| format!("{m} – {}", t.name));
+                    self.textures.set(&ctx, name, vec![t], pixels);
                     self.view = View::Texture;
                 }
             }
             Some(Action::Export(model, name)) => self.export(&ctx, model, &name),
-            Some(Action::Message(m)) => message = Some(m),
+            Some(Action::Save(o)) => output = Some(o),
             None => {}
         }
-        if let Some(m) = message {
-            self.toast = Some((m.clone(), m.starts_with("Fehler"), Instant::now()));
+        if let Some(o) = output {
+            self.save(o);
         }
         self.show_toast(ui);
         self.screenshot(&ctx);
@@ -649,33 +802,17 @@ fn tidy(stem: &str) -> String {
     words.collect::<Vec<_>>().join(" ")
 }
 
-/// The working directory and folders near the program, its own one first
-fn bases() -> Vec<PathBuf> {
+fn file_label(path: &Path) -> String {
+    path.file_name().unwrap_or_default().to_string_lossy().into_owned()
+}
+
+/// Games in a `roms` folder in the working directory or near the program, the
+/// place used before there was a folder of the user's choice.
+fn games_nearby() -> Vec<PathBuf> {
     let exe = std::env::current_exe().ok();
     let near = exe.iter().flat_map(|e| e.ancestors().skip(1).take(4)).map(Path::to_path_buf);
-    std::env::current_dir().into_iter().chain(near).collect()
-}
-
-fn pack_folder() -> PathBuf {
-    let bases = bases();
-    // The working directory can be anywhere, the program's folder is known.
-    let program = bases.get(1).or(bases.first()).cloned().unwrap_or_default();
-    pack::place(&bases, &program)
-}
-
-/// Looks for `roms` folders and the model pack.
-fn find_games() -> Vec<PathBuf> {
-    let mut found: Vec<PathBuf> = Vec::new();
-    for base in bases() {
-        for g in library::discover(&base.join("roms")) {
-            let g = g.canonicalize().map(simplify).unwrap_or(g);
-            if !found.contains(&g) {
-                found.push(g);
-            }
-        }
-    }
-    found.extend(Some(pack_folder()).filter(|p| is_pack(p)));
-    found
+    let bases = std::env::current_dir().into_iter().chain(near);
+    bases.flat_map(|b| library::discover(&b.join("roms"))).map(|g| g.canonicalize().map(simplify).unwrap_or(g)).collect()
 }
 
 /// Drops the `\\?\` prefix Windows adds to canonical paths.

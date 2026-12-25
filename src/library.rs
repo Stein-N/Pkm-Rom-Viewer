@@ -89,12 +89,17 @@ pub fn platform_of(path: &Path) -> &'static str {
     }
 }
 
-/// Finds games below `dir`, e.g. in a `roms` folder next to the program.
+/// Finds games and model packs below `dir`.
 pub fn discover(dir: &Path) -> Vec<PathBuf> {
     let mut found = Vec::new();
     let mut stack = vec![(dir.to_path_buf(), 0)];
     while let Some((d, depth)) = stack.pop() {
         if SwitchSource::find_arc(&d).is_some_and(|a| a != d) && d.join("romfs").is_dir() {
+            found.push(d);
+            continue;
+        }
+        // One level deeper there would be a folder per model.
+        if masters::is_pack(&d) {
             found.push(d);
             continue;
         }
@@ -111,4 +116,25 @@ pub fn discover(dir: &Path) -> Vec<PathBuf> {
     }
     found.sort();
     found
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn games_are_found_by_system() {
+        let dir = std::env::temp_dir().join(format!("pkm-discover-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let files = [
+            "nds/a.nds", "3ds/sub/b.CIA", "switch/Game/romfs/arc/data.trpfd", "mobile/Pack/89 N/N.pmx",
+            "mobile/Pack/89 N/tex/x.nds", "nds/notes.txt",
+        ];
+        for f in files {
+            std::fs::create_dir_all(dir.join(f).parent().unwrap()).unwrap();
+            std::fs::write(dir.join(f), "").unwrap();
+        }
+        assert_eq!(discover(&dir), ["3ds/sub/b.CIA", "mobile/Pack", "nds/a.nds", "switch/Game"].map(|p| dir.join(p)));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 }

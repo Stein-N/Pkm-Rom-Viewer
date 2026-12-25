@@ -219,7 +219,7 @@ impl Browser {
                     Kind::World => "Schreibt jede Karte mit allen Modellen als GLB-Datei in einen neuen Ordner, offene Welten in Kacheln",
                     _ => "Schreibt jedes Modell als GLB-Datei in einen neuen Ordner",
                 };
-                let text = format!("{} exportieren …", super::amount(kind, list.len()));
+                let text = format!("{} exportieren", super::amount(kind, list.len()));
                 let size = egui::vec2(ui.available_width() - 90.0, 30.0);
                 if ui.add(egui::Button::new(text).fill(theme::ACCENT_DIM).min_size(size)).on_hover_text(hint).clicked() {
                     self.export = Some(list);

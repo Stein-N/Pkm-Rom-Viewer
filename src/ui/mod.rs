@@ -1,6 +1,7 @@
 pub mod browser;
 pub mod download;
 pub mod model_view;
+pub mod setup;
 pub mod sound_view;
 pub mod texture_view;
 pub mod theme;
@@ -52,16 +53,27 @@ pub fn amount(kind: Kind, n: usize) -> String {
     format!("{n} {}", if n == 1 { one } else { many })
 }
 
-/// Asks for a file and saves the last rendered image.
-pub fn save_png(r: &Renderer, name: &str) -> String {
-    let Some(path) = rfd::FileDialog::new().set_file_name(format!("{name}.png")).add_filter("PNG", &["png"]).save_file()
-    else {
-        return String::new();
-    };
-    match r.read_back().and_then(|i| Ok(i.save(&path)?)) {
-        Ok(()) => format!("Gespeichert: {}", path.display()),
-        Err(e) => format!("Fehler: {e:#}"),
+/// A file to put into the folder for exports
+pub struct Output {
+    pub name: String,
+    pub extension: &'static str,
+    pub data: anyhow::Result<Vec<u8>>,
+}
+
+impl Output {
+    pub fn png(name: String, image: anyhow::Result<image::RgbaImage>) -> Self {
+        let encode = |i: image::RgbaImage| {
+            let mut out = std::io::Cursor::new(Vec::new());
+            i.write_to(&mut out, image::ImageFormat::Png)?;
+            Ok(out.into_inner())
+        };
+        Self { name, extension: "png", data: image.and_then(encode) }
     }
+}
+
+/// The last rendered image
+pub fn snapshot(r: &Renderer, name: &str) -> Output {
+    Output::png(format!("{name} – Ansicht"), r.read_back())
 }
 
 /// Drives widgets with simulated input, without a window or GPU.
@@ -72,19 +84,25 @@ pub mod testing {
     pub struct Driver {
         pub ctx: egui::Context,
         time: f64,
+        size: egui::Vec2,
     }
 
     impl Driver {
         pub fn new() -> Self {
             let ctx = egui::Context::default();
             super::theme::apply(&ctx);
-            Self { ctx, time: 0.0 }
+            Self { ctx, time: 0.0, size: vec2(400.0, 600.0) }
+        }
+
+        /// As large as a small window of the program
+        pub fn wide() -> Self {
+            Self { size: vec2(1240.0, 800.0), ..Self::new() }
         }
 
         pub fn frame(&mut self, events: Vec<Event>, ui: &mut dyn FnMut(&mut Ui)) {
             self.time += 1.0 / 60.0;
             let input = egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(Pos2::ZERO, vec2(400.0, 600.0))),
+                screen_rect: Some(egui::Rect::from_min_size(Pos2::ZERO, self.size)),
                 time: Some(self.time),
                 events,
                 ..Default::default()

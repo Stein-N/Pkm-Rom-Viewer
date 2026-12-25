@@ -50,7 +50,7 @@ pub enum Action {
     Variant(usize),
     /// Write the map with all models in this variant
     Export(usize),
-    Message(String),
+    Save(super::Output),
 }
 
 /// Viewport input of one frame, independent of the UI library.
@@ -298,7 +298,7 @@ impl WorldView {
                     c.flight = None;
                 }
                 if ui.button("Als PNG").clicked() {
-                    action = Some(Action::Message(super::save_png(renderer, &c.world.name)));
+                    action = Some(Action::Save(super::snapshot(renderer, &c.world.name)));
                 }
             });
         });

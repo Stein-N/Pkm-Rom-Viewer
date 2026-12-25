@@ -9,6 +9,7 @@
 
 # Vom Programm geladene Modelle
 /downloads/
+/PkmViewer/
 *.pmx
 
 # Rust
