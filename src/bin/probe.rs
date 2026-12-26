@@ -556,6 +556,19 @@ fn main() -> Result<()> {
             println!("{} hits", hits.len());
             hits.iter().for_each(|h| println!("{h}"));
         }
+        // tr-texts <arc> <word>...: German texts that contain one of the words, with their labels
+        "tr-texts" => {
+            let fs = Trpfs::open(Path::new(arg(1)?))?;
+            for (i, p) in fs.packs.iter().enumerate().filter(|(_, p)| p.name.contains("messagedatGerman")) {
+                let files = fs.unpack(i as u32)?;
+                let labels = files.values().find_map(|d| pkm_rom_viewer::text::labels(d).ok()).unwrap_or_default();
+                for lines in files.values().filter_map(|d| pkm_rom_viewer::text::lines(d).ok()) {
+                    for (k, l) in lines.iter().enumerate().filter(|(_, l)| l.chars().count() < 60 && args[2..].iter().any(|w| l.contains(w))) {
+                        println!("{} | {k} | {} | {l:?}", p.name, labels.get(k).map_or("", String::as_str));
+                    }
+                }
+            }
+        }
         // ctr <rom> <archive> <member>...: structure of 3DS archive members
         "ctr" => {
             let rom = n3ds::rom::Rom::open(Path::new(arg(1)?))?;

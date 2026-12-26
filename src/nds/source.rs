@@ -2,6 +2,7 @@
 
 use super::nitro::{self, TexSet};
 use super::rom::{Rom, decompress, embedded, narc};
+use super::buildings::Buildings;
 use super::gallery::{Colors, Gallery};
 use super::{anim, g2d::{self, Layout}, gallery, sdat::Sdat, world::{self, Atlas}};
 use crate::audio::Sound;
@@ -149,6 +150,7 @@ impl NdsSource {
         }
         let mut source = Self { rom, assets, locs, sounds, texture_index, atlas };
         source.keep_unique_models();
+        source.name_buildings();
         Ok(source)
     }
 
@@ -214,6 +216,21 @@ impl NdsSource {
         let mut i = 0..;
         self.locs.retain(|_| keep(i.next().unwrap()));
         number_namesakes(&mut self.assets);
+    }
+
+    /// Says in brackets what a building is: "c2_cafe_01 (Café Lagerhaus)".
+    fn name_buildings(&mut self) {
+        let Some(names) = self.atlas.as_ref().and_then(|a| Buildings::read(&self.rom, a)) else { return };
+        for (a, l) in self.assets.iter_mut().zip(&self.locs) {
+            let &Loc::Model(file, ..) = l else { continue };
+            if !BW_BUILDINGS.iter().any(|(p, _)| *p == self.rom.files[file].path) {
+                continue;
+            }
+            // Namesakes have a number behind the internal name.
+            if let Some(label) = a.name.split(" (").next().and_then(|n| names.label(n)) {
+                a.name += &format!(" ({label})");
+            }
+        }
     }
 
     /// Archive with the textures of a building archive.

@@ -1,4 +1,5 @@
 pub mod anim;
+pub mod buildings;
 pub mod g2d;
 pub mod gallery;
 pub mod nitro;

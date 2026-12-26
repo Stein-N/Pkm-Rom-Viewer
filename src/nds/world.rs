@@ -13,7 +13,7 @@ use crate::world::{Builder, Layer, Motion, Piece, Place, World};
 use anyhow::{Context, Result};
 use glam::{Mat4, Vec3};
 use rayon::prelude::*;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::OnceLock;
 
 /// Edge length of a map piece: 32 tiles of 16 units.
@@ -209,6 +209,45 @@ impl Atlas {
         Ok(world)
     }
 
+    /// Names of all places where a building stands, by the name of its model.
+    /// Some appear only in events or in the other edition; for those it is the
+    /// places whose pack contains them.
+    pub fn sites(&self, rom: &Rom) -> Result<HashMap<String, BTreeSet<String>>> {
+        let packs = |path| -> Result<Vec<Buildings>> { Ok(archive(rom, path)?.into_iter().map(buildings).collect()) };
+        let sides = [packs("a/2/3/0")?, packs("a/2/2/9")?];
+        let pieces = archive(rom, "a/0/0/8")?;
+        let names = |b: &Building| nitro::model_names(b.model).unwrap_or_default();
+        let mut out: HashMap<String, BTreeSet<String>> = HashMap::new();
+        for (i, m) in self.matrices.iter().enumerate() {
+            let owner = self.owner(i);
+            for (cell, piece) in m.pieces.iter().enumerate().filter(|(_, p)| **p != EMPTY) {
+                let zone = m.zones.get(cell).map(|z| *z as usize).filter(|z| *z < self.zones.len()).or(owner);
+                let Some((zone, place)) = zone.and_then(|z| Some((z, self.name(z)?))) else { continue };
+                let Some(area) = self.areas.get(self.zones[zone].area) else { continue };
+                let Some(known) = sides[usize::from(area.outside)].get(area.buildings) else { continue };
+                let list = pieces.get(*piece as usize).and_then(|d| placements(d).ok()).unwrap_or_default();
+                for b in list.iter().filter_map(|(id, _)| known.get(id)) {
+                    let door = b.door.and_then(|(id, _)| known.get(&id));
+                    for name in [Some(b), door].into_iter().flatten().flat_map(names) {
+                        out.entry(name).or_default().insert(place.to_owned());
+                    }
+                }
+            }
+        }
+        let mut packed: HashMap<String, BTreeSet<String>> = HashMap::new();
+        for (i, z) in self.zones.iter().enumerate() {
+            let (Some(area), Some(place)) = (self.areas.get(z.area), self.name(i)) else { continue };
+            let pack = sides[usize::from(area.outside)].get(area.buildings);
+            for name in pack.into_iter().flat_map(HashMap::values).flat_map(names) {
+                packed.entry(name).or_default().insert(place.to_owned());
+            }
+        }
+        for (name, places) in packed {
+            out.entry(name).or_insert(places);
+        }
+        Ok(out)
+    }
+
     fn places(&self, m: &Matrix) -> Vec<Place> {
         let mut cells: BTreeMap<&str, Vec<Vec3>> = BTreeMap::new();
         for (i, z) in m.zones.iter().enumerate().filter(|(i, _)| m.pieces[*i] != EMPTY) {
@@ -299,12 +338,7 @@ impl<'a> Assets<'a> {
     /// The ground of a map piece and everything standing on it.
     fn piece(&self, id: usize, areas: &[Area], origin: Vec3) -> Result<Vec<Piece>> {
         let data = *self.pieces.get(id).context("map piece")?;
-        let sections = data.u16_at(2)? as usize;
-        let section = |i: usize| {
-            let (a, b) = (data.u32_at(4 + 4 * i)? as usize, data.u32_at(8 + 4 * i)? as usize);
-            data.get(a..b).context("map section")
-        };
-        let ground = section(0)?;
+        let ground = section(data, 0)?;
         // Pieces between zones do not say which textures they use.
         let names = nitro::texture_refs(ground, 0)?;
         let area = self.textures.fitting(&names, areas).context("no textures")?;
@@ -324,9 +358,7 @@ impl<'a> Assets<'a> {
             return Ok(out);
         };
         let set = TexSet::parse(&decompress(raw))?;
-        let list = section(sections.saturating_sub(1))?;
-        for e in list.get(4..).unwrap_or(&[]).chunks_exact(16).take(list.u32_at(0)? as usize) {
-            let (id, spot) = placement(e)?;
+        for (id, spot) in placements(data)? {
             let transform = place * spot;
             let Some(b) = known.get(&id) else { continue };
             out.extend(object(b, set.as_ref(), transform));
@@ -336,6 +368,17 @@ impl<'a> Assets<'a> {
         }
         Ok(out)
     }
+}
+
+fn section(piece: &[u8], i: usize) -> Result<&[u8]> {
+    let (a, b) = (piece.u32_at(4 + 4 * i)? as usize, piece.u32_at(8 + 4 * i)? as usize);
+    piece.get(a..b).context("map section")
+}
+
+/// Everything standing on a map piece; the last section lists it.
+fn placements(piece: &[u8]) -> Result<Vec<(u16, Mat4)>> {
+    let list = section(piece, (piece.u16_at(2)? as usize).saturating_sub(1))?;
+    list.get(4..).unwrap_or(&[]).chunks_exact(16).take(list.u32_at(0)? as usize).map(placement).collect()
 }
 
 /// Building and position relative to the middle of the map piece.

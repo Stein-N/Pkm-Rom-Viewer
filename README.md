@@ -61,6 +61,16 @@ zeigt jedes Modell nur einmal und nimmt die Texturen aus dem Paket, zu dem es
 gehört. Verschiedene Modelle mit gleichem Namen tragen eine Nummer in Klammern.
 Der Speicherort in der ROM steht im Tooltip der Liste.
 
+Hinter Gebäuden und Objekten steht in Klammern, was sie sind. Den internen Namen wie
+`c2_museum_01` haben die Entwickler vergeben.
+
+- **Namen aus dem Spiel:** Für 23 Modelle, etwa Arenen und Sehenswürdigkeiten, stammt
+  der Name aus den Texten der ROM, zum Beispiel `c2_museum_01 (Museum von Septerna)`.
+  Welcher Text zu welchem Modell gehört, steht nicht in der ROM, sondern im Viewer.
+- **Alle anderen:** Dort stehen Ort und Art, zum Beispiel `c7_house_02 (Nevaio City,
+  Haus)`. Der Ort kommt aus den Karten des Spiels, die Art aus dem Viewer. Steht
+  ein Modell an mehreren Orten, erscheint nur die Art, etwa `sign01 (Schild)`.
+
 ## Kategorien und Namen
 
 Modelle, Texturen und Sounds stehen unter dem, was sie zeigen, nicht unter ihrem
