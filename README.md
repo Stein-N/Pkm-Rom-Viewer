@@ -120,6 +120,27 @@ Die fertige `Pkm-Rom-Viewer.exe` für Windows liegt unter
 cargo run --release
 ```
 
+### Aktualisierungen
+
+Beim Start fragt der Viewer im Hintergrund bei GitHub nach dem neuesten Release. Gibt
+es eine neuere Version, erscheint oben rechts „Version … verfügbar“. Ein Klick darauf
+zeigt die Neuerungen.
+
+- **Installieren:** Erst „Aktualisieren und neu starten“ lädt die neue Exe, prüft Größe
+  und SHA-256-Prüfsumme, setzt sie an die Stelle der alten und startet neu. Bis zum
+  Austausch lässt sich der Download abbrechen. Läuft noch ein Export oder ein anderer
+  Download, wartet der Neustart auf einen Klick.
+- **Bei Fehlern** bleibt die bisherige Version erhalten. Der Ordner der Exe muss
+  beschreibbar sein, sonst weist der Viewer darauf hin. Die alte Exe liegt bis zum
+  nächsten Start als `.old` daneben.
+- **Übertragung:** Die Abfrage enthält nur den Programmnamen `Pkm-Rom-Viewer`, keine
+  Angaben zu dir, deinen Spielen oder deiner Version. Wie bei jeder Webseite sieht
+  GitHub die IP-Adresse. Ohne Internet läuft der Viewer normal weiter.
+- **Ab welcher Version:** Version 0.5.0 kennt diese Funktion noch nicht. Die erste
+  Version mit ihr muss einmal von Hand heruntergeladen werden.
+- Selbst gebaute Programme im Ordner `target` zeigen den Hinweis, ersetzen sich aber
+  nicht.
+
 ### Ordner für Spiele und Exporte
 
 Beim ersten Start fragt der Viewer nach einem Ort und legt dort diesen Ordner an:
@@ -286,8 +307,10 @@ Auswahl der Variante wechselt zwischen zwei Frisuren mit passender Uniform.
 ## Neue Version veröffentlichen
 
 Jeder gepushte Tag baut die Exe auf GitHub und legt ein Release mit ihr an. Die
-Nachricht des Tags wird zum Text des Releases. Vorher die Version in `Cargo.toml`
-anpassen.
+Nachricht des Tags wird zum Text des Releases und erscheint im Viewer als Neuerungen.
+Vorher die Version in `Cargo.toml` anpassen: Weicht sie vom Tag ab, bricht der Build
+ab, denn der Viewer erkennt Updates am Vergleich der beiden. Vorabversionen wie
+`0.6.0-beta` bietet er nicht an.
 
 ```powershell
 git tag -a 0.6.0 -m "Was ist neu"
@@ -302,6 +325,7 @@ git push origin 0.6.0
 - `src/sorting.rs`: Kategorien nach Namen, für Sounds, Attacken und unbekannte Spiele
 - `src/switch`: TRPFS-Archive, Trinity-Formate, BNTX, Wwise
 - `src/folders.rs`: Ordner für Spiele und Exporte
+- `src/update.rs`: Suche nach neuen Versionen und Austausch der Exe
 - `src/masters`: Download des Modellpakets von MEGA, PMX-Modelle
 - `src/scene.rs`, `src/render.rs`: gemeinsames Modell und Renderer
 - `src/world.rs`, `src/render/world.rs`: zusammengesetzte Karten und ihre Darstellung

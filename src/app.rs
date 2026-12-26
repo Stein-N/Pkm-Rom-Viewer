@@ -9,6 +9,7 @@ use crate::ui::setup::{Answer, Setup};
 use crate::ui::sound_view::SoundView;
 use crate::ui::texture_view::TextureView;
 use crate::ui::theme;
+use crate::ui::update::Update;
 use crate::ui::world_view::{self, WorldView};
 use eframe::egui::{self, Ui};
 use pkm_rom_viewer::audio::Sound;
@@ -27,6 +28,7 @@ use std::time::Instant;
 
 /// `pkm-rom-viewer [game] [--select <name>] [--clip <name>] [--place <name>] [--export <group>] [--download] [--folder <folder>] [--screenshot <png>]`
 #[derive(Default)]
+#[cfg_attr(test, derive(Debug, PartialEq))]
 pub struct Args {
     game: Option<PathBuf>,
     select: Option<String>,
@@ -56,6 +58,13 @@ impl Args {
             }
         }
         a
+    }
+
+    /// Continues with the same folder and game after an update.
+    fn again(&self) -> Vec<String> {
+        let text = |p: &Option<PathBuf>| p.as_ref().and_then(|p| Some(p.to_str()?.to_owned()));
+        let folder = text(&self.folder).into_iter().flat_map(|f| ["--folder".to_owned(), f]);
+        folder.chain(text(&self.game)).collect()
     }
 }
 
@@ -128,6 +137,7 @@ pub struct App {
     batch: Option<Batch>,
     download: Download,
     keyarts: Keyarts,
+    update: Update,
     args: Args,
     frames_idle: u32,
 }
@@ -158,12 +168,13 @@ impl App {
             // Gets its place together with the folders
             download: Download::new(PathBuf::new()),
             keyarts: Keyarts::new(),
+            update: Update::search(&cc.egui_ctx),
             args,
             frames_idle: 0,
         };
-        let stored = match app.args.folder.take() {
+        let stored = match &app.args.folder {
             Some(place) => {
-                let f = Folders::at(&place);
+                let f = Folders::at(place);
                 if let Err(e) = f.create() {
                     app.fail(format!("{e:#}"));
                 }
@@ -521,6 +532,7 @@ impl App {
                 }
                 ui.ctx().request_repaint();
             }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| self.update.button(ui));
         });
     }
 
@@ -595,6 +607,8 @@ impl App {
             if let Err(e) = f.remember(&folders::settings()) {
                 self.fail(format!("{e:#}"));
             }
+            // From now on, also after an update, the settings count.
+            self.args.folder = None;
             // The games at the old place belong to the old folder.
             self.games = self.game.iter().map(|g| g.path.clone()).collect();
             self.use_folders(f);
@@ -672,6 +686,11 @@ impl eframe::App for App {
             self.open(&ctx, p);
         }
         self.download.window(ui);
+        let exporting = self.batch.as_ref().is_some_and(|b| b.result.is_none());
+        if self.update.bar(ui, exporting || self.download.is_running() || self.busy.is_some()) {
+            self.update.restart(&ctx, &self.args.again());
+        }
+        self.update.window(ui);
         self.show_setup(&ctx);
 
         let mut picked = None;
@@ -811,6 +830,15 @@ fn file_label(path: &Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_update_returns_to_the_open_game() {
+        let parse = |list: &[&str]| Args::parse(list.iter().map(|s| s.to_string()));
+        let a = parse(&["--download", "--folder", "D:/My games", "--export", "x", "D:/a b.nds"]);
+        let again = Args::parse(a.again().into_iter());
+        assert_eq!(again, parse(&["D:/a b.nds", "--folder", "D:/My games"]));
+        assert!(Args::default().again().is_empty());
+    }
 
     #[test]
     fn game_names_are_tidy() {

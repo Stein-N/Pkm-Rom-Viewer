@@ -6,6 +6,7 @@ pub mod setup;
 pub mod sound_view;
 pub mod texture_view;
 pub mod theme;
+pub mod update;
 pub mod world_view;
 
 use eframe::egui::{self, Rect, Ui};
