@@ -103,6 +103,9 @@ etwa Menüs oder Kartensätze, bekommen einen eigenen Ordner.
 
 ## Starten
 
+Die fertige `Pkm-Rom-Viewer.exe` für Windows liegt unter
+[Releases](https://github.com/Stein-N/Pkm-Rom-Viewer/releases). Aus dem Quelltext:
+
 ```powershell
 cargo run --release
 ```
@@ -269,6 +272,17 @@ Auswahl der Variante wechselt zwischen zwei Frisuren mit passender Uniform.
 - DS-Musik wird durch einen eigenen Synthesizer erzeugt und weicht leicht vom
   Original ab.
 - Die animierten Einzelteile der DS-Kampfsprites erscheinen als Rohgrafik.
+
+## Neue Version veröffentlichen
+
+Jeder gepushte Tag baut die Exe auf GitHub und legt ein Release mit ihr an. Die
+Nachricht des Tags wird zum Text des Releases. Vorher die Version in `Cargo.toml`
+anpassen.
+
+```powershell
+git tag -a 0.6.0 -m "Was ist neu"
+git push origin 0.6.0
+```
 
 ## Aufbau
 
