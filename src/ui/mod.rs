@@ -1,5 +1,6 @@
 pub mod browser;
 pub mod download;
+pub mod home;
 pub mod keyart;
 pub mod model_view;
 pub mod setup;
@@ -50,6 +51,7 @@ pub fn amount(kind: Kind, n: usize) -> String {
     let (one, many) = match kind {
         Kind::Texture => ("Textur", "Texturen"),
         Kind::World => ("Karte", "Karten"),
+        Kind::Sound => ("Sound", "Sounds"),
         _ => ("Modell", "Modelle"),
     };
     format!("{n} {}", if n == 1 { one } else { many })

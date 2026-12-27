@@ -100,7 +100,7 @@ impl TextureView {
 
     pub fn show_side(&mut self, ui: &mut Ui) -> Option<Output> {
         let mut output = None;
-        ui.label(egui::RichText::new(&self.name).size(17.0).strong());
+        ui.label(theme::title(self.name.clone()));
         let t = self.textures.get(self.selected)?;
         theme::card().show(ui, |ui| {
             egui::Grid::new("tex_info").num_columns(2).spacing(vec2(16.0, 6.0)).show(ui, |ui| {
@@ -124,7 +124,7 @@ impl TextureView {
         if self.textures[self.selected].is_invisible() {
             ui.label(theme::muted("Im Spiel vollständig durchsichtig, hier deckend gezeigt"));
         }
-        if ui.button("Als PNG speichern").clicked() {
+        if ui.add(theme::primary("Als PNG speichern")).clicked() {
             output = Some(self.save());
         }
         if self.textures.len() > 1 {

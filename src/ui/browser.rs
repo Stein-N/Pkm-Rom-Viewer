@@ -31,7 +31,7 @@ pub struct Browser {
     rows: Vec<Row>,
     dirty: bool,
     reveal: bool,
-    /// Models, textures and maps ticked for export
+    /// What is ticked for export, of all kinds
     pub marked: BTreeSet<usize>,
     /// Where a range of ticks starts
     anchor: Option<usize>,
@@ -63,6 +63,12 @@ impl Browser {
         self.selected = Some(i);
         self.dirty = true;
         self.reveal = true;
+    }
+
+    /// Switches to the models, textures, sounds or maps.
+    pub fn show_kind(&mut self, kind: Kind) {
+        self.kind = kind;
+        self.dirty = true;
     }
 
     fn rebuild(&mut self, assets: &[Asset]) {
@@ -117,10 +123,7 @@ impl Browser {
         }
         let step = self.keyboard(ui);
 
-        let ticks = self.kind != Kind::Sound;
-        if ticks {
-            self.export_bar(ui, assets);
-        }
+        self.export_bar(ui, assets);
 
         let mut picked = step;
         if self.rows.is_empty() {
@@ -138,19 +141,17 @@ impl Browser {
         ui.spacing_mut().item_spacing.y = 0.0;
         let mut toggled = None;
         let mut ticked = None;
-        // What can be exported has a checkbox in front of the name.
-        let (group_indent, indent, mark_x) = if ticks { (36.0, 36.0, 31.0) } else { (14.0, 24.0, 0.0) };
+        // Room for the checkbox in front of the names
+        let (indent, mark_x) = (36.0, 31.0);
         area.show_rows(ui, ROW, self.rows.len(), |ui, range| {
             for row in &self.rows[range] {
                 match row {
                     Row::Group { name, items, open } => {
-                        let r = theme::group_row(ui, *open, name, items.len(), group_indent);
-                        if ticks {
-                            let mark = self.mark(items);
-                            let hint = format!("Für den Export auswählen: {}", super::amount(self.kind, items.len()));
-                            if theme::row_mark(ui, &r, mark_x, mark, name).on_hover_text(hint).clicked() {
-                                ticked = Some((items.clone(), mark != Mark::All));
-                            }
+                        let r = theme::group_row(ui, *open, name, items.len(), indent);
+                        let mark = self.mark(items);
+                        let hint = format!("Für den Export auswählen: {}", super::amount(self.kind, items.len()));
+                        if theme::row_mark(ui, &r, mark_x, mark, name).on_hover_text(hint).clicked() {
+                            ticked = Some((items.clone(), mark != Mark::All));
                         }
                         if r.clicked() {
                             toggled = Some(name.clone());
@@ -158,14 +159,12 @@ impl Browser {
                     }
                     Row::Asset(i) => {
                         let r = theme::row(ui, self.selected == Some(*i), &assets[*i].name, "", indent);
-                        if ticks {
-                            let mark = self.mark(&[*i]);
-                            let hint = "Für den Export auswählen, mit Umschalt bis hierher";
-                            if theme::row_mark(ui, &r, mark_x, mark, &assets[*i].name).on_hover_text(hint).clicked() {
-                                let range = ui.input(|i| i.modifiers.shift);
-                                ticked = Some((self.range(*i, range), range || mark == Mark::None));
-                                self.anchor = Some(*i);
-                            }
+                        let mark = self.mark(&[*i]);
+                        let hint = "Für den Export auswählen, mit Umschalt bis hierher";
+                        if theme::row_mark(ui, &r, mark_x, mark, &assets[*i].name).on_hover_text(hint).clicked() {
+                            let range = ui.input(|i| i.modifiers.shift);
+                            ticked = Some((self.range(*i, range), range || mark == Mark::None));
+                            self.anchor = Some(*i);
                         }
                         if r.on_hover_text(&assets[*i].path).clicked() {
                             picked = Some(*i);
@@ -224,12 +223,13 @@ impl Browser {
             ui.horizontal(|ui| {
                 let hint = match kind {
                     Kind::Texture => "Schreibt jede Textur als PNG-Datei in den Export-Ordner und ersetzt gleichnamige",
+                    Kind::Sound => "Schreibt jeden Sound als WAV-Datei in den Export-Ordner und ersetzt gleichnamige",
                     Kind::World => "Schreibt jede Karte mit allen Modellen als GLB-Datei in den Export-Ordner, offene Welten in Kacheln, und ersetzt gleichnamige",
                     _ => "Schreibt jedes Modell als GLB-Datei in den Export-Ordner und ersetzt gleichnamige",
                 };
                 let text = format!("{} exportieren", super::amount(kind, list.len()));
                 let size = egui::vec2(ui.available_width() - 90.0, 30.0);
-                if ui.add(egui::Button::new(text).fill(theme::ACCENT_DIM).min_size(size)).on_hover_text(hint).clicked() {
+                if ui.add(theme::primary(text).min_size(size)).on_hover_text(hint).clicked() {
                     self.export = Some(list);
                 }
                 let size = egui::vec2(ui.available_width(), 30.0);

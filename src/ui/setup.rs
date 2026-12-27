@@ -45,7 +45,7 @@ impl Setup {
         ui.set_width(520.0);
         let first = self.current.is_none();
         let title = if first { "Wo sollen Spiele und Exporte liegen?" } else { "Speicherort ändern" };
-        ui.label(egui::RichText::new(title).size(17.0).strong());
+        ui.label(theme::title(title));
         ui.add_space(4.0);
         if let Some(m) = &self.missing {
             ui.colored_label(theme::ERROR, format!("Der bisherige Ordner {} ist nicht erreichbar. Ist das Laufwerk angeschlossen?", m.display()));
@@ -98,7 +98,7 @@ impl Setup {
             let parts = if first { 1.0 } else { 2.0 };
             let size = vec2((ui.available_width() - 8.0 * (parts - 1.0)) / parts, 32.0);
             let text = if target.root.is_dir() { "Vorhandenen Ordner verwenden" } else { "Ordner anlegen" };
-            if ui.add(egui::Button::new(text).fill(theme::ACCENT_DIM).min_size(size)).clicked() {
+            if ui.add(theme::primary(text).min_size(size)).clicked() {
                 match target.create() {
                     Ok(()) => answer = Some(Answer::Use(target)),
                     Err(e) => self.error = Some(format!("{e:#}")),

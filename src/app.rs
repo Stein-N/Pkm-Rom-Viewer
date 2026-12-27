@@ -2,8 +2,9 @@
 
 use crate::ui::{Output, amount};
 use crate::ui::browser::Browser;
-use crate::ui::download::{Download, State};
-use crate::ui::keyart::{self, Keyarts};
+use crate::ui::download::Download;
+use crate::ui::home::{self, Home};
+use crate::ui::keyart::Keyarts;
 use crate::ui::model_view::{Action, ModelView};
 use crate::ui::setup::{Answer, Setup};
 use crate::ui::sound_view::SoundView;
@@ -16,7 +17,9 @@ use pkm_rom_viewer::audio::Sound;
 use pkm_rom_viewer::batch::{self, Progress, Summary};
 use pkm_rom_viewer::export;
 use pkm_rom_viewer::folders::{self, Folders, Stored};
+use pkm_rom_viewer::games::{self, Info, display_name};
 use pkm_rom_viewer::library::{self, Kind, LoadedModel, Source};
+use pkm_rom_viewer::icon::pokeball;
 use pkm_rom_viewer::masters::{pack, source::is_pack};
 use pkm_rom_viewer::scene::Texture;
 use pkm_rom_viewer::world::World;
@@ -92,6 +95,7 @@ struct Reply {
 
 struct Game {
     path: PathBuf,
+    info: Info,
     source: Arc<dyn Source>,
     browser: Browser,
 }
@@ -115,8 +119,15 @@ enum View {
 }
 
 pub struct App {
-    games: Vec<PathBuf>,
+    games: Vec<Info>,
+    /// Games found in the background
+    found: (Sender<Vec<Info>>, Receiver<Vec<Info>>),
+    searching: bool,
     game: Option<Game>,
+    home: Home,
+    /// The start page is shown, also while a game stays open.
+    at_home: bool,
+    logo: egui::TextureHandle,
     view: View,
     models: ModelView,
     textures: TextureView,
@@ -147,9 +158,15 @@ impl App {
         theme::apply(&cc.egui_ctx);
         let state = cc.wgpu_render_state.as_ref().expect("the wgpu renderer is always enabled");
         let (tx, rx) = channel();
+        let logo = egui::ColorImage::from_rgba_unmultiplied([96, 96], &pokeball(96));
         let mut app = Self {
             games: Vec::new(),
+            found: channel(),
+            searching: false,
             game: None,
+            home: Home::default(),
+            at_home: true,
+            logo: cc.egui_ctx.load_texture("logo", logo, egui::TextureOptions::LINEAR),
             view: View::Empty,
             models: ModelView::new(state),
             textures: TextureView::default(),
@@ -183,11 +200,10 @@ impl App {
             None => Folders::load(&folders::settings()),
         };
         match stored {
-            Stored::Found(f) => app.use_folders(f),
+            Stored::Found(f) => app.use_folders(&cc.egui_ctx, f),
             Stored::Missing(old) => app.setup = Some(Setup::first(Some(old))),
             Stored::Nothing => app.setup = Some(Setup::first(None)),
         }
-        app.find_games();
         if let Some(p) = app.args.game.clone() {
             app.open(&cc.egui_ctx, p);
         }
@@ -201,25 +217,52 @@ impl App {
         self.toast = Some((text, Instant::now()));
     }
 
-    fn use_folders(&mut self, f: Folders) {
+    fn use_folders(&mut self, ctx: &egui::Context, f: Folders) {
         // Deleted subfolders come back; a write-protected place still works for viewing.
         if let Err(e) = f.create() {
             self.fail(format!("{e:#}"));
         }
         self.download = Download::new(f.mobile().join(pack::NAME));
+        self.keyarts.store = Some(f.keyarts());
         self.folders = Some(f);
-        self.find_games();
+        self.find_games(ctx);
     }
 
-    /// Updates the list of games. Those opened from elsewhere stay in it.
-    fn find_games(&mut self) {
-        let mut found = self.folders.as_ref().map(|f| library::discover(&f.games())).unwrap_or_default();
-        found.extend(std::mem::take(&mut self.games).into_iter().filter(|p| p.exists()));
-        for g in found {
-            if !self.games.contains(&g) {
-                self.games.push(g);
+    /// Updates the list of games in the background, since a drive may have to
+    /// wake up first. Those opened from elsewhere stay in the list.
+    fn find_games(&mut self, ctx: &egui::Context) {
+        let Some(dir) = self.folders.as_ref().map(Folders::games).filter(|_| !self.searching) else { return };
+        self.searching = true;
+        let known: Vec<PathBuf> = self.games.iter().map(|g| g.path.clone()).collect();
+        let (tx, ctx) = (self.found.0.clone(), ctx.clone());
+        std::thread::spawn(move || {
+            let mut list = library::discover(&dir);
+            list.extend(known.into_iter().filter(|p| p.exists()));
+            let mut infos: Vec<Info> = Vec::new();
+            for p in list {
+                if !infos.iter().any(|i| i.path == p) {
+                    infos.push(games::identify(&p));
+                }
             }
+            let _ = tx.send(infos);
+            ctx.request_repaint();
+        });
+    }
+
+    /// Adds a game to the list and returns what is known about it.
+    fn add_game(&mut self, path: &Path) -> Info {
+        if let Some(i) = self.games.iter().find(|i| i.path == path) {
+            return i.clone();
         }
+        let info = games::identify(path);
+        self.games.push(info.clone());
+        self.sort_games();
+        info
+    }
+
+    /// In the order they came out, on each console
+    fn sort_games(&mut self) {
+        self.games.sort_by_key(|g| (g.system, g.year.unwrap_or(u16::MAX), g.title.clone(), g.path.clone()));
     }
 
     /// Folder for exports from the open game
@@ -269,14 +312,13 @@ impl App {
     }
 
     fn open(&mut self, ctx: &egui::Context, path: PathBuf) {
+        self.at_home = false;
         self.sounds.clear();
         self.models.clear();
         self.worlds.clear();
         self.view = View::Empty;
         self.game = None;
-        if !self.games.contains(&path) {
-            self.games.push(path.clone());
-        }
+        self.add_game(&path);
         let p = path.clone();
         self.args.game = Some(path);
         self.spawn(ctx, "Spiel wird eingelesen …".into(), 0, move || Ok(Loaded::Game(library::open(&p)?)));
@@ -358,6 +400,7 @@ impl App {
                         _ if stop => "Wird abgebrochen",
                         Kind::Texture => "Texturen werden exportiert",
                         Kind::World => "Karten werden exportiert",
+                        Kind::Sound => "Sounds werden exportiert",
                         _ => "Modelle werden exportiert",
                     };
                     // A single open world takes minutes and consists of many files.
@@ -408,6 +451,14 @@ impl App {
     }
 
     fn receive(&mut self, ctx: &egui::Context) {
+        while let Ok(list) = self.found.1.try_recv() {
+            self.searching = false;
+            // Something may have been opened in the meantime.
+            let missing = std::mem::replace(&mut self.games, list);
+            let missing: Vec<Info> = missing.into_iter().filter(|g| g.path.exists() && !self.games.iter().any(|i| i.path == g.path)).collect();
+            self.games.extend(missing);
+            self.sort_games();
+        }
         while let Ok(r) = self.rx.try_recv() {
             if r.job == self.job {
                 self.busy = None;
@@ -433,7 +484,8 @@ impl App {
             if let Loaded::Game(source) = loaded {
                 let browser = Browser::new(source.assets());
                 let path = self.args.game.clone().unwrap_or_default();
-                self.game = Some(Game { path, source: source.into(), browser });
+                let info = self.add_game(&path);
+                self.game = Some(Game { path, info, source: source.into(), browser });
                 self.apply_selection(ctx);
                 if let Some(group) = self.args.export.take() {
                     let Some(g) = &mut self.game else { continue };
@@ -441,7 +493,7 @@ impl App {
                         let assets = g.source.assets().iter().enumerate();
                         assets.filter(|(_, a)| a.kind == kind && a.group == group).map(|(i, _)| i).collect()
                     };
-                    let kinds = [Kind::Model, Kind::Texture, Kind::World];
+                    let kinds = [Kind::Model, Kind::Texture, Kind::Sound, Kind::World];
                     let list = kinds.into_iter().map(of).find(|l| !l.is_empty()).unwrap_or_default();
                     g.browser.marked.extend(&list);
                     self.export_many(ctx, list, 0);
@@ -489,39 +541,48 @@ impl App {
 
     fn header(&mut self, ui: &mut Ui) {
         ui.horizontal_centered(|ui| {
-            ui.label(egui::RichText::new("Pkm ROM Viewer").size(15.0).strong());
-            ui.add_space(8.0);
-            let current = match &self.game {
-                Some(g) => format!("{}  ·  {}", g.source.title(), g.source.platform()),
-                None => "Spiel wählen".into(),
-            };
+            let size = egui::vec2(162.0, 34.0);
+            let (rect, resp) = ui.allocate_exact_size(size, egui::Sense::click());
+            resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Startseite"));
+            let ball = egui::Rect::from_center_size(egui::pos2(rect.left() + 15.0, rect.center().y), egui::vec2(28.0, 28.0));
+            egui::Image::new(&self.logo).paint_at(ui, ball);
+            let color = if resp.hovered() { theme::ACCENT } else { egui::Color32::WHITE };
+            ui.painter().text(egui::pos2(ball.right() + 9.0, rect.center().y), egui::Align2::LEFT_CENTER, "Pkm ROM Viewer", theme::bold(15.5), color);
+            if resp.on_hover_text("Alle Spiele").on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                self.at_home = true;
+                self.sounds.stop();
+                self.find_games(ui.ctx());
+            }
             let mut chosen = None;
-            egui::ComboBox::from_id_salt("games").selected_text(current).width(300.0).show_ui(ui, |ui| {
-                for p in &self.games {
-                    let on = self.game.as_ref().is_some_and(|g| g.path == *p);
-                    if ui.selectable_label(on, display_name(p)).clicked() {
-                        chosen = Some(p.clone());
-                    }
-                }
-                if self.games.is_empty() {
-                    ui.label(theme::muted("Noch keine Spiele gefunden"));
-                }
+            let current = self.args.game.as_ref().filter(|_| self.game.is_some() || self.busy.is_some());
+            if let Some(info) = current.and_then(|p| self.games.iter().find(|i| i.path == *p)) {
                 ui.separator();
-                if ui.add_enabled(!self.download.is_running(), egui::Button::selectable(false, self.download.label())).clicked() {
-                    self.download.ask();
-                }
-                if let Some(f) = &self.folders {
-                    if ui.selectable_label(false, "Ordner PkmViewer öffnen").on_hover_text(f.root.display().to_string()).clicked() {
-                        open_folder(&f.root);
-                    }
-                    if ui.add_enabled(!self.download.is_running(), egui::Button::selectable(false, "Speicherort ändern …")).clicked() {
-                        self.setup = Some(Setup::change(f.clone()));
-                    }
-                }
-            });
-            chosen = chosen.or(open_buttons(ui));
+                // Room for the arrow, which the font does not have
+                let text = egui::RichText::new(format!("{}      ", info.title)).size(14.0).color(egui::Color32::WHITE);
+                let menu = ui.menu_button(text, |ui| {
+                    ui.set_min_width(280.0);
+                    egui::ScrollArea::vertical().max_height(560.0).show(ui, |ui| {
+                        let mut system = None;
+                        for g in self.games.iter().filter(|g| g.state == games::State::Ready) {
+                            if system.replace(g.system) != Some(g.system) {
+                                ui.add_space(4.0);
+                                ui.label(theme::heading(g.system.label()));
+                            }
+                            let on = !self.at_home && g.path == info.path;
+                            if theme::row(ui, on, &g.title, "", 0.0).clicked() {
+                                chosen = Some(g.path.clone());
+                                ui.close();
+                            }
+                        }
+                    });
+                });
+                let c = menu.response.rect.right_center() - egui::vec2(15.0, -1.0);
+                let arrow = [(-4.5, -2.5), (4.5, -2.5), (0.0, 2.5)].map(|(x, y)| c + egui::vec2(x, y)).to_vec();
+                ui.painter().add(egui::Shape::convex_polygon(arrow, theme::MUTED, egui::Stroke::NONE));
+                ui.label(theme::muted(info.system.label()));
+            }
             if let Some(p) = chosen {
-                self.open(ui.ctx(), p);
+                self.enter(ui.ctx(), p);
             }
             if let Some((label, since)) = &self.busy {
                 // Avoid flicker for quick loads.
@@ -532,51 +593,103 @@ impl App {
                 }
                 ui.ctx().request_repaint();
             }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| self.update.button(ui));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                self.menu(ui);
+                self.update.button(ui);
+            });
         });
     }
 
-    fn welcome(&mut self, ui: &mut Ui) {
-        // Updates of a complete pack are in the menu at the top.
-        let state = self.download.state();
-        let offer = state != State::Complete && !self.download.is_running();
-        let count = self.games.len() + offer as usize;
-        // Heading and buttons need about 130 points.
-        let height = 130.0 + count as f32 * (keyart::ENTRY.y + ui.spacing().item_spacing.y);
-        let top = ((ui.available_height() - height) * 0.4).max(24.0);
-        let mut chosen = None;
-        egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| ui.vertical_centered(|ui| {
-            ui.add_space(top);
-            ui.label(egui::RichText::new("Modelle, Texturen, Animationen und Sounds ansehen").size(22.0).strong());
-            ui.label(theme::muted("NDS-ROM (.nds), entschlüsselte 3DS-ROM (.cia, .3ds) oder entpackten Switch-Ordner öffnen, auch per Drag & Drop"));
-            ui.add_space(20.0);
-            let store = self.folders.as_ref().map(Folders::keyarts);
-            for p in &self.games {
-                if self.keyarts.entry(ui, p, store.clone(), &display_name(p), library::platform_of(p)) {
-                    chosen = Some(p.clone());
+    /// Everything that is not about a single game
+    fn menu(&mut self, ui: &mut Ui) {
+        ui.menu_button("Einstellungen", |ui| {
+            ui.set_min_width(300.0);
+            if let Some(f) = &self.folders {
+                if ui.button("Ordner PkmViewer öffnen").on_hover_text(f.root.display().to_string()).clicked() {
+                    open_folder(&f.root);
+                }
+                if ui.add_enabled(!self.download.is_running(), egui::Button::new("Speicherort ändern …")).clicked() {
+                    self.setup = Some(Setup::change(f.clone()));
+                }
+                ui.separator();
+            }
+            if ui.add_enabled(!self.download.is_running(), egui::Button::new(self.download.label())).clicked() {
+                self.download.ask();
+            }
+            ui.separator();
+            ui.label(theme::muted(format!("Version {}", env!("CARGO_PKG_VERSION"))));
+        });
+    }
+
+    /// Opens a game, or returns to it if it is still open.
+    fn enter(&mut self, ctx: &egui::Context, path: PathBuf) {
+        if self.game.as_ref().is_some_and(|g| g.path == path) {
+            self.at_home = false;
+        } else {
+            self.open(ctx, path);
+        }
+    }
+
+    fn start_page(&mut self, ui: &mut Ui) {
+        let pack = (self.download.state(), self.download.dir.as_path());
+        match self.home.show(ui, &self.games, &mut self.keyarts, self.searching, pack) {
+            Some(home::Action::Open(p)) => self.enter(ui.ctx(), p),
+            Some(home::Action::Choose { folder }) => {
+                if let Some(p) = choose(folder) {
+                    self.open(ui.ctx(), p);
                 }
             }
-            if offer {
-                let detail = if state == State::Missing { pack::SIZE } else { "Ein Teil der Modelle fehlt noch" };
-                if self.keyarts.entry(ui, &self.download.dir, store, self.download.label(), detail) {
-                    self.download.ask();
-                }
-            }
-            ui.add_space(8.0);
+            Some(home::Action::ShowGames) => match &self.folders {
+                Some(f) => open_folder(&f.games()),
+                None => self.setup = Some(Setup::first(None)),
+            },
+            Some(home::Action::Download) => self.download.ask(),
+            None => {}
+        }
+    }
+
+    /// What an opened game has to offer, until something is chosen from it
+    fn overview(&mut self, ui: &mut Ui) {
+        let Some(g) = &mut self.game else { return };
+        let assets = g.source.assets();
+        let rect = ui.available_rect_before_wrap();
+        let kinds = [(Kind::Model, "Modelle"), (Kind::Texture, "Texturen"), (Kind::Sound, "Sounds"), (Kind::World, "Karten")];
+        let counts: Vec<_> = kinds.iter().map(|(k, l)| (*k, *l, assets.iter().filter(|a| a.kind == *k).count())).filter(|c| c.2 > 0).collect();
+        let tile = egui::vec2(128.0, 76.0);
+        let width = (counts.len() as f32 * (tile.x + 12.0) - 12.0).max(420.0);
+        let area = egui::Rect::from_center_size(rect.center(), egui::vec2(width.min(rect.width() - 24.0), 300.0));
+        ui.scope_builder(egui::UiBuilder::new().max_rect(area), |ui| {
             ui.horizontal(|ui| {
-                ui.add_space((ui.available_width() - 390.0).max(0.0) / 2.0);
-                chosen = chosen.take().or(open_buttons(ui));
-                if let Some(f) = &self.folders
-                    && ui.button("Games-Ordner öffnen").on_hover_text("Neue ROMs hier ablegen").clicked()
-                {
-                    open_folder(&f.games());
+                let (art, _) = ui.allocate_exact_size(egui::vec2(112.0, 112.0), egui::Sense::hover());
+                self.keyarts.paint(ui, &g.path, &g.info.title, art, egui::CornerRadius::same(10), false);
+                ui.add_space(8.0);
+                ui.vertical(|ui| {
+                    ui.add_space(16.0);
+                    ui.label(egui::RichText::new(&g.info.title).font(theme::bold(24.0)).color(egui::Color32::WHITE));
+                    let year = g.info.year.map(|y| format!("  ·  {y}")).unwrap_or_default();
+                    ui.label(theme::muted(format!("{}{year}", g.info.system.label())).size(13.0));
+                    ui.label(theme::muted("Wähle links etwas zum Ansehen aus.").size(13.0));
+                });
+            });
+            ui.add_space(18.0);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 12.0;
+                for (kind, label, n) in counts {
+                    let (r, resp) = ui.allocate_exact_size(tile, egui::Sense::click());
+                    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{n} {label}")));
+                    let on = g.browser.kind == kind;
+                    let line = egui::Stroke::new(1.0, if on || resp.hovered() { theme::ACCENT } else { theme::LINE });
+                    let fill = if resp.hovered() { theme::CARD } else { theme::PANEL };
+                    ui.painter().rect(r, egui::CornerRadius::same(10), fill, line, egui::StrokeKind::Inside);
+                    let at = |y: f32| egui::pos2(r.left() + 14.0, r.top() + y);
+                    ui.painter().text(at(28.0), egui::Align2::LEFT_CENTER, thousands(n), theme::bold(21.0), egui::Color32::WHITE);
+                    ui.painter().text(at(54.0), egui::Align2::LEFT_CENTER, label, egui::FontId::proportional(13.0), theme::MUTED);
+                    if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                        g.browser.show_kind(kind);
+                    }
                 }
             });
-            ui.add_space(24.0);
-        }));
-        if let Some(p) = chosen {
-            self.open(ui.ctx(), p);
-        }
+        });
     }
 
     /// Tells about an export and leads to its folder.
@@ -610,8 +723,8 @@ impl App {
             // From now on, also after an update, the settings count.
             self.args.folder = None;
             // The games at the old place belong to the old folder.
-            self.games = self.game.iter().map(|g| g.path.clone()).collect();
-            self.use_folders(f);
+            self.games = self.game.iter().map(|g| g.info.clone()).collect();
+            self.use_folders(ctx, f);
         }
     }
 
@@ -638,7 +751,7 @@ impl App {
     fn screenshot(&mut self, ctx: &egui::Context) {
         let Some(path) = self.args.screenshot.clone() else { return };
         ctx.request_repaint();
-        if self.busy.is_none() && !self.keyarts.is_loading() && self.batch.as_ref().is_none_or(|b| b.result.is_some()) {
+        if self.busy.is_none() && !self.searching && !self.keyarts.is_loading() && self.batch.as_ref().is_none_or(|b| b.result.is_some()) {
             self.frames_idle += 1;
             if self.frames_idle == 60 {
                 let close = ctx.clone();
@@ -659,17 +772,18 @@ impl eframe::App for App {
     fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.receive(&ctx);
+        self.keyarts.receive(&ctx);
         if let Some(p) = ctx.input(|i| i.raw.dropped_files.first().map(|f| f.path().to_path_buf())) {
             self.open(&ctx, p);
         }
         let line = egui::Stroke::new(1.0, theme::LINE);
         let header = theme::panel(theme::PANEL, 0).inner_margin(egui::Margin::symmetric(16, 0)).stroke(line);
-        egui::Panel::top("header").exact_size(50.0).show_separator_line(false).frame(header).show(ui, |ui| self.header(ui));
+        egui::Panel::top("header").exact_size(54.0).show_separator_line(false).frame(header).show(ui, |ui| self.header(ui));
 
         // ROMs are usually added in another window.
         let focused = ctx.input(|i| i.focused);
         if focused && !self.focused {
-            self.find_games();
+            self.find_games(&ctx);
         }
         self.focused = focused;
 
@@ -679,8 +793,9 @@ impl eframe::App for App {
         let wanted = self.download.bar(ui);
         // Also what an interrupted download left can be viewed.
         let dir = &self.download.dir;
-        if running && !self.download.is_running() && is_pack(dir) && !self.games.contains(dir) {
-            self.games.push(dir.clone());
+        if running && !self.download.is_running() && is_pack(dir) {
+            let dir = dir.clone();
+            self.add_game(&dir);
         }
         if let Some(p) = wanted {
             self.open(&ctx, p);
@@ -692,6 +807,13 @@ impl eframe::App for App {
         }
         self.update.window(ui);
         self.show_setup(&ctx);
+
+        if self.at_home {
+            egui::CentralPanel::default().frame(theme::panel(theme::BG, 0)).show(ui, |ui| self.start_page(ui));
+            self.show_toast(ui);
+            self.screenshot(&ctx);
+            return;
+        }
 
         let mut picked = None;
         let mut marked = None;
@@ -721,11 +843,8 @@ impl eframe::App for App {
             });
         }
         egui::CentralPanel::default().frame(theme::panel(theme::BG, 0)).show(ui, |ui| match self.view {
-            View::Empty if self.game.is_none() && self.busy.is_none() => self.welcome(ui),
-            View::Empty => {
-                let text = if self.busy.is_some() { "" } else { "Wähle links ein Modell, eine Textur, einen Sound oder eine Karte." };
-                ui.centered_and_justified(|ui| ui.label(theme::muted(text)));
-            }
+            View::Empty if self.game.is_none() && self.busy.is_none() => self.at_home = true,
+            View::Empty => self.overview(ui),
             View::Model => {
                 if let Some(state) = frame.wgpu_render_state() {
                     action = action.take().or(self.models.show(ui, state));
@@ -783,6 +902,7 @@ fn outcome(s: &Summary, kind: Kind, total: usize) -> String {
     let (what, parts) = match kind {
         Kind::Texture => ("Texturen", "Bilder"),
         Kind::World => ("Karten", "Dateien"),
+        Kind::Sound => ("Sounds", "Dateien"),
         _ => ("Modellen", "Dateien"),
     };
     let files = if s.files > s.written { format!(" als {} {parts}", s.files) } else { String::new() };
@@ -794,33 +914,25 @@ fn open_folder(dir: &Path) {
     let _ = std::process::Command::new(program).arg(dir).spawn();
 }
 
-fn open_buttons(ui: &mut Ui) -> Option<PathBuf> {
-    let mut path = None;
-    if ui.button("ROM öffnen …").clicked() {
-        path = rfd::FileDialog::new()
-            .add_filter("NDS- und 3DS-ROMs", &["nds", "srl", "cia", "3ds", "cci", "cxi", "app"])
-            .pick_file();
+/// Asks for a ROM file, or for the folder of a Switch game.
+fn choose(folder: bool) -> Option<PathBuf> {
+    if folder {
+        return rfd::FileDialog::new().set_title("Entpacktes Switch-Spiel").pick_folder();
     }
-    if ui.button("Switch-Ordner …").clicked() {
-        path = rfd::FileDialog::new().pick_folder();
-    }
-    path
+    rfd::FileDialog::new().add_filter("NDS- und 3DS-ROMs", &["nds", "srl", "cia", "3ds", "cci", "cxi", "app"]).pick_file()
 }
 
-fn display_name(p: &Path) -> String {
-    let info = std::fs::read_to_string(p.join("info.txt")).unwrap_or_default();
-    let name = info.lines().find_map(|l| l.strip_prefix("Name:")).map(|n| n.trim().to_owned());
-    name.unwrap_or_else(|| p.file_stem().map_or_else(|| p.display().to_string(), |n| tidy(&n.to_string_lossy())))
-}
-
-/// "000400000011C400 Name (CTR-P-ECRA) (W) (v3.3.0).standard" -> "Name (W) (v3.3.0)"
-fn tidy(stem: &str) -> String {
-    let stem = stem.trim_end_matches(".standard").trim_end_matches("-decrypted").replace('_', " ");
-    let words = stem.split(' ').filter(|w| {
-        let title_id = w.len() == 16 && w.bytes().all(|b| b.is_ascii_hexdigit());
-        !title_id && !w.starts_with("(CTR-")
-    });
-    words.collect::<Vec<_>>().join(" ")
+/// "12.345"
+fn thousands(n: usize) -> String {
+    let s = n.to_string();
+    let mut out = String::new();
+    for (i, c) in s.chars().enumerate() {
+        if i > 0 && (s.len() - i).is_multiple_of(3) {
+            out.push('.');
+        }
+        out.push(c);
+    }
+    out
 }
 
 fn file_label(path: &Path) -> String {
@@ -841,8 +953,7 @@ mod tests {
     }
 
     #[test]
-    fn game_names_are_tidy() {
-        assert_eq!(tidy("000400000011C400 Omega Ruby (CTR-P-ECRA) (W) (v3.3.0).standard"), "Omega Ruby (W) (v3.3.0)");
-        assert_eq!(tidy("Pokemon_Black"), "Pokemon Black");
+    fn long_numbers_are_grouped() {
+        assert_eq!([7, 1234, 1234567].map(thousands), ["7", "1.234", "1.234.567"]);
     }
 }

@@ -46,7 +46,7 @@ impl Update {
             (self.search, self.release) = (None, Some(r));
         }
         let Some(r) = self.release.as_ref().filter(|_| !self.installed && self.running.is_none()) else { return };
-        let button = egui::Button::new(format!("Version {} verfügbar", r.version)).fill(theme::ACCENT_DIM);
+        let button = theme::primary(format!("Version {} verfügbar", r.version));
         if ui.add(button).on_hover_text("Neuerungen ansehen und aktualisieren").clicked() {
             self.asking = true;
         }
@@ -161,7 +161,7 @@ fn question(ctx: &egui::Context, r: &Release, replaceable: bool) -> Option<bool>
     let frame = theme::overlay().fill(theme::PANEL).inner_margin(20);
     let window = egui::Modal::new(egui::Id::unique("update")).frame(frame).show(ctx, |ui| {
         ui.set_width(480.0);
-        ui.label(egui::RichText::new(format!("Version {} ist verfügbar", r.version)).size(17.0).strong());
+        ui.label(theme::title(format!("Version {} ist verfügbar", r.version)));
         ui.label(theme::muted(format!("Installiert ist {VERSION}. Der Download hat {:.0} MB.", r.size as f32 / 1e6)));
         ui.add_space(8.0);
         ui.label(theme::heading("NEUERUNGEN"));
@@ -180,7 +180,7 @@ fn question(ctx: &egui::Context, r: &Release, replaceable: bool) -> Option<bool>
         ui.add_space(12.0);
         ui.horizontal(|ui| {
             let size = vec2((ui.available_width() - 8.0) / 2.0, 32.0);
-            let go = egui::Button::new("Aktualisieren und neu starten").fill(theme::ACCENT_DIM).min_size(size);
+            let go = theme::primary("Aktualisieren und neu starten").min_size(size);
             if replaceable && ui.add(go).clicked() {
                 answer = Some(true);
             }

@@ -2,7 +2,7 @@
 //! the cover comes from the internet once and is kept in a folder afterwards.
 
 use crate::masters::pack;
-use crate::{n3ds, nds, net};
+use crate::{games, n3ds, nds, net};
 use anyhow::{Context, Result, ensure};
 use image::imageops::{self, FilterType};
 use image::{DynamicImage, ImageReader, Limits, RgbaImage};
@@ -35,11 +35,8 @@ pub fn load(game: &Path, store: Option<&Path>, size: u32) -> Option<RgbaImage> {
             let icon = rom.icon();
             ("ds", rom.code, icon, 0.175, 1.0)
         }
-        _ => {
-            let rom = n3ds::rom::Rom::open(game).ok()?;
-            let icon = rom.icon();
-            ("3ds", rom.code, icon, 0.0, 0.89)
-        }
+        // Encrypted games have no readable icon, but their code is known.
+        _ => ("3ds", games::identify(game).code, n3ds::rom::Rom::open(game).ok().and_then(|r| r.icon()), 0.0, 0.89),
     };
     // "CTR-P-ECRA"
     let id = code.rsplit('-').next().unwrap_or_default();
