@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
 pub const MODEL: u32 = 0x563B_DEF1;
 pub const TEXTURE: u32 = 0xAFBE_C60C;
 pub const OBJECTS: u32 = 0x20A6_A0BB;
+pub const SOUNDS: u32 = 0xBBD3_9F2D;
 
 const HEAD: usize = 48;
 /// Larger files do not occur; protects against damaged sizes.
@@ -76,7 +77,8 @@ impl Archive {
         self.entries.contains_key(&id)
     }
 
-    pub fn read(&self, id: u32) -> Result<Vec<u8>> {
+    /// Content of a file as it is stored, its size and whether it is packed
+    fn stored(&self, id: u32) -> Result<(&[u8], usize, bool)> {
         let e = self.entries.get(&id).with_context(|| format!("Datei {id:08x} fehlt im Archiv"))?;
         let d = self.containers[e.container].get(e.offset..).context("offset")?;
         ensure!(d.magic(b"IDRK") && d.u32_at(36)? == id, "Datei {id:08x}: falscher Eintrag");
@@ -84,10 +86,22 @@ impl Archive {
         ensure!(total >= HEAD && packed <= total - HEAD && size <= LARGEST, "Datei {id:08x}: unplausible Größe");
         let data = d.sub(total - packed, packed)?;
         match d.u32_at(44)? {
-            0 => Ok(data.to_vec()),
-            0x40_0000 => inflate(data, size),
+            0 => Ok((data, size, false)),
+            0x40_0000 => Ok((data, size, true)),
             f => bail!("Datei {id:08x}: unbekannte Kompression {f:#x}"),
         }
+    }
+
+    pub fn read(&self, id: u32) -> Result<Vec<u8>> {
+        let (data, size, packed) = self.stored(id)?;
+        if packed { inflate(data, size) } else { Ok(data.to_vec()) }
+    }
+
+    /// A file that is not packed, for those too large to copy.
+    pub fn view(&self, id: u32) -> Result<&[u8]> {
+        let (data, _, packed) = self.stored(id)?;
+        ensure!(!packed, "Datei {id:08x} ist gepackt");
+        Ok(data)
     }
 }
 

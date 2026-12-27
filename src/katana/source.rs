@@ -4,7 +4,8 @@ use super::archive::{Archive, OBJECTS};
 use super::g1m::{self, Group, Look};
 use super::tables::{Tables, plain};
 use super::g2a::G2aClip;
-use super::{g1t, hash, motions, objects};
+use super::sounds::{self, Bank};
+use super::{g1t, hash, ktsr, motions, objects};
 use crate::audio::Sound;
 use crate::bytes::Bytes;
 use crate::library::{Asset, Kind, LoadedModel, Source};
@@ -27,6 +28,9 @@ const STATIC_TEXTURE: u32 = 0xFF7D_BFD4;
 const TEXTURE_FILE: u32 = 0x6C73_21D2;
 const MOTION: u32 = 0x34F2_EC8B;
 const MOTION_FILE: u32 = 0x1927_F731;
+const SOUND_BANK: u32 = 0x5A22_481C;
+const BANK_FILE: u32 = 0x609F_2AE3;
+const STREAM_FILE: u32 = 0xD0B0_8A03;
 const PICTURE: u32 = 0x7999_1E79;
 const PICTURE_FILE: u32 = 0xC8BB_66DA;
 const PICTURE_INFO: u32 = 0x2276_FC56;
@@ -44,6 +48,7 @@ const MORE_PARTS: [&str; 15] = [
     "default", "P_Wing_Open", "P_Wing_Close", "P_L_Wing_Open", "P_L_Wing_Close", "P_R_Wing_Open", "P_R_Wing_Close", "P_L_Vine", "P_R_Vine",
     "P_Hair_A", "P_Hair_B", "P_Body_A", "P_Body_B", "P_Tongue_A", "P_Tongue_B",
 ];
+const EFFECT_NAMES: std::ops::RangeInclusive<usize> = 1230..=1297;
 /// Everything before is not worth searching for pictures.
 const FIRST_PICTURES: usize = 5000;
 
@@ -108,6 +113,8 @@ enum Place {
     Set(usize),
     Picture(u32),
     Table(usize),
+    /// Bank and place in it
+    Sound(Bank, usize),
 }
 
 pub struct KatanaSource {
@@ -185,6 +192,16 @@ impl KatanaSource {
                 let path = format!("LD_C0_R.BIN#{i}");
                 out.add(Asset { kind: Kind::Texture, group: "Weitere Texturen".into(), name: format!("{i:05}"), path }, Place::Table(i));
             }
+        }
+        // Only some tables have names of effects.
+        let tables = out.tables.iter().flat_map(|t| EFFECT_NAMES.filter_map(|i| t.read(i).ok()));
+        let effects = tables.flat_map(|d| words(&d).filter(|w| w.starts_with("SE_")).collect::<Vec<_>>());
+        let species = |n: usize| match names.species.get(n).filter(|s| !s.is_empty()) {
+            Some(name) => format!("{n:04} {name}"),
+            None => format!("{n:04}"),
+        };
+        for s in sounds::list(&out.archive, &links.sounds, effects, species) {
+            out.add(Asset { kind: Kind::Sound, group: s.group.into(), name: s.name, path: s.path }, Place::Sound(s.bank, s.at));
         }
         Ok(out)
     }
@@ -302,14 +319,16 @@ impl Source for KatanaSource {
             }
             Place::Picture(f) => g1t::load(&self.archive.read(*f)?, &self.assets[asset].path)?,
             Place::Table(i) => g1t::load(&self.tables.as_ref().context("Tabellen fehlen")?.read(*i)?, &self.assets[asset].name)?,
-            Place::Model(_) => bail!("Keine Textur"),
+            Place::Model(_) | Place::Sound(..) => bail!("Keine Textur"),
         };
         list.iter_mut().filter(|t: &&mut Texture| t.format == "BC5").for_each(bntx::complete_normals);
         Ok(list)
     }
 
-    fn load_sound(&self, _: usize) -> Result<Sound> {
-        bail!("Für dieses Spiel gibt es noch keine Tonausgabe.")
+    fn load_sound(&self, asset: usize) -> Result<Sound> {
+        let Place::Sound(bank, at) = self.place(asset)? else { bail!("Kein Ton") };
+        let stream = bank.stream.map(|s| self.archive.view(s)).transpose()?;
+        ktsr::load(&self.archive.read(bank.file)?, stream, *at)
     }
 }
 
@@ -359,6 +378,7 @@ struct Links {
     pictures: HashSet<(u32, u32)>,
     /// File of an animation
     motions: HashMap<u32, u32>,
+    sounds: HashMap<u32, Bank>,
 }
 
 impl Links {
@@ -375,6 +395,11 @@ impl Links {
                 TEXTURE_LIST => out.lists.extend(o.link(LIST_FILE).map(|f| (o.id, f))),
                 STATIC_TEXTURE => out.textures.extend(o.link(TEXTURE_FILE).map(|f| (o.id, f))),
                 PICTURE => out.pictures.extend(o.link(PICTURE_FILE).zip(o.link(PICTURE_INFO))),
+                SOUND_BANK => {
+                    if let Some(file) = o.link(BANK_FILE) {
+                        out.sounds.insert(o.id, Bank { file, stream: o.link(STREAM_FILE) });
+                    }
+                }
                 MOTION => out.motions.extend(o.link(MOTION_FILE).map(|f| (o.id, f))),
                 _ => {}
             });
@@ -386,6 +411,7 @@ impl Links {
             a.textures.extend(b.textures);
             a.pictures.extend(b.pictures);
             a.motions.extend(b.motions);
+            a.sounds.extend(b.sounds);
             a
         };
         archive.of_kind(OBJECTS).into_par_iter().map(read).reduce(Self::default, join)
@@ -649,20 +675,23 @@ mod tests {
             (11, TEXTURE_LIST, &[(LIST_FILE, 2)]),
             (20, STATIC_TEXTURE, &[(TEXTURE_FILE, 3)]),
             (30, PICTURE, &[(PICTURE_FILE, 3), (PICTURE_INFO, 4)]),
+            (40, SOUND_BANK, &[(BANK_FILE, 6)]),
         ]);
         let picture = g1t::tests::plain([9, 8, 7, 0]);
-        let files: [(u32, u32, &[u8]); 5] = [(1, archive::MODEL, &g1m::tests::triangle()), (2, 0, &pairs), (3, archive::TEXTURE, &picture), (4, 0, &info), (5, OBJECTS, &links)];
+        let bank = ktsr::tests::bank(5, b"SE_SYS_OK");
+        let files: [(u32, u32, &[u8]); 6] = [(1, archive::MODEL, &g1m::tests::triangle()), (2, 0, &pairs), (3, archive::TEXTURE, &picture), (4, 0, &info), (5, OBJECTS, &links), (6, archive::SOUNDS, &bank)];
         archive::tests::write(&dir.join("base/romfs/motor_asset_re/KIDS"), &files);
         std::fs::write(dir.join("game.ini"), "# x\nname = Pokopia\n").unwrap();
         let s = KatanaSource::open(&dir).unwrap();
         // The model without geometry is left out.
         let list: Vec<_> = s.assets().iter().map(|a| (a.kind, a.group.as_str(), a.name.as_str())).collect();
-        assert_eq!(list, [(Kind::Model, NAMELESS, "0000000a"), (Kind::Texture, "Sticker", "0250"), (Kind::Texture, "Modell · Ohne Namen", "0000000a")]);
+        assert_eq!(list, [(Kind::Model, NAMELESS, "0000000a"), (Kind::Texture, "Sticker", "0250"), (Kind::Texture, "Modell · Ohne Namen", "0000000a"), (Kind::Sound, "Effekte · Menü", "SE_SYS_OK")]);
         assert_eq!(s.title(), "Pokopia");
         let m = s.load_model(0, 0).unwrap().model;
         assert_eq!((m.vertices.len(), m.indices.len(), m.materials[0].texture, m.materials[0].alpha), (3, 3, Some(0), Alpha::Opaque));
         // Alpha of zero everywhere is no transparency.
         assert_eq!(&m.textures[0].rgba[..4], [9, 8, 7, 255]);
+        assert_eq!((s.load_sound(3).unwrap().samples.len(), s.load_sound(0).is_err(), s.load_textures(3).is_err()), (4, true, true));
         assert_eq!((s.load_textures(1).unwrap().len(), s.load_textures(2).unwrap().len(), s.load_textures(0).is_err()), (1, 1, true));
         drop(s);
         std::fs::remove_dir_all(dir).unwrap();

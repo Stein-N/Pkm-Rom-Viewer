@@ -1,11 +1,15 @@
 //! Games built on Koei Tecmo's Katana engine, like Pokémon Pokopia.
 
 pub mod archive;
+pub mod blowfish;
 pub mod g1m;
 pub mod g1t;
 pub mod g2a;
+pub mod ka1a;
+pub mod ktsr;
 pub mod motions;
 pub mod objects;
+pub mod sounds;
 pub mod source;
 pub mod tables;
 
