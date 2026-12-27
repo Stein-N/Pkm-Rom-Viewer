@@ -54,13 +54,19 @@ pub fn load_as(fs: &dyn Files, path: &str, look: &Look) -> Result<Model> {
         let own = fs.read(&join(dir, name)).context("skeleton")?;
         // Clothes and hair continue the bone numbering of the player's body.
         if flat::root(&own)?.i32(4, 0) > 0
-            && let Ok(base) = fs.read(fs.body_of(path).as_deref().unwrap_or(PLAYER_SKELETON)) {
+        {
+            let below = fs.body_of(path);
+            let below = if below.is_empty() { vec![PLAYER_SKELETON.to_owned()] } else { below };
+            for base in below.iter().filter_map(|b| fs.read(b).ok()) {
                 skel.append(&base)?;
             }
+        }
         skel.append(&own)?;
-    } else if let Some(body) = fs.body_of(path) {
+    } else {
         // Clothes without extra bones hang on the body alone.
-        skel.append(&fs.read(&body)?)?;
+        for body in fs.body_of(path) {
+            skel.append(&fs.read(&body)?)?;
+        }
     }
 
     let mtr_path = match &look.file {
@@ -623,12 +629,17 @@ fn parse_material(m: &Table, look: &Look) -> RawMaterial {
     let mut layers: [([f32; 3], f32); 4] = layers;
     let colors = [look.tint.skin].into_iter().chain(look.tint.layers);
     layers.iter_mut().zip(colors).for_each(|(l, c)| l.0 = c.unwrap_or(l.0));
-    let base = vec4("BaseColor").unwrap_or([1.0; 4]);
+    let mut base = vec4("BaseColor").unwrap_or([1.0; 4]);
+    let technique = m.vec(1).table(0).and_then(|s| s.str(0)).unwrap_or_default();
+    if let (Some(depth), true) = (vec4("WaterFogColorFar"), technique == "Water" && base[..3] == [1.0; 3]) {
+        // Such water has its color only from what is below. Twice as bright, as
+        // there is no light on it.
+        base = depth.map(|c| (c * 2.0).min(1.0));
+    }
     let so = vec4("UVScaleOffset").unwrap_or([1.0, 1.0, 0.0, 0.0]);
     let layered = option("NumMaterialLayer").is_some_and(|n| n != "0" && n != "1");
     let second = tex("BaseColorMap1").filter(|_| layered && option("LayerMaskSource") == Some("VertexColor"));
     let own = vec4("UVScaleOffset1").unwrap_or([1.0, 1.0, 0.0, 0.0]);
-    let technique = m.vec(1).table(0).and_then(|s| s.str(0)).unwrap_or_default();
     RawMaterial {
         second: second.map(|t| (t, [own[0] / so[0].abs().max(1e-3), own[1] / so[1].abs().max(1e-3)])),
         mat: Material {

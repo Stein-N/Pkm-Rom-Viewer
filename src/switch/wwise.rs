@@ -4,6 +4,7 @@ use crate::audio::Sound;
 use crate::bytes::Bytes;
 use anyhow::{Context, Result, anyhow, bail};
 use memmap2::Mmap;
+use rayon::prelude::*;
 use std::collections::HashMap;
 use std::fs::File;
 use std::io::Cursor;
@@ -20,7 +21,8 @@ pub struct Entry {
 
 #[derive(Default)]
 pub struct Banks {
-    files: Vec<(String, Mmap)>,
+    /// Banks and packages by name
+    pub(super) files: Vec<(String, Mmap)>,
     pub entries: Vec<Entry>,
 }
 
@@ -43,7 +45,13 @@ impl Entry {
             "DEMO" => "Zwischensequenzen",
             "PROPS" => "Objekte",
             "VIB" => "Vibration",
-            "COMMON" => "Allgemein",
+            "COMMON" | "Common" => "Allgemein",
+            // Legends: Arceus and Z-A
+            "PC" => "Spieler",
+            "ADEMO" => "Zwischensequenzen",
+            "DIALOG" | "Dialog" => "Stimmen",
+            "SCENARIO_SCRIPT" => "Ereignisse",
+            other if other.starts_with("PM_N") => "Pokémon-Geräusche",
             other => other,
         }
         .to_owned()
@@ -214,19 +222,35 @@ fn vorbis(d: &[u8]) -> Result<Vec<f32>> {
         .or_else(|_| attempt(CodebookLibrary::default_codebooks()?))
 }
 
+/// Packets that settle the decoder before a part, 160 ms and thereby twice as
+/// long as the format asks for.
+const LEAD: usize = 8;
+
 fn opus(data: &[u8], seek_table: usize, channels: usize) -> Result<Vec<f32>> {
-    let mut dec = opus_decoder::OpusDecoder::new(48000, channels).map_err(|e| anyhow!("opus: {e:?}"))?;
-    let mut out = Vec::new();
-    let mut pcm = vec![0f32; 5760 * channels];
+    let mut packets = Vec::new();
     let mut p = seek_table;
     // Each packet is prefixed with its big-endian size and a checksum.
     while p + 8 <= data.len() {
         let n = u32::from_be_bytes(data.sub(p, 4)?.try_into()?) as usize;
         let Ok(packet) = data.sub(p + 8, n) else { break };
-        let got = dec.decode_float(packet, &mut pcm, false).map_err(|e| anyhow!("opus: {e:?}"))?;
-        out.extend_from_slice(&pcm[..got * channels]);
+        packets.push(packet);
         p += 8 + n;
     }
+    // The decoder is hardly faster than the music, so parts run side by side.
+    let part = |start: usize, end: usize| -> Result<Vec<f32>> {
+        let mut dec = opus_decoder::OpusDecoder::new(48000, channels).map_err(|e| anyhow!("opus: {e:?}"))?;
+        let (mut out, mut pcm) = (Vec::new(), vec![0f32; 5760 * channels]);
+        for (i, packet) in packets.iter().enumerate().take(end).skip(start.saturating_sub(LEAD)) {
+            let got = dec.decode_float(packet, &mut pcm, false).map_err(|e| anyhow!("opus: {e:?}"))?;
+            if i >= start {
+                out.extend_from_slice(&pcm[..got * channels]);
+            }
+        }
+        Ok(out)
+    };
+    let starts: Vec<usize> = (0..packets.len()).step_by(200).collect();
+    let parts: Result<Vec<Vec<f32>>> = starts.into_par_iter().map(|s| part(s, (s + 200).min(packets.len()))).collect();
+    let mut out = parts?.concat();
     // Encoder delay.
     out.drain(..(120 * channels).min(out.len()));
     Ok(out)

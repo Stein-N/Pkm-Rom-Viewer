@@ -20,6 +20,13 @@ fn files(d: &[u8]) -> Result<Vec<&[u8]>> {
         .collect()
 }
 
+/// Whether a menu is made for another language. They exist once per language,
+/// and once without pictures of text.
+pub fn is_foreign(path: &str) -> bool {
+    let stem = path.trim_end_matches(".arc");
+    ["_eng", "_fre", "_ita", "_kor", "_sch", "_tch", "_spa", "_jpn", "_ltm"].iter().any(|l| stem.ends_with(l))
+}
+
 pub fn has_pictures(d: &[u8]) -> bool {
     files(d).is_ok_and(|f| f.iter().any(|f| f.starts_with(b"BNTX")))
 }

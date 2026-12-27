@@ -5,8 +5,8 @@ use super::files::Files;
 use super::gallery::Names;
 use super::look::{Look, Tint};
 use super::model::{self, dir_of, join};
-use super::tree::{Tree, words};
-use super::{bntx, flat, people, sarc, trpfs::hash_path, wwise};
+use super::tree::{Tree, walk, words};
+use super::{bntx, events, flat, people, sarc, trpfs::hash_path, wwise};
 use crate::audio::Sound;
 use crate::cast::readable;
 use crate::library::{Asset, Kind, LoadedModel, Source};
@@ -138,19 +138,32 @@ fn archived_models(tree: &Tree) -> BTreeSet<String> {
             .collect();
         found.extend(files.into_iter().flatten());
     }
-    // Others are only mentioned by their own files.
-    for (path, archive) in tree.archives.iter().filter(|a| a.0.starts_with("bin/archive/field/model/")) {
-        let dir = format!("{}/", dir_of(path).replacen("archive/", "", 1).trim_end_matches('/'));
+    // Others are only mentioned by their own files. The plants lie next to the
+    // terrain, often the same ones in several areas.
+    let mut plants: BTreeMap<String, String> = BTreeMap::new();
+    for (path, archive) in &tree.archives {
+        let terrain = path.strip_prefix("bin/archive/field/terrain/").map(|p| p.trim_end_matches(".gfpak"));
+        let dir = match terrain {
+            Some(area) => format!("bin/field/terrain/{area}/terrain/"),
+            None if path.starts_with("bin/archive/field/model/") => FIELD.to_owned(),
+            None => continue,
+        };
         let small = (0..archive.entries.len()).into_par_iter().filter(|&i| archive.entries[i].size() < 4096);
         let more: Vec<String> = small
             .filter_map(|i| archive.read(i).ok())
-            .filter_map(|d| {
-                let mesh = words(&d).find_map(|w| w.strip_suffix(".trmsh"))?.to_owned();
-                Some(format!("{dir}{mesh}.trmdl"))
-            })
+            .filter_map(|d| words(&d).find_map(|w| w.strip_suffix(".trmsh")?.split("_lod").next()).map(str::to_owned))
+            .filter(|mesh| tree.contains(&format!("{dir}{mesh}.trmdl")))
             .collect();
-        found.extend(more);
+        for mesh in more {
+            let path = format!("{dir}{mesh}.trmdl");
+            if terrain.is_some() {
+                plants.entry(mesh).or_insert(path);
+            } else {
+                found.insert(path);
+            }
+        }
     }
+    found.extend(plants.into_values());
     found
 }
 
@@ -402,10 +415,34 @@ fn textures_of(tree: &Tree, path: &str) -> Vec<String> {
         .collect()
 }
 
-/// Menus exist once per language.
-fn is_foreign(path: &str) -> bool {
-    let stem = path.trim_end_matches(".arc");
-    ["_eng", "_fre", "_ita", "_kor", "_sch", "_tch", "_spa", "_jpn"].iter().any(|l| stem.ends_with(l))
+/// Walls that only keep the player inside have models without a mesh.
+fn is_barrier(tree: &Tree, path: &str) -> bool {
+    let empty = || {
+        let model = tree.read(path).ok()?;
+        let mesh = tree.read(&join(dir_of(path), flat::root(&model).ok()?.vec(1).table(0)?.str(0)?)).ok()?;
+        Some(flat::root(&mesh).ok()?.vec(1).len == 0)
+    };
+    path.contains("/wall_") && empty().unwrap_or(false)
+}
+
+/// Names of sound events, from the places that mention most of them.
+fn sound_words(tree: &Tree) -> Vec<String> {
+    const FOLDERS: [&str; 6] = ["haxe", "sound/table", "event", "capture", "trainer", "demo/sequence"];
+    let mut files = Vec::new();
+    FOLDERS.iter().for_each(|f| walk(&tree.root, &format!("bin/{f}"), &mut files));
+    walk(&tree.root, "bin/effect", &mut files);
+    files.retain(|f| !f.starts_with("bin/effect") || f.ends_with(".wbin"));
+    let mut found: Vec<String> = files.par_iter().filter_map(|f| std::fs::read(tree.root.join(f)).ok()).flat_map_iter(|d| events::words(&d).collect::<Vec<_>>()).collect();
+    // All Pokémon walk and jump with the same few sounds.
+    let pokemon = tree.archives.iter().filter(|a| a.0.starts_with("bin/archive/pokemon/")).step_by(12);
+    let people = tree.archives.iter().filter(|a| a.0.starts_with("bin/archive/chara/data/tr/") || a.0.ends_with("/pc.gfpak"));
+    let archives: Vec<_> = pokemon.chain(people).map(|a| a.1).collect();
+    found.par_extend(archives.into_par_iter().flat_map_iter(|a| {
+        // Textures and meshes are larger than everything with names.
+        let small = (0..a.entries.len()).filter(|&i| a.entries[i].size() < 60_000);
+        small.filter_map(|i| a.read(i).ok()).flat_map(|d| events::words(&d).collect::<Vec<_>>()).collect::<Vec<_>>()
+    }));
+    found
 }
 
 impl ArceusSource {
@@ -432,11 +469,11 @@ impl ArceusSource {
         models.extend(names.models.keys().map(|m| format!("bin/pokemon/{}/{m}/mdl/{m}.trmdl", m.get(..6).unwrap_or(m))));
         models.extend(archived_models(&tree));
         // The bodies below the clothes have no geometry.
-        models.retain(|m| tree.contains(m) && !m.contains("/base/"));
+        models.retain(|m| tree.contains(m) && !m.contains("/base/") && !is_barrier(&tree, m));
         let used: BTreeSet<&String> = models.iter().chain(people.iter().flat_map(|p| &p.looks).flat_map(|l| &l.1).map(|m| &m.0)).collect();
         let mut textures: BTreeSet<String> = used.into_par_iter().flat_map_iter(|m| textures_of(&tree, m)).collect();
         textures.extend(tree.loose.iter().filter(|p| p.ends_with(".bntx")).cloned());
-        let menus: Vec<&String> = tree.loose.iter().filter(|p| p.ends_with(".arc") && !is_foreign(p)).collect();
+        let menus: Vec<&String> = tree.loose.iter().filter(|p| p.ends_with(".arc") && !sarc::is_foreign(p)).collect();
         textures.extend(menus.into_par_iter().filter(|p| tree.read(p).is_ok_and(|d| sarc::has_pictures(&d))).cloned().collect::<Vec<_>>());
 
         let mut assets: Vec<Asset> = Vec::new();
@@ -457,10 +494,7 @@ impl ArceusSource {
         }
         // The numbers of the files stop following the Pokédex.
         assets.sort_by_cached_key(|a| if a.group.starts_with("Pokémon") { (a.kind, a.name.clone()) } else { (a.kind, String::new()) });
-        for (i, e) in audio.entries.iter().enumerate() {
-            let path = format!("{}#{i}", e.file_name());
-            assets.push(Asset { kind: Kind::Sound, group: e.bank_label(), name: e.id.to_string(), path });
-        }
+        assets.extend(events::assets(&audio, sound_words(&tree), &names));
         let mut scenes: HashMap<String, Vec<String>> = HashMap::new();
         for path in tree.loose.iter().filter(|p| p.starts_with("bin/demo/") && p.ends_with(".tranm") && !p.contains("/pc/")) {
             if let Some(id) = moved_by(path) {
@@ -475,7 +509,7 @@ impl ArceusSource {
     fn motions(&self, path: &str) -> Vec<String> {
         let dir = dir_of(path);
         let stem = path[dir.len()..].trim_end_matches(".trmdl");
-        let all = |dir: &str| self.tree.motions(dir).into_iter().map(|m| format!("{dir}{m}")).collect::<Vec<_>>();
+        let all = |dir: &str| self.tree.motions(dir).iter().map(|m| format!("{dir}{m}")).collect::<Vec<_>>();
         let mut found = match dir.strip_suffix("mdl/") {
             Some(parent) => all(&format!("{parent}anm/")),
             // One folder has everything of the field.
@@ -534,7 +568,7 @@ impl Source for ArceusSource {
             let (_, parts) = person.looks.get(variant).or(person.looks.first()).context("outfit")?;
             let loaded: Result<Vec<Model>> = parts.par_iter().map(|(p, look)| model::load_as(&self.tree, p, look)).collect();
             let model = model::join_parts(path.rsplit('/').next().unwrap_or_default().trim_end_matches(".trmdl"), loaded?);
-            let clips = people::clips(&self.tree, &model, &person.motions, &|table| self.tree.motions(dir_of(table)), "");
+            let clips = people::clips(&self.tree, &model, &person.motions, &|table| self.tree.motions(dir_of(table)).to_vec(), "");
             let variants = if person.looks.len() > 1 { person.looks.iter().map(|l| l.0.clone()).collect() } else { Vec::new() };
             return Ok(LoadedModel { model, clips, variants });
         }

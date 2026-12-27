@@ -8,7 +8,7 @@ use anyhow::{Context, Result, anyhow, bail};
 use rayon::prelude::*;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 /// Loose files that are of use here, by extension
 const LOOSE: [&str; 9] = ["trmdl", "trmsh", "trmbf", "trmtr", "trskl", "tranm", "tracm", "bntx", "arc"];
@@ -23,9 +23,12 @@ pub struct Tree {
     /// Folder hash -> its files
     folders: HashMap<u64, Vec<(u32, u32)>>,
     pub loose: BTreeSet<String>,
+    /// Animations of folders that were asked for
+    known_motions: Mutex<HashMap<String, Arc<Vec<String>>>>,
 }
 
-fn walk(root: &Path, dir: &str, out: &mut Vec<String>) {
+/// All files below a folder, as paths from the root
+pub fn walk(root: &Path, dir: &str, out: &mut Vec<String>) {
     for e in std::fs::read_dir(root.join(dir)).into_iter().flatten().flatten() {
         let Ok(name) = e.file_name().into_string() else { continue };
         let path = format!("{dir}/{name}");
@@ -63,7 +66,7 @@ impl Tree {
         let mut loose = Vec::new();
         ["appli", "chara", "demo", "field"].iter().for_each(|d| walk(&root, &format!("bin/{d}"), &mut loose));
         loose.retain(|f| f.rsplit_once('.').is_some_and(|(_, e)| LOOSE.contains(&e)));
-        Ok(Self { root, archives, packed, folders, loose: loose.into_iter().collect() })
+        Ok(Self { root, archives, packed, folders, loose: loose.into_iter().collect(), known_motions: Mutex::default() })
     }
 
     fn unpack(&self, (archive, file): (u32, u32)) -> Result<Vec<u8>> {
@@ -76,9 +79,24 @@ impl Tree {
     }
 
     /// Names without extension of the animations in a folder, in archives or not.
-    pub fn motions(&self, dir: &str) -> Vec<String> {
+    pub fn motions(&self, dir: &str) -> Arc<Vec<String>> {
+        if let Some(known) = self.known_motions.lock().ok().and_then(|k| k.get(dir).cloned()) {
+            return known;
+        }
+        let found = Arc::new(self.find_motions(dir));
+        if let Ok(mut known) = self.known_motions.lock() {
+            known.insert(dir.to_owned(), found.clone());
+        }
+        found
+    }
+
+    fn find_motions(&self, dir: &str) -> Vec<String> {
+        /// Everything of the field lies in one folder, its animations in one archive.
+        const ANIMATIONS: &str = "bin/archive/field/model/pack/animation.gfpak";
         let mut found = BTreeSet::new();
+        let own = self.archives.keys().position(|p| p == ANIMATIONS).filter(|_| dir == "bin/field/model/pack/");
         let packed = self.folders.get(&folder_hash(dir)).into_iter().flatten();
+        let packed = packed.filter(|f| own.is_none_or(|a| f.0 == a as u32));
         for d in packed.filter_map(|f| self.unpack(*f).ok()).filter(|d| !d.starts_with(b"BNTX")) {
             for w in words(&d) {
                 let Some((stem, "tranm" | "tracm")) = w.rsplit_once('.') else { continue };
@@ -124,14 +142,15 @@ impl Files for Tree {
         Ok(Arc::new(self.unpack(at).with_context(|| path.to_owned())?))
     }
 
-    fn body_of(&self, path: &str) -> Option<String> {
+    fn body_of(&self, path: &str) -> Vec<String> {
         const PLAYER: &str = "bin/chara/data/pc/p2/model/base/p2_base0001_00_default/p2_base0001_00_default.trskl";
         const OTHERS: &str = "bin/chara/data/cc/model/base/cc_base0001_00_young_m/cc_base0001_00_young_m.trskl";
-        let body = match path {
-            _ if path.starts_with("bin/chara/data/pc/") => PLAYER,
-            _ if path.starts_with("bin/chara/data/cc/") => OTHERS,
-            _ => return None,
-        };
-        (path.trim_end_matches(".trmdl") != body.trim_end_matches(".trskl")).then(|| body.to_owned())
+        if let Some(part) = path.strip_prefix("bin/chara/data/pc/") {
+            // Eyebrows sit on the bones of the face.
+            let face = part.contains("/eyebrow/").then(|| part.get(..2)).flatten();
+            let face = face.map(|p| format!("bin/chara/data/pc/{p}/model/face/{p}_face0001_00_default/{p}_face0001_00_default.trskl"));
+            return [PLAYER.to_owned()].into_iter().chain(face).collect();
+        }
+        if path.starts_with("bin/chara/data/cc/") { vec![OTHERS.to_owned()] } else { Vec::new() }
     }
 }

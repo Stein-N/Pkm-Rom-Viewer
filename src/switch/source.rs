@@ -5,7 +5,7 @@ use super::model::{dir_of, join};
 use super::trpfs::Trpfs;
 use super::gallery::{self, Names};
 use super::people::{self, Person};
-use super::{bntx, flat, lumiose, model, world, wwise};
+use super::{bntx, events, flat, lumiose, model, sarc, world, wwise};
 use crate::audio::Sound;
 use crate::cast::{Cast, readable};
 use crate::library::{Asset, Kind, LoadedModel, Source};
@@ -100,6 +100,7 @@ impl SwitchSource {
         let title = std::fs::read_to_string(dir.join("info.txt"))
             .ok()
             .and_then(|t| t.lines().find_map(|l| l.strip_prefix("Name:").map(|n| n.trim().to_owned())))
+            .or_else(|| fs.is_legends().then(|| "Pokémon-Legenden: Z-A".to_owned()))
             .unwrap_or_else(|| dir.file_name().map_or("Switch-Spiel".into(), |n| n.to_string_lossy().into_owned()));
         let romfs = arc.parent().unwrap_or(&arc);
         let audio = wwise::Banks::open(&romfs.join("audio/wwise/bin/Switch"));
@@ -142,6 +143,10 @@ impl SwitchSource {
             }
             let used: Vec<String> = models.par_iter().flat_map_iter(|m| lumiose::textures_of(&fs, m)).collect();
             textures.extend(used.into_iter().filter(|t| fs.contains(t)));
+            let menus = solved.par_iter().map(|(_, p)| p).filter(|p| p.ends_with(".arc") && !sarc::is_foreign(p));
+            textures.par_extend(menus.filter(|p| fs.read_alone(p).is_ok_and(|d| sarc::has_pictures(&d))).cloned());
+            // Pictures of text exist once per language.
+            textures.retain(|t| !t.contains("/tga_") || t.contains("/tga_ger/"));
             textures.sort();
             textures.dedup();
         }
@@ -176,7 +181,10 @@ impl SwitchSource {
                 assets.push(Asset { kind: Kind::Model, group, name, path: format!("player#{i}") });
             }
         }
-        for (i, e) in audio.entries.iter().enumerate() {
+        if fs.is_legends() {
+            assets.extend(events::assets(&audio, lumiose::sound_words(&fs), &names));
+        }
+        for (i, e) in audio.entries.iter().enumerate().filter(|_| !fs.is_legends()) {
             assets.push(Asset {
                 kind: Kind::Sound,
                 group: e.bank_label(),
@@ -442,7 +450,9 @@ impl Source for SwitchSource {
     }
 
     fn load_textures(&self, asset: usize) -> Result<Vec<Texture>> {
-        bntx::load_visible(&self.fs.read(&self.assets.get(asset).context("asset")?.path)?)
+        let path = &self.assets.get(asset).context("asset")?.path;
+        let data = self.fs.read(path)?;
+        if path.ends_with(".arc") { sarc::pictures(&data) } else { bntx::load_visible(&data) }
     }
 
     fn load_world(&self, asset: usize, _variant: usize) -> Result<World> {

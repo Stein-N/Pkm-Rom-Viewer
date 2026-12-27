@@ -216,7 +216,7 @@ impl Trpfs {
         let mut solver = Solver { deep: self.marked, ..Solver::default() };
         let mut open: Vec<(u32, &str)> = (self.packs.iter().enumerate())
             .filter_map(|(i, p)| Some((i as u32, p.name.strip_prefix("arc/")?.strip_suffix(".trpak")?)))
-            .filter(|(_, n)| USEFUL.iter().any(|e| n.ends_with(e)) || self.marked && n.ends_with(".trslp"))
+            .filter(|(_, n)| USEFUL.iter().any(|e| n.ends_with(e)) || self.marked && [".trslp", ".trmbf", ".arc"].iter().any(|e| n.ends_with(e)))
             .collect();
         let mut found: Vec<(u32, String)> = Vec::new();
         // Directories learned from easy names unlock the harder ones.

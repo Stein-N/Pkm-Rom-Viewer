@@ -1,6 +1,7 @@
 pub mod anim;
 pub mod arceus;
 pub mod bntx;
+pub mod events;
 pub mod files;
 pub mod flat;
 pub mod gallery;

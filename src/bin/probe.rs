@@ -962,10 +962,39 @@ fn main() -> Result<()> {
             println!("{} missed", hits.len());
             hits.iter().for_each(|h| println!("{h}"));
         }
+        // tr-words <arc> <start of a word>: all words of the packs that start so, with a pack
+        "tr-words" => {
+            use rayon::prelude::*;
+            let fs = Trpfs::open(Path::new(arg(1)?))?;
+            let start = arg(2)?.as_bytes();
+            let found = (0..fs.packs.len() as u32).into_par_iter().map(|p| {
+                let mut out = std::collections::BTreeMap::new();
+                for d in fs.unpack(p).iter().flat_map(|f| f.values()).filter(|d| !d.starts_with(b"BNTX")) {
+                    for w in d.split(|b| !b.is_ascii_alphanumeric() && *b != b'_').filter(|w| w.len() > start.len() && w[..start.len()].eq_ignore_ascii_case(start)) {
+                        out.insert(String::from_utf8_lossy(w).into_owned(), p);
+                    }
+                }
+                out
+            }).reduce(std::collections::BTreeMap::new, |mut a, b| { a.extend(b); a });
+            found.iter().for_each(|(w, p)| println!("{w} {}", fs.packs[*p as usize].name));
+        }
         // tr-packs <arc>: names and sizes of all packs
         "tr-packs" => {
             let fs = Trpfs::open(Path::new(arg(1)?))?;
             for (p, h) in fs.packs.iter().zip(&fs.pack_files) { println!("{}\t{}", p.name, h.len()); }
+        }
+        // events <bank folder> <file with words>: how many streams the words name
+        "events" => {
+            let banks = pkm_rom_viewer::switch::wwise::Banks::open(Path::new(arg(1)?));
+            let words: Vec<String> = std::fs::read_to_string(arg(2)?)?.lines().map(str::to_owned).collect();
+            let names = pkm_rom_viewer::switch::events::names(&banks, &words);
+            let mut stats = std::collections::BTreeMap::<String, (usize, usize, Vec<&str>)>::new();
+            for e in &banks.entries {
+                let s = stats.entry(e.file_name().to_owned()).or_default();
+                s.0 += 1;
+                if let Some(n) = names.get(&e.id) { s.1 += 1; if s.1 % 40 == 1 { s.2.push(n); } }
+            }
+            for (bank, (all, named, some)) in stats { println!("{bank}: {named} of {all} {:?}", &some[..some.len().min(6)]); }
         }
         // sounds <game> <every nth>: decodes sounds and prints statistics
         "sounds" => {

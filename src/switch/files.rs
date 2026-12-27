@@ -7,8 +7,8 @@ use std::sync::Arc;
 pub trait Files: Sync {
     fn contains(&self, path: &str) -> bool;
     fn read(&self, path: &str) -> Result<Arc<Vec<u8>>>;
-    /// Skeleton of the body that wears a part such as hair or clothes
-    fn body_of(&self, path: &str) -> Option<String>;
+    /// Skeletons below a part such as hair or clothes, the body first
+    fn body_of(&self, path: &str) -> Vec<String>;
 }
 
 /// Name of the folder below `area` that `path` lies in
@@ -40,7 +40,7 @@ impl Files for Trpfs {
     fn read(&self, path: &str) -> Result<Arc<Vec<u8>>> {
         Trpfs::read(self, path)
     }
-    fn body_of(&self, path: &str) -> Option<String> {
-        body_of(path)
+    fn body_of(&self, path: &str) -> Vec<String> {
+        body_of(path).into_iter().collect()
     }
 }

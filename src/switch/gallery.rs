@@ -59,7 +59,7 @@ pub fn with_siblings(fs: &Trpfs, known: &[String]) -> Vec<String> {
         } else {
             tries.insert(pattern(path));
             // Portraits have names instead of numbers.
-            if path.starts_with("appli/tex/chara_") {
+            if path.starts_with("appli/tex/chara_") || path.starts_with("ui/tex/") {
                 folders.insert((pack, split(dir).0.to_owned()));
             }
         }
@@ -224,6 +224,7 @@ impl Names {
     /// Category and name of a texture.
     pub fn describe(&self, path: &str) -> (String, String) {
         let (_, stem) = split(path);
+        let stem = stem.strip_suffix(".arc").unwrap_or(stem);
         let parts: Vec<&str> = path.split('/').collect();
         let map = map_of(stem);
         let number = || stem.split('_').find_map(|p| p.parse::<usize>().ok());
@@ -237,6 +238,8 @@ impl Names {
         };
         let (group, name) = match parts[..] {
             ["appli", "tex", "waza_thum", ..] => ("Overlay · Attacken", of_move()),
+            ["ui", "tex", "icon_item", ..] => ("Items", number().and_then(|id| Some(format!("{id:04} {}", self.items.get(id).filter(|n| readable(n))?)))),
+            ["ui", "data", ..] => ("Overlay · Menüs", None),
             ["appli" | "ui", "tex", folder, ..] => {
                 let has = |words: &[&str]| words.iter().any(|w| folder.contains(w));
                 let group = match () {
@@ -274,6 +277,16 @@ impl Names {
             }
         };
         (group.to_owned(), name.unwrap_or_else(|| stem.to_owned()))
+    }
+
+    /// Number and name of the species with a number of the National Pokédex.
+    pub(super) fn by_number(&self, number: usize) -> Option<String> {
+        let species = self.numbers.iter().find(|(_, n)| **n == number).map_or(number, |(s, _)| *s);
+        self.label(species)
+    }
+
+    pub(super) fn of_move(&self, id: usize) -> Option<String> {
+        self.moves.get(id).filter(|n| id > 0 && readable(n)).map(|n| format!("{id:04} {n}"))
     }
 
     /// Number and name of a species.

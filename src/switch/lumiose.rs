@@ -1,7 +1,7 @@
 //! What is different in Legends: Z-A: packs with several models, people put
 //! together from parts and tables that say who they are.
 
-use super::flat;
+use super::{events, flat};
 use super::model::{dir_of, join};
 use super::people::{self, Outfit, Person};
 use super::source::messages;
@@ -53,6 +53,22 @@ pub fn textures_of(fs: &Trpfs, model: &str) -> Vec<String> {
         Some(names.map(|n| join(dir_of(model), n)).collect::<Vec<_>>())
     };
     ["", "_rare", "_00", "_01", "_02", "_03"].iter().filter_map(|end| read(format!("{stem}{end}.trmtr"))).flatten().collect()
+}
+
+/// Names of sound events, from the packs that mention most of them.
+pub fn sound_words(fs: &Trpfs) -> Vec<String> {
+    const PACKS: [&str; 9] = [
+        "arc/scriptluabinrelease", "arc/worldik_obj_templateeffect", "arc/worldik_obj_templateevent", "arc/worldexlaudio",
+        "arc/ik_charamotion_pcbase", "arc/ik_charamotion_ob", "arc/ik_demo", "arc/ik_eventbin", "arc/worldik_datapokemonai",
+    ];
+    let mut packs: Vec<u32> = (0..fs.packs.len() as u32)
+        .filter(|&i| PACKS.iter().any(|p| fs.packs[i as usize].name.starts_with(p)))
+        .collect();
+    // All Pokémon walk and jump with the same few sounds.
+    packs.extend((0..fs.packs.len() as u32).filter(|&i| fs.packs[i as usize].name.starts_with("arc/ik_pokemondata")).step_by(40));
+    let words = packs.into_par_iter().filter_map(|p| fs.small_files(p, 2_000_000).ok()).flatten_iter();
+    let words = words.filter(|(_, d)| !d.starts_with(b"BNTX")).flat_map_iter(|(_, d)| events::words(&d).collect::<Vec<_>>());
+    words.collect()
 }
 
 /// Files that place people in the city. Their paths are not known.
