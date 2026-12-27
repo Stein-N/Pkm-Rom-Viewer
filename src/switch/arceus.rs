@@ -429,7 +429,7 @@ fn sound_words(tree: &Tree) -> Vec<String> {
     files.retain(|f| !f.starts_with("bin/effect") || f.ends_with(".wbin"));
     let mut found: Vec<String> = files.par_iter().filter_map(|f| std::fs::read(tree.root.join(f)).ok()).flat_map_iter(|d| events::words(&d).collect::<Vec<_>>()).collect();
     // All Pokémon walk and jump with the same few sounds.
-    let pokemon = tree.archives.iter().filter(|a| a.0.starts_with("bin/archive/pokemon/")).step_by(12);
+    let pokemon = tree.archives.iter().filter(|a| a.0.starts_with("bin/archive/pokemon/")).step_by(3);
     let people = tree.archives.iter().filter(|a| a.0.starts_with("bin/archive/chara/data/tr/") || a.0.ends_with("/pc.gfpak"));
     let archives: Vec<_> = pokemon.chain(people).map(|a| a.1).collect();
     found.par_extend(archives.into_par_iter().flat_map_iter(|a| {

@@ -57,16 +57,20 @@ pub fn textures_of(fs: &Trpfs, model: &str) -> Vec<String> {
 
 /// Names of sound events, from the packs that mention most of them.
 pub fn sound_words(fs: &Trpfs) -> Vec<String> {
-    const PACKS: [&str; 9] = [
+    const PACKS: [&str; 12] = [
         "arc/scriptluabinrelease", "arc/worldik_obj_templateeffect", "arc/worldik_obj_templateevent", "arc/worldexlaudio",
-        "arc/ik_charamotion_pcbase", "arc/ik_charamotion_ob", "arc/ik_demo", "arc/ik_eventbin", "arc/worldik_datapokemonai",
+        "arc/ik_charamotion_pcbase", "arc/ik_charamotion_ob", "arc/ik_charamotion_cc_base", "arc/ik_charamotion_uq", "arc/uisystem", "arc/ik_demo", "arc/ik_eventbin", "arc/worldik_datapokemonai",
     ];
     let mut packs: Vec<u32> = (0..fs.packs.len() as u32)
         .filter(|&i| PACKS.iter().any(|p| fs.packs[i as usize].name.starts_with(p)))
         .collect();
     // All Pokémon walk and jump with the same few sounds.
-    packs.extend((0..fs.packs.len() as u32).filter(|&i| fs.packs[i as usize].name.starts_with("arc/ik_pokemondata")).step_by(40));
-    let words = packs.into_par_iter().filter_map(|p| fs.small_files(p, 2_000_000).ok()).flatten_iter();
+    let pokemon = |i: &u32| Some(&fs.packs[*i as usize].name).is_some_and(|n| n.starts_with("arc/ik_pokemondata") && !n.contains("icon"));
+    packs.extend((0..fs.packs.len() as u32).filter(pokemon).step_by(8));
+    // The larger files with models and movements have none.
+    let moving = |n: &str| n.starts_with("arc/ik_charamotion") || n.starts_with("arc/ik_pokemon");
+    let limit = |p: u32| if moving(&fs.packs[p as usize].name) { 100_000 } else { 2_000_000 };
+    let words = packs.into_par_iter().filter_map(|p| fs.small_files(p, limit(p)).ok()).flatten_iter();
     let words = words.filter(|(_, d)| !d.starts_with(b"BNTX")).flat_map_iter(|(_, d)| events::words(&d).collect::<Vec<_>>());
     words.collect()
 }
