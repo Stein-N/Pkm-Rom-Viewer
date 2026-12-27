@@ -1,5 +1,6 @@
 //! NDS file system, NARC archives, LZ compression and simple containers.
 
+use super::roles;
 use crate::bytes::Bytes;
 use anyhow::{Context, Result, bail};
 use memmap2::Mmap;
@@ -16,6 +17,9 @@ pub struct Rom {
 
 pub struct RomFile {
     pub path: String,
+    /// Path of the archive with the same purpose in the game that the tables of
+    /// the program are made for
+    pub role: String,
     start: usize,
     end: usize,
 }
@@ -60,7 +64,8 @@ impl Rom {
                         let start = d.u32_at(fat + id * 8)? as usize;
                         let end = d.u32_at(fat + id * 8 + 4)? as usize;
                         if start <= end && end <= d.len() {
-                            files.push(RomFile { path: format!("{prefix}{name}"), start, end });
+                            let path = format!("{prefix}{name}");
+                            files.push(RomFile { role: roles::of(&code, &path), path, start, end });
                         }
                     }
                     id += 1;
@@ -72,6 +77,11 @@ impl Rom {
         }
         files.sort_by(|a, b| a.path.cmp(&b.path));
         Ok(Self { title, code, files, map })
+    }
+
+    /// File with a purpose, see `roles`
+    pub fn find_role(&self, role: &str) -> Option<usize> {
+        self.files.iter().position(|f| f.role == role)
     }
 
     pub fn data(&self, i: usize) -> &[u8] {

@@ -2,6 +2,8 @@
 //! and colors that only the program knows.
 
 use super::g2d::Layout;
+use super::gen4::{self, Names};
+use super::roles;
 use super::rom::{Rom, narc};
 use crate::cast::readable;
 use crate::text;
@@ -173,6 +175,59 @@ const JAPANESE: [Option<usize>; 26] = [
     Some(22), Some(24),
 ];
 
+/// The tables for the generation of a game
+pub enum Guide {
+    /// Diamond to SoulSilver
+    Fourth(Names),
+    /// Black, White and their sequels
+    Fifth(Gallery),
+}
+
+impl Guide {
+    pub fn read(rom: &Rom) -> Option<Self> {
+        match rom.code.get(..3)? {
+            "ADA" | "APA" | "CPU" | "IPK" | "IPG" => Some(Self::Fourth(Names::read(rom))),
+            "IRB" | "IRA" | "IRE" | "IRD" => Some(Self::Fifth(Gallery::read(rom))),
+            _ => None,
+        }
+    }
+
+    pub fn entry(&self, path: &str, role: &str, k: usize) -> Entry {
+        match self {
+            Self::Fourth(n) => n.entry(path, role, k),
+            // Archives the earlier games lack
+            Self::Fifth(_) if role.starts_with('?') => {
+                let (group, label) = roles::new(role, false).unwrap_or((UNKNOWN, ""));
+                let label = if label.is_empty() { format!("Grafik {} ·", path.trim_start_matches("a/")) } else { label.into() };
+                Entry { group: group.into(), name: format!("{label} {k:04}"), look: None }
+            }
+            Self::Fifth(g) => g.entry(role, k),
+        }
+    }
+
+    /// Category and name of a set of textures, given the name of its first one
+    pub fn set(&self, role: &str, k: usize, first: &str, count: usize) -> (String, String) {
+        let (group, label) = match self {
+            Self::Fourth(_) => gen4::shelf(role).map_or((String::new(), ""), |s| (s.0.into(), s.1)),
+            Self::Fifth(_) => roles::new(role, false).map_or_else(|| shelf(role), |n| (n.0.into(), n.1)),
+        };
+        let name = match label {
+            "" => format!("{k:04} {first}"),
+            label if count > 1 => format!("{label} {k:04} · {count} Texturen"),
+            label => format!("{label} {k:04}"),
+        };
+        (group, name)
+    }
+
+    /// Names of the Pokémon and the moves
+    pub fn names(self) -> (Vec<String>, Vec<String>) {
+        match self {
+            Self::Fourth(n) => (n.species, n.moves),
+            Self::Fifth(g) => (g.species, g.moves),
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct Gallery {
     pub species: Vec<String>,
@@ -182,11 +237,13 @@ pub struct Gallery {
     classes: Vec<String>,
     /// Bank per Pokémon, for females in the upper half of each byte
     icons: Vec<u8>,
+    /// Number of files before the first icon
+    first_icon: usize,
 }
 
 impl Gallery {
     pub fn read(rom: &Rom) -> Self {
-        let archive = |p: &str| narc(rom.data(rom.files.iter().position(|f| f.path == p)?)).ok();
+        let archive = |p: &str| narc(rom.data(rom.find_role(p)?)).ok();
         let texts: Vec<Vec<String>> =
             archive("a/0/0/2").unwrap_or_default().iter().filter_map(|m| text::lines(m).ok()).collect();
         let find = |at: usize, words: &[&str]| -> Vec<String> {
@@ -202,6 +259,8 @@ impl Gallery {
             moves: find(1, &["Pfund", "Pound"]),
             ..Self::default()
         };
+        let first = archive(ICONS).and_then(|l| l.iter().position(|m| m.starts_with(b"RGCN")));
+        out.first_icon = first.unwrap_or(FIRST_ICON);
         let Ok(program) = rom.program() else { return out };
         if let Some(at) = program.windows(ICON_BANKS.len()).position(|w| w == ICON_BANKS) {
             out.icons = program[at..].to_vec();
@@ -212,7 +271,7 @@ impl Gallery {
             let kind = |i: usize, magic: &[u8]| {
                 members.get(i).is_some_and(|m| m.starts_with(magic) || m.get(5..9) == Some(magic))
             };
-            let pairs = item_table(&program, names.len(), |g, p| kind(g, b"RGCN") && kind(p, b"RLCN"));
+            let pairs = item_table(&program, names.len(), 4, |g, p| kind(g, b"RGCN") && kind(p, b"RLCN"));
             for (i, (graphic, palette)) in pairs.into_iter().enumerate().skip(1) {
                 if names.get(i).is_some_and(|n| readable(n)) {
                     let more = &mut out.items.entry(graphic).or_insert_with(|| (palette, format!("{i:03} {}", names[i]))).1;
@@ -242,8 +301,8 @@ impl Gallery {
                 let name = format!("{id:03} {}{what}", class.unwrap_or_else(|| "Trainer".into()));
                 (Some(name), Some((Colors::Bank(sprite(TRAINER_STRIDE, 7), 0), Layout::Sprite)))
             }
-            ICONS if k >= FIRST_ICON => {
-                let (id, female) = ((k - FIRST_ICON) / 2, (k - FIRST_ICON) % 2 == 1);
+            ICONS if k >= self.first_icon => {
+                let (id, female) = ((k - self.first_icon) / 2, (k - self.first_icon) % 2 == 1);
                 let bank = self.icons.get(id).map_or(0, |b| if female { b >> 4 } else { b & 15 });
                 let name = format!("{}{}", self.pokemon(id), if female { " ♀" } else { "" });
                 (Some(name), Some((Colors::Bank(0, bank), Layout::Rows)))
@@ -271,15 +330,6 @@ impl Gallery {
             l => format!("{l} {k:04}"),
         });
         Entry { group, name, look }
-    }
-
-    /// Name of a set of textures, given that of its first one.
-    pub fn set_name(path: &str, k: usize, first: &str, count: usize) -> String {
-        match shelf(path).1 {
-            "" => format!("{k:04} {first}"),
-            label if count > 1 => format!("{label} {k:04} · {count} Texturen"),
-            label => format!("{label} {k:04}"),
-        }
     }
 
     fn pokemon(&self, id: usize) -> String {
@@ -317,13 +367,13 @@ const ICON_BANKS: [u8; 17] =
     [0, 0x11, 0x11, 0x11, 0, 0, 0, 0, 0x22, 0x22, 0x11, 0x11, 0, 0x11, 0x22, 0x22, 0];
 
 /// The program lists graphic and palette of every item. Finds that table by
-/// its content.
-fn item_table(program: &[u8], count: usize, valid: impl Fn(usize, usize) -> bool) -> Vec<(usize, usize)> {
+/// its content. Each entry has `stride` bytes.
+pub fn item_table(program: &[u8], count: usize, stride: usize, valid: impl Fn(usize, usize) -> bool) -> Vec<(usize, usize)> {
     let pair = |d: &[u8]| (u16::from_le_bytes([d[0], d[1]]) as usize, u16::from_le_bytes([d[2], d[3]]) as usize);
     let mut best: Vec<(usize, usize)> = Vec::new();
-    for shift in [0, 2] {
+    for shift in (0..stride).step_by(2) {
         let mut run = Vec::new();
-        for d in program.get(shift..).unwrap_or(&[]).chunks_exact(4).map(pair) {
+        for d in program.get(shift..).unwrap_or(&[]).chunks_exact(stride).map(pair) {
             if valid(d.0, d.1) {
                 run.push(d);
                 continue;
@@ -358,8 +408,8 @@ mod tests {
         let list: Vec<u16> = vec![9, 9, 1, 2, 9, 9, 1, 2, 3, 4, 1, 2, 9, 9];
         let program: Vec<u8> = list.iter().flat_map(|v| v.to_le_bytes()).collect();
         let valid = |g: usize, p: usize| g < 5 && p == g + 1;
-        assert_eq!(item_table(&program, 3, valid), [(1, 2), (3, 4), (1, 2)]);
-        assert!(item_table(&program, 100, valid).is_empty());
+        assert_eq!(item_table(&program, 3, 4, valid), [(1, 2), (3, 4), (1, 2)]);
+        assert!(item_table(&program, 100, 4, valid).is_empty());
     }
 
     #[test]
@@ -370,6 +420,7 @@ mod tests {
             items: [(4, (5, "001 Meisterball".into()))].into(),
             classes: (0..105).map(|i| format!("\u{2486}\u{2487}-Klasse {i}")).collect(),
             icons: vec![0, 0x21],
+            first_icon: FIRST_ICON,
         };
         let name = |p, k| g.entry(p, k).name;
         assert_eq!(name(SPRITES[0], 20 + 11), "001 Bisasam – hinten (Teile)");

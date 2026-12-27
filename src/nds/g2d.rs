@@ -32,6 +32,31 @@ fn color(palette: &[[u8; 3]], bank: usize, v: usize, deep: bool) -> [u8; 3] {
     palette.get(i).copied().unwrap_or([if deep { v as u8 } else { v as u8 * 17 }; 3])
 }
 
+/// Restores the pictures of Pokémon and trainers of the fourth generation.
+/// Diamond and Pearl start with the last value, later games with the first.
+pub fn unscramble(d: &mut [u8]) -> Result<()> {
+    let at = 0x18 + d.u32_at(0x2C)? as usize;
+    let size = (d.u32_at(0x28)? as usize).min(d.len().saturating_sub(at)) & !1;
+    let words: Vec<u16> = d.sub(at, size)?.chunks_exact(2).map(|b| u16::from_le_bytes([b[0], b[1]])).collect();
+    let solve = |list: &mut dyn Iterator<Item = &u16>| -> Vec<u16> {
+        let mut key = None;
+        list.map(|w| {
+            let k: u32 = key.unwrap_or(*w as u32);
+            key = Some(k.wrapping_mul(0x41C6_4E6D).wrapping_add(0x6073));
+            w ^ k as u16
+        })
+        .collect()
+    };
+    let first = solve(&mut words.iter());
+    let mut last = solve(&mut words.iter().rev());
+    last.reverse();
+    // The right one is mostly empty.
+    let empty = |l: &[u16]| l.iter().filter(|w| **w == 0).count();
+    let best = if empty(&first) >= empty(&last) { first } else { last };
+    d[at..at + size].copy_from_slice(&best.iter().flat_map(|w| w.to_le_bytes()).collect::<Vec<_>>());
+    Ok(())
+}
+
 /// The graphics of an NCGR.
 pub struct Tiles {
     /// Color numbers of one pixel each, 64 per tile
@@ -129,6 +154,8 @@ pub enum Layout {
     Sprite,
     /// A single object of 32x16 pixels
     Label,
+    /// One picture whose data the older games scramble
+    Scrambled,
 }
 
 /// Position of a tile in a sprite whose tiles are stored object by object: a

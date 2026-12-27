@@ -783,6 +783,59 @@ fn main() -> Result<()> {
                 println!("{} ({}): {}", f.path, members.len(), text.join(" "));
             }
         }
+        // groups <game> <group>: assets of a group by archive
+        "groups" => {
+            let lib = library::open(Path::new(arg(1)?))?;
+            let mut list = std::collections::BTreeMap::<String, (usize, Vec<String>)>::new();
+            for a in lib.assets().iter().filter(|a| a.group == args[2]) {
+                let e = list.entry(format!("{:?} {}", a.kind, a.path.split('#').next().unwrap())).or_default();
+                e.0 += 1;
+                if e.1.len() < 8 { e.1.push(a.name.clone()); }
+            }
+            for (p, (n, l)) in list { println!("{p} {n} {}", l.join(", ")); }
+        }
+        // archives <rom> <group> <out.png>: a few pictures of each archive in a group, a row each
+        "archives" => {
+            let lib = library::open(Path::new(arg(1)?))?;
+            let mut rows = std::collections::BTreeMap::<String, Vec<usize>>::new();
+            for (i, a) in lib.assets().iter().enumerate().filter(|(_, a)| a.kind == Kind::Texture && a.group == args[2]) { rows.entry(a.path.split('#').next().unwrap().into()).or_default().push(i); }
+            let (cell, columns) = (120, 7);
+            let n = rows.len().div_ceil(2);
+            let mut out = image::RgbaImage::from_pixel(cell * columns * 2 + 20, cell * n as u32, image::Rgba([60, 60, 70, 255]));
+            for (r, (path, list)) in rows.iter().enumerate() {
+                println!("{} {} {path} ({})", if r < n { 'L' } else { 'R' }, r % n, list.len());
+                let step = (list.len() / columns as usize).max(1);
+                let mut found: Vec<_> = list.iter().step_by(step).filter_map(|&i| lib.load_textures(i).ok()?.into_iter().next()).collect();
+                if list.len() < columns as usize { found = list.iter().filter_map(|&i| lib.load_textures(i).ok()).flatten().collect(); }
+                for (c, t) in found.into_iter().take(columns as usize).enumerate() {
+                    let im = image::RgbaImage::from_raw(t.width, t.height, t.rgba).context("size")?;
+                    let f = ((cell - 4) as f32 / im.width().max(im.height()) as f32).min(2.0);
+                    let im = image::imageops::resize(&im, ((im.width() as f32 * f) as u32).max(1), ((im.height() as f32 * f) as u32).max(1), image::imageops::FilterType::Triangle);
+                    let x = (c as u32 + if r < n { 0 } else { columns }) * cell + if r < n { 0 } else { 20 };
+                    image::imageops::overlay(&mut out, &im, x.into(), ((r % n) as u32 * cell).into());
+                }
+            }
+            out.save(arg(3)?)?;
+        }
+        // nds-match <rom> <other>: which archives of the first are most like which of the
+        // other, by equal members
+        "nds-match" => {
+            use std::collections::{HashMap, HashSet};
+            let (a, b) = (Rom::open(Path::new(arg(1)?))?, Rom::open(Path::new(arg(2)?))?);
+            let hash = |d: &[u8]| { use std::hash::{Hash, Hasher}; let mut h = std::hash::DefaultHasher::new(); d.hash(&mut h); h.finish() };
+            let members = |r: &Rom, i: usize| -> Vec<u64> { let d = r.data(i); narc(d).unwrap_or_else(|_| vec![d]).iter().filter(|m| m.len() > 48).map(|m| hash(&decompress(m))).collect() };
+            let mut index: HashMap<u64, HashSet<usize>> = HashMap::new();
+            for i in 0..b.files.len() { for h in members(&b, i) { index.entry(h).or_default().insert(i); } }
+            for (i, f) in a.files.iter().enumerate() {
+                let list = members(&a, i);
+                let mut votes: HashMap<usize, usize> = HashMap::new();
+                for h in &list { for &j in index.get(h).into_iter().flatten() { *votes.entry(j).or_default() += 1; } }
+                let mut votes: Vec<_> = votes.into_iter().collect();
+                votes.sort_by_key(|v| (std::cmp::Reverse(v.1), v.0));
+                let text: Vec<String> = votes.iter().take(2).map(|(j, n)| format!("{} {n}", b.files[*j].path)).collect();
+                println!("{} ({}): {}", f.path, list.len(), text.join(" | "));
+            }
+        }
         // g2d <rom> [path part]: headers of 2D graphics, palettes, screens and cells
         "g2d" => {
             use pkm_rom_viewer::bytes::Bytes;
@@ -804,7 +857,7 @@ fn main() -> Result<()> {
         // nds-texts <rom>: number of lines and the first ones of each text file
         "nds-texts" => {
             let rom = Rom::open(Path::new(arg(1)?))?;
-            let i = rom.files.iter().position(|f| f.path == "a/0/0/2").context("texts")?;
+            let i = rom.find_role("a/0/0/2").context("texts")?;
             for (k, m) in narc(rom.data(i))?.iter().enumerate() {
                 let l = pkm_rom_viewer::text::lines(m).unwrap_or_default();
                 println!("{k} {} {:?}", l.len(), l.iter().take(if args.get(3).is_some_and(|n| n.parse() == Ok(k)) { 1000 } else { 5 }).map(|t| t.chars().take(24).collect::<String>()).collect::<Vec<_>>());

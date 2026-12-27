@@ -16,6 +16,11 @@ use rayon::prelude::*;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::OnceLock;
 
+/// Member of the text archive with the names of all places
+pub fn places(rom: &Rom) -> usize {
+    if rom.code.starts_with("IRE") || rom.code.starts_with("IRD") { 109 } else { 89 }
+}
+
 /// Edge length of a map piece: 32 tiles of 16 units.
 const PIECE: f32 = 512.0;
 const EMPTY: u32 = u32::MAX;
@@ -63,7 +68,7 @@ fn archive<'a>(rom: &'a Rom, path: &str) -> Result<Vec<&'a [u8]>> {
     narc(file(rom, path)?)
 }
 fn file<'a>(rom: &'a Rom, path: &str) -> Result<&'a [u8]> {
-    let i = rom.files.iter().position(|f| f.path == path).with_context(|| format!("{path} missing"))?;
+    let i = rom.find_role(path).with_context(|| format!("{path} missing"))?;
     Ok(rom.data(i))
 }
 
@@ -102,7 +107,7 @@ impl Atlas {
         });
         let areas = file(rom, "a/0/1/3")?.chunks_exact(10).enumerate().map(|(i, d)| Area::parse(i, d)).collect();
         let matrices = archive(rom, "a/0/0/9")?.into_iter().map(Matrix::parse).collect::<Result<_>>()?;
-        let names = archive(rom, "a/0/0/2")?.get(89).and_then(|d| text::lines(d).ok()).unwrap_or_default();
+        let names = archive(rom, "a/0/0/2")?.get(places(rom)).and_then(|d| text::lines(d).ok()).unwrap_or_default();
         Ok(Self { zones: zones.collect(), areas, matrices, names })
     }
 

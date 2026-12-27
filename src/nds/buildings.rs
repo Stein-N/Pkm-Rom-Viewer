@@ -6,7 +6,7 @@
 //! the place where they stand and what they are.
 
 use super::rom::{Rom, narc};
-use super::world::Atlas;
+use super::world::{self, Atlas};
 use crate::cast::readable;
 use crate::text;
 use std::collections::{BTreeSet, HashMap};
@@ -45,7 +45,8 @@ const NAMED: [(&str, usize, usize); 23] = [
 
 /// What models are, by their whole name or a word in it. Checked against
 /// pictures of the models, as some words mislead.
-const KINDS: [(&str, &str); 135] = [
+const KINDS: [(&str, &str); 136] = [
+    ("pc_01", "Pokémon-Center"),
     ("plant_01", "Hecke"),
     ("c04_plant_01", "Blumenbeet"),
     ("d7_machine_01", "Radlader"),
@@ -191,10 +192,18 @@ pub struct Buildings {
 
 impl Buildings {
     pub fn read(rom: &Rom, atlas: &Atlas) -> Option<Self> {
-        let file = rom.files.iter().position(|f| f.path == "a/0/0/2")?;
+        let file = rom.find_role("a/0/0/2")?;
         let members = narc(rom.data(file)).ok()?;
-        let texts = [PLACES, SIGHTS].into_iter().filter_map(|i| Some((i, text::lines(members.get(i)?).ok()?))).collect();
+        // The sequels have a longer list of places, but another one of sights.
+        let places = world::places(rom);
+        let files: &[(usize, usize)] = if places == PLACES { &[(PLACES, PLACES), (SIGHTS, SIGHTS)] } else { &[(PLACES, places)] };
+        let texts = files.iter().filter_map(|&(i, m)| Some((i, text::lines(members.get(m)?).ok()?))).collect();
         Some(Self { texts, sites: atlas.sites(rom).ok()? })
+    }
+
+    /// Without a table of places, buildings are only called by their kind.
+    pub fn kinds() -> Self {
+        Self { texts: HashMap::new(), sites: HashMap::new() }
     }
 
     /// The name of a building in the language of the game, or else its place and

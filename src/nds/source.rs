@@ -3,8 +3,9 @@
 use super::nitro::{self, TexSet};
 use super::rom::{Rom, decompress, embedded, narc};
 use super::buildings::Buildings;
-use super::gallery::{Colors, Gallery};
-use super::{anim, g2d::{self, Layout}, gallery, sdat::Sdat, world::{self, Atlas}};
+use super::roles;
+use super::gallery::{Colors, Guide};
+use super::{anim, g2d::{self, Layout}, gen4, sdat::Sdat, world::{self, Atlas}};
 use crate::audio::Sound;
 use crate::library::{Asset, Kind, LoadedModel, Source};
 use crate::scene::{NamedClip, Texture};
@@ -119,15 +120,16 @@ const BW_MAPS: &str = "a/0/0/8";
 impl NdsSource {
     pub fn open(path: &Path) -> Result<Self> {
         let rom = Rom::open(path)?;
-        let bw = rom.code.starts_with("IRB") || rom.code.starts_with("IRA");
-        let gallery = bw.then(|| Gallery::read(&rom));
+        let gallery = Guide::read(&rom);
+        let fifth = matches!(gallery, Some(Guide::Fifth(_)));
         let mut found: Vec<Found> =
             (0..rom.files.len()).into_par_iter().map(|i| scan(&rom, i, gallery.as_ref())).collect();
 
-        let (species, moves) = gallery.map(|g| (g.species, g.moves)).unwrap_or_default();
+        let (species, moves) = gallery.map(Guide::names).unwrap_or_default();
         let (mut assets, mut locs) = (Vec::new(), Vec::new());
         let mut texture_index: HashMap<String, Vec<_>> = HashMap::new();
         let mut sounds = Vec::new();
+        let mut heard = HashSet::new();
         for (i, f) in found.iter_mut().enumerate() {
             for (a, l) in f.assets.drain(..) {
                 assets.push(a);
@@ -138,11 +140,18 @@ impl NdsSource {
             }
             for d in f.sounds.drain(..) {
                 let Ok(s) = Sdat::parse(&d) else { continue };
-                list_sounds(&s, sounds.len(), &rom.files[i].path, (&species, &moves), &mut assets, &mut locs);
+                let list = list_sounds(&s, sounds.len(), &rom.files[i].path, (&species, &moves), fifth);
+                // Later games carry the sounds of the first one along.
+                let new: Vec<_> = list.into_iter().filter(|(key, _, _)| !heard.contains(key)).collect();
+                for (_, a, l) in &new {
+                    assets.push(a.clone());
+                    locs.push(l.clone());
+                }
+                heard.extend(new.into_iter().map(|n| n.0));
                 sounds.push(s);
             }
         }
-        let atlas = if bw { Atlas::read(&rom).ok() } else { None };
+        let atlas = if fifth { Atlas::read(&rom).ok() } else { None };
         for e in atlas.iter().flat_map(Atlas::entries) {
             let path = format!("a/0/0/9#{}", e.matrix);
             assets.push(Asset { kind: Kind::World, group: e.group.into(), name: e.name, path });
@@ -193,8 +202,8 @@ impl NdsSource {
             .filter(|(_, list)| list.len() > 1)
             .flat_map_iter(|((d, index), mut list)| {
                 let rank = |i: usize| {
-                    let file = self.assets[i].path.split('#').next();
-                    BW_MODELS.iter().position(|m| Some(m.0) == file).unwrap_or(BW_MODELS.len())
+                    let Loc::Model(file, ..) = self.locs[i] else { return BW_MODELS.len() };
+                    BW_MODELS.iter().position(|m| m.0 == self.rom.files[file].role).unwrap_or(BW_MODELS.len())
                 };
                 list.sort_by_key(|&i| (rank(i), i));
                 let own = TexSet::parse(&d).ok().flatten().is_some();
@@ -220,10 +229,11 @@ impl NdsSource {
 
     /// Says in brackets what a building is: "c2_cafe_01 (Café Lagerhaus)".
     fn name_buildings(&mut self) {
-        let Some(names) = self.atlas.as_ref().and_then(|a| Buildings::read(&self.rom, a)) else { return };
+        let names = self.atlas.as_ref().and_then(|a| Buildings::read(&self.rom, a)).unwrap_or_else(Buildings::kinds);
         for (a, l) in self.assets.iter_mut().zip(&self.locs) {
             let &Loc::Model(file, ..) = l else { continue };
-            if !BW_BUILDINGS.iter().any(|(p, _)| *p == self.rom.files[file].path) {
+            let role = &self.rom.files[file].role;
+            if !(BW_BUILDINGS.iter().any(|(p, _)| p == role) || role.starts_with("fielddata/build_model/")) {
                 continue;
             }
             // Namesakes have a number behind the internal name.
@@ -236,8 +246,8 @@ impl NdsSource {
     /// Archive with the textures of a building archive.
     fn texture_pack(&self, file: usize) -> Option<usize> {
         self.atlas.as_ref()?;
-        let (_, textures) = BW_BUILDINGS.iter().find(|(p, _)| *p == self.rom.files[file].path)?;
-        self.rom.files.iter().position(|f| f.path == *textures)
+        let (_, textures) = BW_BUILDINGS.iter().find(|(p, _)| *p == self.rom.files[file].role)?;
+        self.rom.find_role(textures)
     }
 
     fn texture_set(&self, file: usize, member: usize, emb: usize) -> Option<TexSet> {
@@ -249,7 +259,7 @@ impl NdsSource {
         if let Some(f) = self.texture_pack(file) {
             return self.texture_set(f, member, 0);
         }
-        if let Some(atlas) = self.atlas.as_ref().filter(|_| self.rom.files[file].path == BW_MAPS)
+        if let Some(atlas) = self.atlas.as_ref().filter(|_| self.rom.files[file].role == BW_MAPS)
             && let Some(set) = atlas.ground_textures(&self.rom, member, d)
         {
             return Some(set);
@@ -291,10 +301,9 @@ fn number_namesakes(assets: &mut [Asset]) {
     }
 }
 
-fn scan(rom: &Rom, file: usize, gallery: Option<&Gallery>) -> Found {
+fn scan(rom: &Rom, file: usize, gallery: Option<&Guide>) -> Found {
     let mut out = Found::default();
-    let bw = gallery.is_some();
-    let (path, data) = (&rom.files[file].path, rom.data(file));
+    let (path, role, data) = (&rom.files[file].path, &rom.files[file].role, rom.data(file));
     if data.starts_with(b"SDAT") {
         out.sounds.push(data.to_vec());
         return out;
@@ -305,7 +314,7 @@ fn scan(rom: &Rom, file: usize, gallery: Option<&Gallery>) -> Found {
     };
     let magic = |m: &[u8], raw: &[u8]| raw.starts_with(m) || (matches!(raw.first(), Some(0x10 | 0x11)) && raw.get(5..9) == Some(m));
     // Some archives exist twice.
-    let copy = bw && data.len() > 64 && (0..file).any(|i| rom.data(i) == data);
+    let copy = gallery.is_some() && data.len() > 64 && (0..file).any(|i| rom.data(i) == data);
     for (k, raw) in members.iter().enumerate() {
         if raw.starts_with(b"SDAT") {
             out.sounds.push(raw.to_vec());
@@ -314,7 +323,7 @@ fn scan(rom: &Rom, file: usize, gallery: Option<&Gallery>) -> Found {
         if magic(b"RGCN", raw) {
             let (group, name, look) = match gallery {
                 Some(g) => {
-                    let e = g.entry(path, k);
+                    let e = g.entry(path, role, k);
                     (e.group, e.name, e.look)
                 }
                 None => (String::new(), format!("Grafik {} · {k:04}", path.trim_end_matches(".narc")), None),
@@ -337,7 +346,7 @@ fn scan(rom: &Rom, file: usize, gallery: Option<&Gallery>) -> Found {
                 if d.starts_with(b"BTX0") {
                     let first = set.textures.first().map_or("", |t| t.0.as_str());
                     let (group, name) = match gallery {
-                        Some(_) => (gallery::shelf(path).0, Gallery::set_name(path, k, first, set.textures.len())),
+                        Some(g) => g.set(role, k, first, set.textures.len()),
                         None => (String::new(), format!("{k:04} {first}")),
                     };
                     let asset = Asset { kind: Kind::Texture, group, name, path: at.clone() };
@@ -346,14 +355,18 @@ fn scan(rom: &Rom, file: usize, gallery: Option<&Gallery>) -> Found {
             }
             if d.starts_with(b"BMD0") {
                 for (m, name) in nitro::model_names(d).unwrap_or_default().into_iter().enumerate() {
-                    let group = if bw { model_group(path, &name) } else { "" };
+                    let group = match gallery {
+                        Some(Guide::Fifth(_)) => roles::new(role, false).map_or_else(|| model_group(role, &name), |n| n.0),
+                        Some(Guide::Fourth(_)) => gen4::model_group(role).unwrap_or(""),
+                        None => "",
+                    };
                     let asset = Asset { kind: Kind::Model, group: group.into(), name, path: at.clone() };
                     out.assets.push((asset, Loc::Model(file, k, e, m)));
                 }
             }
         }
     }
-    sorting::settle(path, contents(&members), out.assets.iter_mut().map(|a| &mut a.0));
+    sorting::settle(role, contents(&members), out.assets.iter_mut().map(|a| &mut a.0));
     out
 }
 
@@ -380,13 +393,14 @@ fn contents(members: &[&[u8]]) -> Option<&'static str> {
     }
 }
 
-/// `species` and `moves` are the names of those in the language of the game.
+/// Everything in a sound archive, each with its internal name. `species` and
+/// `moves` are the names of those in the language of the game.
 fn list_sounds(
-    s: &Sdat, index: usize, path: &str, (species, moves): (&[String], &[String]), assets: &mut Vec<Asset>, locs: &mut Vec<Loc>,
-) {
-    let mut add = |group: &str, name: String, loc| {
-        assets.push(Asset { kind: Kind::Sound, group: group.into(), name, path: path.into() });
-        locs.push(loc);
+    s: &Sdat, index: usize, path: &str, (species, moves): (&[String], &[String]), prefixed: bool,
+) -> Vec<(String, Asset, Loc)> {
+    let mut out = Vec::new();
+    let mut add = |key: String, group: &str, name: String, place: String, loc| {
+        out.push((key, Asset { kind: Kind::Sound, group: group.into(), name, path: format!("{path}#{place}") }, loc));
     };
     for (i, q) in s.sequences.iter().enumerate() {
         let name = q.name.trim_start_matches("SEQ_").to_owned();
@@ -394,14 +408,16 @@ fn list_sounds(
             Some("BGM") => "Musik",
             Some("ME") => "Jingles",
             Some("SE") => sorting::effect(&name),
-            Some("PV") => "Pokémon-Rufe (Sequenz)",
+            Some(p) if p.starts_with("PV") => "Pokémon-Rufe (Sequenz)",
+            // Only later games mark music by a prefix.
+            _ if !prefixed => "Musik",
             _ => "Sequenzen",
         };
         let label = sorting::move_label(moves, &name).filter(|_| name.starts_with("SE_"));
-        add(group, label.unwrap_or(name), Loc::Sequence(index, i));
+        add(q.name.clone(), group, label.unwrap_or(name), format!("seq{i}"), Loc::Sequence(index, i));
     }
     for (i, q) in s.streams.iter().enumerate() {
-        add("Streams", q.name.clone(), Loc::Stream(index, i));
+        add(q.name.clone(), "Streams", q.name.clone(), format!("strm{i}"), Loc::Stream(index, i));
     }
     for (a, q) in s.wave_archives.iter().enumerate() {
         let count = s.wave_count(a);
@@ -410,15 +426,17 @@ fn list_sounds(
         let id: Option<usize> = digits.chars().rev().collect::<String>().parse().ok();
         let cry = q.name.contains("PV") && count == 1;
         for w in 0..count {
+            let (key, place) = (format!("{}#{w}", q.name), format!("wave{a}.{w}"));
             if cry {
-                let name = id.and_then(|i| species.get(i)).filter(|n| !n.is_empty());
+                let name = id.and_then(|i| species.get(i)).filter(|n| !n.is_empty() && id != Some(0));
                 let label = name.map_or_else(|| q.name.clone(), |n| format!("{:03} {n}", id.unwrap_or(0)));
-                add("Pokémon-Rufe", label, Loc::Wave(index, a, w));
+                add(key, "Pokémon-Rufe", label, place, Loc::Wave(index, a, w));
             } else {
-                add("Samples", format!("{} · {w:03}", q.name), Loc::Wave(index, a, w));
+                add(key, "Samples", format!("{} · {w:03}", q.name), place, Loc::Wave(index, a, w));
             }
         }
     }
+    out
 }
 
 impl Source for NdsSource {
@@ -517,7 +535,11 @@ impl Source for NdsSource {
                 let members = narc(data).unwrap_or_else(|_| vec![data]);
                 let read = |i: usize| members.get(i).map(|m| decompress(m)).context("image");
                 let known = look.map(|(colors, layout)| -> Result<Vec<Texture>> {
-                    let tiles = g2d::Tiles::parse(&read(member)?)?;
+                    let mut picture = read(member)?.into_owned();
+                    if layout == Layout::Scrambled {
+                        g2d::unscramble(&mut picture)?;
+                    }
+                    let tiles = g2d::Tiles::parse(&picture)?;
                     let draw = |(p, bank, name)| {
                         let colors = g2d::palette(&*read(p)?)?;
                         Ok(tiles.sheet(&colors, &vec![bank; tiles.count()], layout, name))
