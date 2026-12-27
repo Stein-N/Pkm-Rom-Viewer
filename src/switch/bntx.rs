@@ -43,6 +43,13 @@ pub fn from_blocks(name: String, [width, height]: [u32; 2], format: u32, src: &[
     decode(Raw { name, width, height, format, data, swizzle: [2, 3, 4, 5] })
 }
 
+/// A picture from another container, already in rows of pixels or blocks.
+pub fn from_rows(name: String, [width, height]: [u32; 2], format: u32, src: &[u8]) -> Result<Texture> {
+    let f = Format::from_id(format).with_context(|| format!("{name}: format {format:#x}"))?;
+    let data = src.sub(0, width.div_ceil(f.bw) as usize * height.div_ceil(f.bh) as usize * f.bpb)?.to_vec();
+    decode(Raw { name, width, height, format, data, swizzle: [2, 3, 4, 5] })
+}
+
 /// A texture before decoding, in rows of pixels or compression blocks.
 pub struct Raw {
     pub name: String,

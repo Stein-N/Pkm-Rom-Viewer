@@ -98,10 +98,10 @@ impl Banks {
     }
 }
 
-type Media = Vec<(u32, usize, usize)>;
+pub type Media = Vec<(u32, usize, usize)>;
 
 /// Embedded media and all stream ids referenced by a bank.
-fn bank(d: &[u8]) -> Result<(Media, Vec<u32>)> {
+pub fn bank(d: &[u8]) -> Result<(Media, Vec<u32>)> {
     let (mut index, mut data, mut sources) = (Vec::new(), 0, Vec::new());
     let mut p = 0;
     while p + 8 <= d.len() {

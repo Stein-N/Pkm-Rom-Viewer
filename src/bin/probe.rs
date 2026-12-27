@@ -42,6 +42,61 @@ fn main() -> Result<()> {
                 println!("{i} {:016x} {:016x} {:016x} {:8} {head}", e.folder, e.name, e.path, d.len());
             }
         }
+        // unity <bundle or folder> [object id | class number | -] [longest list]: objects of Unity
+        // bundles as lines of JSON
+        "unity" => {
+            use pkm_rom_viewer::unity::{bundle::Bundle, serialized::Serialized};
+            let (root, longest) = (Path::new(arg(1)?), args.get(3).and_then(|s| s.parse().ok()).unwrap_or(8));
+            let wanted = args.get(2).and_then(|a| a.parse::<i64>().ok());
+            let mut files = vec![root.to_path_buf()];
+            while let Some(i) = files.iter().position(|p| p.is_dir()) {
+                let dir = files.swap_remove(i);
+                files.extend(std::fs::read_dir(dir)?.flatten().map(|e| e.path()));
+            }
+            files.sort();
+            let show = |p: &Path| -> Result<()> {
+                let b = Bundle::open(p)?;
+                let file = p.strip_prefix(root)?.display().to_string().replace('\\', "/");
+                for n in b.nodes.iter().filter(|n| !n.name.contains(".res")) {
+                    let s = Serialized::parse(b.read_all(n)?)?;
+                    if wanted.is_none() { println!("{}", serde_json::json!({"file": file, "node": n.name, "externals": s.externals})); }
+                    for o in s.objects.iter().filter(|o| wanted.is_none_or(|w| w == o.id || w == o.class as i64)) {
+                        let v = s.read(o)?;
+                        let v = if wanted.is_some() { v.json(longest) } else { v.get("m_Name").json(0) };
+                        println!("{}", serde_json::json!({"file": file, "id": o.id.to_string(), "class": o.class, "v": v}));
+                    }
+                }
+                Ok(())
+            };
+            for p in files { if let Err(e) = show(&p) { println!("ERR {}: {e:#}", p.display()); } }
+        }
+        // unity-survey <folder>: content of all Unity bundles in short
+        "unity-survey" => {
+            use pkm_rom_viewer::unity::{bundle::Bundle, serialized::Serialized};
+            use rayon::prelude::*;
+            let mut stack = vec![Path::new(arg(1)?).to_path_buf()];
+            let mut files = Vec::new();
+            while let Some(d) = stack.pop() {
+                for e in std::fs::read_dir(d)?.flatten() { if e.path().is_dir() { stack.push(e.path()) } else { files.push(e.path()) } }
+            }
+            files.sort();
+            let line = |p: &std::path::PathBuf| -> Result<String> {
+                let b = Bundle::open(p)?;
+                let mut out = String::new();
+                for n in b.nodes.iter().filter(|n| !n.name.contains(".res")) {
+                    let s = Serialized::parse(b.read_all(n)?)?;
+                    let mut classes = std::collections::BTreeMap::<i32, usize>::new();
+                    s.objects.iter().for_each(|o| *classes.entry(o.class).or_default() += 1);
+                    let v = s.of_class(142).next().map(|o| s.read(o)).transpose()?.unwrap_or(pkm_rom_viewer::unity::value::Value::Int(0));
+                    let list: Vec<_> = v.get("m_Container").pairs().map(|p| p.0.text().to_owned()).collect();
+                    out += &format!("{} {classes:?} {} {:?} deps {}", n.name, list.len(), &list[..list.len().min(5)], v.get("m_Dependencies").list().len());
+                }
+                Ok(out)
+            };
+            for (p, l) in files.par_iter().map(|p| (p, line(p))).collect::<Vec<_>>() {
+                println!("{}\t{}", p.strip_prefix(arg(1)?)?.display().to_string().replace('\\', "/"), l.unwrap_or_else(|e| format!("ERR {e:#}")));
+            }
+        }
         "tr-dump" => {
             let fs = Trpfs::open(Path::new(arg(1)?))?;
             // A path or "#<hash>"
@@ -278,9 +333,14 @@ fn main() -> Result<()> {
             for a in lib.assets() {
                 let g = groups.entry((a.kind, a.group.clone())).or_default();
                 g.0 += 1;
-                if g.1.len() < 4 { g.1.push(a.name.clone()); }
+                // ALL: every name instead of the first ones
+                if g.1.len() < 4 || std::env::var("ALL").is_ok() { g.1.push(a.name.clone()); }
             }
             for ((k, g), (n, ex)) in groups { println!("{k:?} {g}: {n} {ex:?}"); }
+            // Paths address assets, so they have to be unique.
+            let mut seen = std::collections::HashSet::new();
+            let twice: Vec<_> = lib.assets().iter().filter(|a| !seen.insert((a.kind, &a.path))).map(|a| &a.path).collect();
+            if !twice.is_empty() { println!("{} paths are not unique: {:?}", twice.len(), &twice[..twice.len().min(5)]); }
         }
         // view <game> <model name part> <out> [clip name part] [frame] [variant]
         "view" => {
@@ -742,6 +802,37 @@ fn main() -> Result<()> {
                 out.save(Path::new(arg(2)?).join(format!("{n}.png")))?;
                 std::fs::write(Path::new(arg(2)?).join(format!("{n}.txt")), index)?;
             }
+        }
+        // clip-sheet <game> <out.png> <cell size> <columns> <model>[;clip[;part of its length[;variant
+        // [;yaw[;zoom]]]]]...: models in the middle of movements
+        "clip-sheet" => {
+            let lib = library::open(Path::new(arg(1)?))?;
+            let (cell, columns): (u32, usize) = (arg(3)?.parse()?, arg(4)?.parse()?);
+            let list = args.get(5..).unwrap_or(&[]);
+            let mut out = image::RgbaImage::new(cell * columns as u32, cell * list.len().div_ceil(columns).max(1) as u32);
+            let mut r = render::headless()?;
+            for (k, spec) in list.iter().enumerate() {
+                let v: Vec<&str> = spec.split(';').collect();
+                let num = |i: usize| v.get(i).and_then(|s| s.parse::<f32>().ok());
+                let Some(i) = lib.assets().iter().position(|a| a.kind == Kind::Model && (a.name.contains(v[0]) || a.path.ends_with(v[0]))) else { println!("{k} no model {}", v[0]); continue };
+                let m = lib.load_model(i, num(3).unwrap_or(0.0) as usize)?;
+                let mut pose = m.model.rest_pose();
+                let clip = v.get(1).filter(|c| !c.is_empty()).and_then(|c| m.clips.iter().find(|x| x.name.contains(*c)));
+                if let Some(c) = clip { c.clip.apply(&m.model, (c.clip.frames() - 1.0) * num(2).unwrap_or(0.5), &mut pose); }
+                println!("{k} {} | {} | {:?} | {:?}", lib.assets()[i].name, clip.map_or("-", |c| &c.name), m.variants, m.model.bounds(&pose));
+                if std::env::var("LOOK").is_ok() {
+                    for (i, x) in m.model.materials.iter().enumerate() { println!("  {} {:?} {:?} {:?} {:?}", x.name, x.alpha, x.color, pose.uv[i], x.texture.map(|t| &m.model.textures[t].name)); }
+                    for (x, v) in m.model.meshes.iter().zip(&pose.mesh_visible) { println!("  {} {} {v}", x.name, m.model.materials[x.material].name); }
+                }
+                r.set_model(Some(&m.model));
+                let opts = ViewOptions { background: [0.2, 0.22, 0.26], grid: false, ..Default::default() };
+                let mut camera = Camera::frame(m.model.bounds(&pose), 1.0);
+                camera.yaw = num(4).unwrap_or(camera.yaw);
+                camera.distance *= num(5).unwrap_or(1.0);
+                r.render(&m.model, &pose, &camera, &opts, [cell - 2; 2]);
+                image::imageops::replace(&mut out, &r.read_back()?, ((k % columns) as u32 * cell).into(), ((k / columns) as u32 * cell).into());
+            }
+            out.save(arg(2)?)?;
         }
         // textures <game> <every nth>: decodes textures, prints failures and formats
         "textures" => {
