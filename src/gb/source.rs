@@ -329,6 +329,9 @@ impl Source for GbSource {
     fn assets(&self) -> &[Asset] {
         &self.assets
     }
+    fn has_data(&self) -> bool {
+        true
+    }
     fn data(&self) -> Option<Arc<Dataset>> {
         Some(self.data.get_or_init(|| Arc::new(data::read(&self.rom, &self.maps))).clone())
     }

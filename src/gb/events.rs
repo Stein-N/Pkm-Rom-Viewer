@@ -37,7 +37,9 @@ pub fn read(rom: &Rom, maps: &Maps, index: &Index, out: &mut Dataset) {
         out.add("maps", format!("map/{}", map.key), names[i].clone(), value);
     }
     for (i, t) in maps.tilesets.iter().enumerate() {
-        out.add("tilesets", format!("tileset/{i}"), format!("Kacheln {i:02}"), walk.tileset(rom, t));
+        let mut value = walk.tileset(rom, t);
+        value["picture"] = json!(format!("tileset/{i}"));
+        out.add("tilesets", format!("tileset/{i}"), format!("Kacheln {i:02}"), value);
     }
     if rom.second { scripts.translate(rom, out) } else { scripts.finish(rom, out) }
 }
@@ -236,12 +238,12 @@ impl Walking {
 
     fn tileset(&self, rom: &Rom, set: &super::maps::Tileset) -> Value {
         if self.second {
-            return json!({"picture": Value::Null});
+            return json!({});
         }
         let mut free: Vec<u8> = Self::passable(rom, set.record).into_iter().collect();
         free.sort();
         let grass = rom.byte(set.record + 10).filter(|g| *g != 0xFF);
-        json!({"passable_tiles": free, "grass_tile": grass, "picture": Value::Null})
+        json!({"passable_tiles": free, "grass_tile": grass})
     }
 }
 

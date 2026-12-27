@@ -232,7 +232,7 @@ mod tests {
             v.set(ui.ctx(), "a".into(), vec![texture(256, [9, 9, 9, 0]), texture(8, [9, 9, 9, 100])], false);
             v.show(ui);
         });
-        assert_eq!((v.levels.len(), v.thumbs[0].size(), v.smooth), (3, [128, 128], true));
+        assert_eq!((v.levels.len(), v.thumbs[0].resolution(), v.smooth), (3, [128, 128], true));
         assert_eq!(v.look(&v.textures[0]).rgba[3], 255);
         assert_eq!(v.look(&v.textures[1]).rgba[3], 100);
     }

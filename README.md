@@ -52,6 +52,10 @@ claude mcp add --scope user pkm-rom-viewer -- "C:\Pfad\Pkm-Rom-Viewer.exe" --mcp
 | `asset_info` | Größe, Varianten, Texturen und Animationen eines Modells, Länge eines Sounds |
 | `preview_assets` | Bild eines Modells oder einer Textur, auf Wunsch in einer Animation, bis zu 25 auf einmal |
 | `export_assets` | Schreibt GLB, PNG und WAV und nennt die Pfade der Dateien |
+| `list_tables` | Tabellen der Spieldaten mit Anzahl und Feldern |
+| `search_data` | Pokémon, Attacken, Items, Trainer, Fundorte, Karten, Texte und Skripte, auch über das, worauf sie verweisen |
+| `read_data` | Ganze Datensätze nach ID, mit den Namen aller genannten IDs |
+| `export_data` | Schreibt die Spieldaten als JSON |
 
 - Ohne Angabe landen die Dateien in `Export/<Spielname>`. Der Agent kann mit `folder` jeden
   anderen Ordner nennen. Gleichnamige Dateien darin werden ersetzt.
@@ -401,6 +405,28 @@ aufeinander, zum Beispiel `"move": "move/33"`. Die IDs bleiben gleich, solange s
 ändert. Bilder und Sounds nennen ihren Pfad im Viewer (`pokemon/25/front`, `cry/25`,
 `music/2/ba`, `figure/3`, `map/24.4`). Texte stehen so da, wie sie in der ROM stehen, Pokémon haben
 zusätzlich ihren deutschen Namen in `german`. Was ein Spiel nicht kennt, fehlt oder ist `null`.
+
+Beim Export als JSON (UTF-8) entsteht dieser Ordner:
+
+| Datei | Inhalt |
+| --- | --- |
+| `index.json` | `format` (Version des Formats, zurzeit 1), `game`, `tables` mit Datei und Anzahl je Tabelle, `notes` mit allem, was nicht gelesen werden konnte |
+| `pokemon.json`, `moves.json`, … | eine Datei je Tabelle: `{"format": 1, "table": "pokemon", "records": {"pokemon/1": {…}, …}}` |
+| `maps/<Karte>.json` | eine Datei je Karte, das Objekt der Karte selbst |
+| `assets.json` | zu jedem Bild und Sound, den ein Datensatz nennt: `kind`, `group` und `name`. So heißen Ordner und Datei beim Export der Texturen und Sounds |
+
+In Godot genügt das zum Laden:
+
+```gdscript
+func load_records(file: String) -> Dictionary:
+    return JSON.parse_string(FileAccess.get_file_as_string(file))["records"]
+
+var pokemon := load_records("res://daten/pokemon.json")
+var moves := load_records("res://daten/moves.json")
+print(moves[pokemon["pokemon/25"]["level_moves"][0]["move"]]["name"])  # THUNDERSHOCK
+```
+
+Felder wie `picture`, `pictures`, `sprite`, `cry` und `music` nennen immer ein Bild oder einen Sound.
 
 | Tabelle | ID | Wichtige Felder |
 | --- | --- | --- |

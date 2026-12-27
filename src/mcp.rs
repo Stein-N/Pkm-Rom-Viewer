@@ -24,6 +24,7 @@ const VERSION_KEY: &str = "io.modelcontextprotocol/protocolVersion";
 
 const INSTRUCTIONS: &str = "Reads models, textures, animations and sounds from the user's own Pokémon game dumps and exports them as GLB, PNG and WAV. \
 Typical order: list_games, search_assets (names are mostly German, internal names are in `path`), preview_assets to look at candidates, export_assets. \
+Older games also have their data: search_data and read_data for values, trainers, encounters, maps, texts and scripts, export_data for JSON files. \
 Do not write own code to read the game files, these tools already do that.";
 
 type Running = Mutex<HashMap<String, Arc<AtomicBool>>>;

@@ -5,8 +5,14 @@
 //! `map/24.4`. Records refer to each other by these ids. The README describes
 //! the fields, `check` makes sure that no reference leads nowhere.
 
+pub mod export;
+pub mod table;
+pub mod words;
+
+use rayon::prelude::*;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::OnceLock;
 
 /// Order and German names of all tables
 pub const TABLES: [(&str, &str); 11] = [
@@ -37,6 +43,9 @@ pub struct Dataset {
     index: HashMap<String, (&'static str, usize)>,
     /// What could not be read, for the user
     pub notes: Vec<String>,
+    /// Name and content of every record in lower case, as soon as somebody
+    /// searches
+    words: OnceLock<HashMap<&'static str, Vec<(String, String)>>>,
 }
 
 /// Signs in the grid of a map, one for each field a person can stand on
@@ -92,6 +101,7 @@ impl Dataset {
         let list = self.tables.entry(table).or_default();
         self.index.insert(id.clone(), (table, list.len()));
         list.push(Record { id, name, value });
+        self.words = OnceLock::new();
     }
 
     pub fn is_empty(&self) -> bool {
@@ -113,22 +123,58 @@ impl Dataset {
     }
 
     pub fn get_mut(&mut self, id: &str) -> Option<&mut Record> {
+        self.words = OnceLock::new();
         let (table, i) = self.index.get(id)?;
         self.tables.get_mut(table)?.get_mut(*i)
     }
 
-    /// Records whose name, id or content has all words
+    /// Records with all words in name, id, texts and the names of what they
+    /// refer to. Matches in the name come first.
     pub fn search(&self, table: Option<&str>, query: &str) -> Vec<&Record> {
-        let words: Vec<String> = query.to_lowercase().split_whitespace().map(str::to_owned).collect();
-        let fits = |r: &&Record| {
-            let mut hay = format!("{} {}", r.name, r.id).to_lowercase();
-            if words.iter().all(|w| hay.contains(w)) {
-                return true;
-            }
-            hay += &r.value.to_string().to_lowercase();
-            words.iter().all(|w| hay.contains(w))
+        let tables = self.tables().filter(|t| table.is_none_or(|w| w == t.0));
+        let mut found: Vec<(bool, &Record)> =
+            tables.flat_map(|t| self.find(t.0, query).into_iter().map(|(i, name)| (!name, &t.2[i]))).collect();
+        found.sort_by_key(|f| f.0);
+        found.into_iter().map(|f| f.1).collect()
+    }
+
+    /// Positions of the matches in a table, and whether the name matches
+    pub fn find(&self, table: &str, query: &str) -> Vec<(usize, bool)> {
+        let query = query.to_lowercase();
+        let words: Vec<&str> = query.split_whitespace().collect();
+        let list = self.words.get_or_init(|| self.collect_words()).get(table);
+        let fits = |(i, (name, all)): (usize, &(String, String))| {
+            let in_name = words.iter().all(|w| name.contains(w));
+            (in_name || words.iter().all(|w| name.contains(w) || all.contains(w))).then_some((i, in_name))
         };
-        self.tables().filter(|t| table.is_none_or(|w| w == t.0)).flat_map(|t| t.2).filter(fits).collect()
+        list.into_iter().flatten().enumerate().filter_map(fits).collect()
+    }
+
+    fn collect_words(&self) -> HashMap<&'static str, Vec<(String, String)>> {
+        let words = |r: &Record| {
+            let mut all = String::new();
+            self.gather("", &r.value, &mut all);
+            (format!("{} {} {}", r.name, r.id, r.value["german"].as_str().unwrap_or_default()).to_lowercase(), all.to_lowercase())
+        };
+        self.tables.iter().map(|(t, list)| (*t, list.par_iter().map(words).collect())).collect()
+    }
+
+    fn gather(&self, key: &str, v: &Value, out: &mut String) {
+        match v {
+            Value::String(s) => {
+                // Lines end anywhere in the middle of a sentence.
+                *out += &s.replace('\n', " ");
+                if let Some(r) = self.get(s).filter(|_| is_id(s)) {
+                    *out += &format!(" {} {}", r.name, r.value["german"].as_str().unwrap_or_default());
+                }
+                out.push(' ');
+            }
+            // Other numbers would match nearly every search.
+            Value::Number(n) if key.contains("event") || key == "flag" => *out += &format!("{key}={n} "),
+            Value::Array(l) => l.iter().for_each(|v| self.gather(key, v, out)),
+            Value::Object(m) => m.iter().filter(|(k, _)| *k != "fields").for_each(|(k, v)| self.gather(k, v, out)),
+            _ => {}
+        }
     }
 
     /// References to something that does not exist: from, to. `known` are the
@@ -194,7 +240,11 @@ mod tests {
         assert_eq!(d.get("move/1").map(|r| r.value["name"].clone()), Some(json!("POUND")));
         let ids = |table, q: &str| d.search(table, q).iter().map(|r| r.id.clone()).collect::<Vec<_>>();
         assert_eq!((ids(None, "bisasam"), ids(Some("moves"), "bisasam")), (vec!["pokemon/1".to_owned()], vec![]));
-        assert_eq!(d.tables().map(|t| t.1).collect::<Vec<_>>(), ["Pokémon", "Attacken"]);
+        // Whoever refers to it is found as well, but after it.
+        d.add("trainers", "trainer/1/1", "FALKNER", json!({"party": [{"pokemon": "pokemon/1"}]}));
+        let ids = |table, q: &str| d.search(table, q).iter().map(|r| r.id.clone()).collect::<Vec<_>>();
+        assert_eq!(ids(None, "bisasam"), ["pokemon/1", "trainer/1/1"]);
+        assert_eq!(d.tables().map(|t| t.1).collect::<Vec<_>>(), ["Pokémon", "Attacken", "Trainer"]);
     }
 
     #[test]

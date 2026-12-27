@@ -1136,6 +1136,12 @@ fn main() -> Result<()> {
                 },
             }
         }
+        // data-export <game> <folder>: all data as JSON files
+        "data-export" => {
+            let lib = library::open(Path::new(arg(1)?))?;
+            let d = lib.data().context("no data")?;
+            println!("{} files", pkm_rom_viewer::gamedata::export::export(&d, &lib.title(), lib.assets(), None, Path::new(arg(2)?))?.len());
+        }
         // lengths <game> <group> <every nth>: seconds of the sounds of a group
         "lengths" => {
             use rayon::prelude::*;
