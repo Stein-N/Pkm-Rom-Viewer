@@ -20,10 +20,15 @@ pub enum Place {
 
 pub struct Recording {
     pub id: u32,
-    /// Name of the shortest event or of the state of the music that plays it
-    pub name: Option<String>,
-    pub music: bool,
+    pub label: Option<Label>,
     place: Place,
+}
+
+#[cfg(test)]
+impl Recording {
+    pub fn named(name: &str, music: bool) -> Self {
+        Self { id: 1, label: Some(Label { name: name.into(), music, old: false }), place: Place::File(PathBuf::new()) }
+    }
 }
 
 #[derive(Default)]
@@ -92,7 +97,7 @@ struct Links {
 }
 
 impl Links {
-    fn read(d: &[u8], names: &HashMap<u32, String>) -> Self {
+    fn read(d: &[u8], names: &Names) -> Self {
         let mut out = Self::default();
         let list = objects(d);
         let known: HashSet<u32> = list.iter().filter(|o| (SEGMENT..=PLAYLIST).contains(&o.kind)).map(|o| o.id).collect();
@@ -103,7 +108,7 @@ impl Links {
         out
     }
 
-    fn add(&mut self, o: &Object, known: &HashSet<u32>, names: &HashMap<u32, String>) -> Result<()> {
+    fn add(&mut self, o: &Object, known: &HashSet<u32>, names: &Names) -> Result<()> {
         let d = o.body;
         match o.kind {
             EVENT => {
@@ -133,25 +138,46 @@ impl Links {
                 self.music.insert(o.id);
                 let above = parent(d, 1)?;
                 self.below.entry(above).or_default().push(o.id);
-                // The lists of tracks and states stand somewhere behind.
-                for (i, w) in d.windows(4).enumerate() {
-                    let id = u32::from_le_bytes([w[0], w[1], w[2], w[3]]);
-                    if id == above || id == o.id || !known.contains(&id) {
-                        continue;
-                    }
-                    if o.kind == SEGMENT {
-                        self.below.entry(o.id).or_default().push(id);
-                    } else if o.kind == SWITCH && i >= 4 {
-                        let state = d.u32_at(i - 4)?;
-                        if names.contains_key(&state) {
-                            self.states.push((state, id));
-                        }
-                    }
+                if o.kind == SEGMENT {
+                    // The list of tracks stands somewhere behind.
+                    let ids = d.windows(4).map(|w| u32::from_le_bytes([w[0], w[1], w[2], w[3]]));
+                    let tracks = ids.filter(|id| *id != above && *id != o.id && known.contains(id));
+                    self.below.entry(o.id).or_default().extend(tracks);
+                } else if o.kind == SWITCH {
+                    self.choices(d, known, names);
                 }
             }
             _ => {}
         }
         Ok(())
+    }
+
+    /// The tree of states at the end of an object that chooses music
+    fn choices(&mut self, d: &[u8], known: &HashSet<u32>, names: &Names) {
+        const NODE: usize = 12;
+        // Its size stands in front, together with one more byte.
+        let fits = |at: &usize| {
+            let rest = d.len() - at - 5;
+            rest.is_multiple_of(NODE) && rest > 0 && d.u32_at(*at).is_ok_and(|n| n as usize == rest)
+        };
+        let Some(start) = (0..d.len().saturating_sub(5)).find(fits) else { return };
+        let nodes = d[start + 5..].as_chunks::<NODE>().0;
+        let mut stack: Vec<(usize, Vec<u32>)> = vec![(0, Vec::new())];
+        let mut left = 100 * nodes.len();
+        while let Some((i, mut path)) = stack.pop().filter(|_| left > 0) {
+            left -= 1;
+            let Some(node) = nodes.get(i) else { continue };
+            let word = |k: usize| u32::from_le_bytes([node[k], node[k + 1], node[k + 2], node[k + 3]]);
+            path.extend(Some(word(0)).filter(|s| names.all.contains_key(s)));
+            let target = word(4);
+            if known.contains(&target) {
+                self.states.extend(path.iter().map(|s| (*s, target)));
+            } else if path.len() < 8 {
+                // Index and number of the nodes below
+                let (first, count) = ((target & 0xFFFF) as usize, (target >> 16) as usize);
+                stack.extend((first..first + count).filter(|n| *n > i).map(|n| (n, path.clone())));
+            }
+        }
     }
 
     fn join(mut self, other: Self) -> Self {
@@ -180,30 +206,34 @@ impl Links {
         (out, music)
     }
 
-    /// Shortest name for every recording
-    fn names(&self, names: &HashMap<u32, String>) -> HashMap<u32, (String, bool)> {
-        let mut found: HashMap<u32, (String, bool)> = HashMap::new();
-        let mut note = |id: u32, name: &str, music: bool| {
-            let better = |old: &(String, bool)| (!old.1, old.0.len(), old.0.as_str()) > (!music, name.len(), name);
-            if found.get(&id).is_none_or(better) {
-                found.insert(id, (name.to_owned(), music));
+    /// The best name for every recording: the one that stands for the fewest,
+    /// and the shortest of them
+    fn names(&self, names: &Names) -> HashMap<u32, Label> {
+        type Rank = (bool, usize, usize);
+        let mut found: HashMap<u32, (Rank, Label)> = HashMap::new();
+        let mut note = |list: &BTreeSet<u32>, name: &str, music: bool, vague: bool| {
+            for id in list {
+                let rank = (vague, list.len(), name.len());
+                if found.get(id).is_none_or(|(r, l)| (rank, name) < (*r, l.name.as_str())) {
+                    found.insert(*id, (rank, Label { name: name.to_owned(), music, old: false }));
+                }
             }
         };
-        // A piece of music that several states play belongs to the first one.
-        let mut places: BTreeMap<u32, &str> = BTreeMap::new();
+        let mut old = BTreeSet::new();
         for (state, id) in &self.states {
-            let name = names[state].as_str();
-            let best = places.entry(*id).or_insert(name);
-            if (name.len(), name) < (best.len(), best) {
-                *best = name;
+            let list = self.reach(*id).0;
+            let name = names.all[state].as_str();
+            match name {
+                // The player can switch to the music of the first version.
+                "DS_ON" => old.extend(list),
+                "DS_OFF" => {}
+                // Only some states choose a piece, others change its mood.
+                _ => note(&list, name, true, !names.pieces.contains(state)),
             }
-        }
-        for (id, name) in places {
-            self.reach(id).0.into_iter().for_each(|r| note(r, name, true));
         }
         let mut open: Vec<(u32, &str)> = Vec::new();
         for (event, actions) in &self.events {
-            let Some(name) = names.get(event) else { continue };
+            let Some(name) = names.all.get(event) else { continue };
             open.extend(actions.iter().filter_map(|a| self.actions.get(a)).map(|target| (*target, name.as_str())));
         }
         open.sort_by_key(|(id, name)| (*id, name.len(), *name));
@@ -211,23 +241,49 @@ impl Links {
         open.dedup_by_key(|o| o.0);
         for (target, name) in open {
             let (list, music) = self.reach(target);
-            // An event for all music says nothing about a piece.
-            if !(music && list.len() > 40) {
-                list.into_iter().for_each(|r| note(r, name, music));
-            }
+            note(&list, name, music, music && list.len() > 4);
         }
-        found
+        found.into_iter().map(|(id, (_, l))| (id, Label { old: old.contains(&id), ..l })).collect()
     }
 }
 
+/// What a recording is played for
+#[derive(Clone, Debug, PartialEq)]
+pub struct Label {
+    /// Name of an event or of a state of the music
+    pub name: String,
+    pub music: bool,
+    /// Music as it was in the game for the DS
+    pub old: bool,
+}
+
+#[derive(Default)]
+struct Names {
+    all: HashMap<u32, String>,
+    /// States that stand for a piece of music
+    pieces: HashSet<u32>,
+}
+
 /// Names by number from a header for programmers
-fn header(text: &str) -> HashMap<u32, String> {
-    let line = |l: &str| {
-        let (name, id) = l.trim().strip_prefix("static const AkUniqueID ")?.split_once(" = ")?;
-        let id = id.trim_end_matches(';').trim_end_matches('U').parse().ok()?;
-        (!["GROUP", "NONE"].contains(&name)).then(|| (id, name.to_owned()))
-    };
-    text.lines().filter_map(line).collect()
+fn header(text: &str) -> Names {
+    let mut out = Names::default();
+    let mut music = false;
+    for line in text.lines().map(str::trim) {
+        if let Some(name) = line.strip_prefix("namespace ") {
+            // States stand in a space of their own inside of their group.
+            music = name.starts_with("BGM_") || music && name == "STATE";
+        }
+        let entry = || line.strip_prefix("static const AkUniqueID ")?.split_once(" = ");
+        let Some((name, id)) = entry() else { continue };
+        let Ok(id) = id.trim_end_matches(';').trim_end_matches('U').parse() else { continue };
+        if !["GROUP", "NONE"].contains(&name) {
+            out.all.insert(id, name.to_owned());
+            if music {
+                out.pieces.insert(id);
+            }
+        }
+    }
+    out
 }
 
 impl Sounds {
@@ -258,10 +314,7 @@ impl Sounds {
                 places.insert(id, Place::File(p));
             }
         }
-        let list = places.into_iter().map(|(id, place)| {
-            let (name, music) = found.remove(&id).map_or((None, false), |(n, m)| (Some(n), m));
-            Recording { id, name, music, place }
-        });
+        let list = places.into_iter().map(|(id, place)| Recording { id, label: found.remove(&id), place });
         Self { list: list.collect(), banks }
     }
 
@@ -302,14 +355,16 @@ mod tests {
 
     #[test]
     fn events_name_the_recordings_below_them() {
-        let text = "x\n static const AkUniqueID PLAY_CRY = 1U;\nstatic const AkUniqueID PLAY_CRY_LOUD = 2U;\nstatic const AkUniqueID C01 = 3U;\nstatic const AkUniqueID GROUP = 4U;";
+        let text = "x\n static const AkUniqueID PLAY_CRY = 1U;\nstatic const AkUniqueID PLAY_CRY_LOUD = 2U;\nnamespace BGM_FIELD\n{\nnamespace STATE\nstatic const AkUniqueID C01 = 3U;\nstatic const AkUniqueID GROUP = 4U;";
         let names = header(text);
-        assert_eq!(names.len(), 3);
+        assert_eq!((names.all.len(), names.pieces.len()), (3, 1));
         let play = |target: u32| [vec![3, 4], target.to_le_bytes().to_vec(), vec![0; 8]].concat();
         let event = |action: u32| [vec![1], action.to_le_bytes().to_vec()].concat();
         let track = [vec![0, 1, 0, 0, 0, 1, 0, 4, 0, 0], 700u32.to_le_bytes().to_vec(), vec![0; 5]].concat();
         let segment = [vec![0], base(40), 41u32.to_le_bytes().to_vec()].concat();
-        let switch = [vec![0], base(0), 3u32.to_le_bytes().to_vec(), 42u32.to_le_bytes().to_vec()].concat();
+        // The first node leads to the second one.
+        let node = |state: u32, target: u32| [state.to_le_bytes().to_vec(), target.to_le_bytes().to_vec(), vec![0; 4]].concat();
+        let switch = [vec![0], base(0), vec![9; 7], 24u32.to_le_bytes().to_vec(), vec![0], node(0, 0x1_0001), node(3, 42)].concat();
         let list = [
             object(SOUND, 10, &sound(500, 20)),
             object(SOUND, 11, &sound(501, 20)),
@@ -328,9 +383,10 @@ mod tests {
         bank.extend(10u32.to_le_bytes());
         bank.extend(list);
         let found = Links::read(&bank, &names).names(&names);
-        assert_eq!(found[&500], ("PLAY_CRY".to_owned(), false));
-        assert_eq!(found[&501], ("PLAY_CRY_LOUD".to_owned(), false));
-        assert_eq!(found[&700], ("C01".to_owned(), true));
+        let label = |id: u32| (found[&id].name.as_str(), found[&id].music);
+        assert_eq!(label(500), ("PLAY_CRY", false));
+        assert_eq!(label(501), ("PLAY_CRY_LOUD", false));
+        assert_eq!(label(700), ("C01", true));
         // Damaged banks have no names.
         assert!(Links::read(&bank[..40], &names).names(&names).is_empty());
     }

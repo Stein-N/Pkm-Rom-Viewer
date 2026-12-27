@@ -438,3 +438,55 @@ pub fn finish(files: &Files, plans: Vec<Planned>) -> (Vec<Material>, Vec<Texture
     });
     (materials.collect(), textures)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn picture(width: u32, pixels: &[[u8; 4]]) -> Texture {
+        Texture { width, height: pixels.len() as u32 / width, rgba: pixels.concat(), ..Default::default() }
+    }
+
+    #[test]
+    fn masks_color_parts_of_characters() {
+        let mut t = picture(2, &[[255; 4], [200, 200, 200, 7]]);
+        let mask = picture(2, &[[255, 0, 0, 255], [0, 0, 0, 255]]);
+        dye(&mut t, &mask, &[[1.0, 0.5, 0.0], [0.0; 3], [0.0; 3]]);
+        assert_eq!(t.rgba, [255, 128, 0, 255, 200, 200, 200, 7]);
+    }
+
+    #[test]
+    fn pictures_are_repeated_like_the_game_does() {
+        let t = picture(2, &[[1; 4], [2; 4], [3; 4], [4; 4]]);
+        let first = |t: &Texture| t.rgba.iter().step_by(4).copied().collect::<Vec<_>>();
+        let twice = repeat(&t, [Wrap::Mirror, Wrap::Mirror], [2, 2]);
+        assert_eq!((twice.width, twice.height), (4, 4));
+        // The original lies at the lower left.
+        assert_eq!(first(&twice), [3, 4, 4, 3, 1, 2, 2, 1, 1, 2, 2, 1, 3, 4, 4, 3]);
+        assert_eq!(first(&repeat(&t, [Wrap::Repeat, Wrap::Clamp], [2, 1])), [1, 2, 1, 2, 3, 4, 3, 4]);
+    }
+
+    #[test]
+    fn light_covers_as_much_as_it_shines() {
+        let mut t = picture(2, &[[0, 0, 0, 255], [100, 50, 0, 255]]);
+        light(&mut t);
+        assert_eq!(t.rgba, [0, 0, 0, 0, 255, 127, 0, 100]);
+        let mut t = picture(1, &[[200; 4], [0; 4]]);
+        burn(&mut t, None, &[[1.0, 0.0, 0.0], [1.0, 1.0, 0.0]]);
+        assert_eq!(t.rgba, [255, 0, 0, 200, 255, 127, 0, 0]);
+    }
+
+    #[test]
+    fn normals_only_stay_where_they_fit() {
+        let at = At { file: 0, id: 1 };
+        let plan = |uv| Planned { color: Some(Recipe::Plain(at)), normals: Some(at), uv, ..Planned::plain() };
+        let mut p = plan(([2.0, 1.0], [0.0; 2]));
+        p.align(false);
+        assert_eq!((p.color, p.uv, p.normals), (Some(Recipe::Repeated(at, [2, 1])), ([1.0; 2], [0.0; 2]), Some(at)));
+        for (uv, moves) in [(([2.0, 1.0], [-0.5, 0.0]), false), (([1.0; 2], [0.0; 2]), true)] {
+            let mut p = plan(uv);
+            p.align(moves);
+            assert_eq!((p.color, p.normals), (Some(Recipe::Plain(at)), None));
+        }
+    }
+}

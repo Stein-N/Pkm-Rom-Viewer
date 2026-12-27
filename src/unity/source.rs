@@ -361,21 +361,22 @@ fn places(spots: &[Spot], names: &Names) -> Vec<Entry> {
 
 /// Category and name of a recording by the event that plays it
 fn describe(names: &Names, r: &Recording) -> (&'static str, String) {
-    let Some(name) = &r.name else { return ("Weitere Töne", format!("{}", r.id)) };
-    let plain = name.strip_prefix("PLAY_").unwrap_or(name);
+    let Some(label) = &r.label else { return ("Weitere Töne", format!("{}", r.id)) };
+    let plain = label.name.strip_prefix("PLAY_").unwrap_or(&label.name);
     let being = |number: &str| {
         let n = number.parse().ok()?;
         Some(format!("{n:04} {}", names.species(n)?))
     };
-    if r.music {
+    if label.music {
         let (zone, rest) = plain.split_once('_').unwrap_or((plain, ""));
         let time = match rest {
             "DAY" => " · Tag",
             "NIGHT" => " · Nacht",
             _ => "",
         };
-        let place = names.place(&plain.to_lowercase()).or_else(|| names.place(zone));
-        return ("Musik", place.map_or(plain.to_owned(), |p| format!("{p}{time} · {plain}")));
+        let place = names.place(&plain.to_lowercase()).or_else(|| names.place(zone)).or(labels::music(zone));
+        let old = if label.old { " · DS" } else { "" };
+        return ("Musik", place.map_or(format!("{plain}{old}"), |p| format!("{p}{time}{old} · {plain}")));
     }
     if let Some(voice) = plain.strip_prefix("PV_") {
         let voice = voice.trim_start_matches("BTL_").trim_start_matches("EV_");
@@ -477,5 +478,170 @@ impl UnitySource {
             Place::Picture(bundle, id) => Ok(vec![gallery::load(&self.library, &self.sheets, bundle, *id)?]),
             _ => bail!("Keine Textur"),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::anim::tests::moving;
+    use super::super::bundle::tests::wrap;
+    use super::super::serialized::tests::{pack, thing};
+    use super::super::value::Value;
+    use super::*;
+    use crate::scene::Alpha;
+    use Value::{Int, List, Text};
+
+    fn text(s: &str) -> Value {
+        Text(s.into())
+    }
+    fn pointer(file: i64, id: i64) -> Value {
+        thing(vec![("m_FileID", Int(file)), ("m_PathID", Int(id))])
+    }
+    fn vector(v: &[f32]) -> Value {
+        thing(["x", "y", "z", "w"].into_iter().zip(v).map(|(k, v)| (k, Value::Float(*v))).collect())
+    }
+    fn pair(name: &str, v: Value) -> Value {
+        thing(vec![("first", text(name)), ("second", v)])
+    }
+
+    fn listing(entries: &[(&str, i64)], others: &[&str]) -> (i64, i32, Value) {
+        let entry = |e: &(&str, i64)| pair(e.0, thing(vec![("asset", pointer(0, e.1))]));
+        let others = others.iter().map(|o| text(o)).collect();
+        (1, class::BUNDLE, thing(vec![("m_Container", List(entries.iter().map(entry).collect())), ("m_Dependencies", List(others))]))
+    }
+
+    fn object(name: &str, parts: &[i64]) -> Value {
+        let parts = parts.iter().map(|p| thing(vec![("component", pointer(0, *p))])).collect();
+        thing(vec![("m_Name", text(name)), ("m_IsActive", Int(1)), ("m_Component", List(parts))])
+    }
+
+    fn transform(owner: i64, children: &[i64], at: [f32; 3]) -> Value {
+        thing(vec![
+            ("m_GameObject", pointer(0, owner)),
+            ("m_LocalRotation", vector(&[0.0, 0.0, 0.0, 1.0])),
+            ("m_LocalPosition", vector(&at)),
+            ("m_LocalScale", vector(&[1.0; 3])),
+            ("m_Children", List(children.iter().map(|c| pointer(0, *c)).collect())),
+        ])
+    }
+
+    /// A triangle that hangs on the second object
+    fn mesh() -> Value {
+        let corners = [[1.0f32, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+        let data = corners.iter().flat_map(|c| c.iter().chain(&[0.25, 0.75]).flat_map(|v| v.to_le_bytes()).collect::<Vec<_>>()).collect();
+        let channel = |offset: i64, count: i64| thing(vec![("stream", Int(0)), ("offset", Int(offset)), ("format", Int(0)), ("dimension", Int(count))]);
+        let none = || channel(0, 0);
+        let part = thing(vec![("firstByte", Int(0)), ("indexCount", Int(3)), ("topology", Int(0)), ("baseVertex", Int(0))]);
+        thing(vec![
+            ("m_Name", text("mesh")),
+            ("m_SubMeshes", List(vec![part])),
+            ("m_IndexBuffer", Value::Bytes(vec![0, 0, 1, 0, 2, 0])),
+            ("m_IndexFormat", Int(0)),
+            ("m_VertexData", thing(vec![
+                ("m_VertexCount", Int(3)),
+                ("m_Channels", List(vec![channel(0, 3), none(), none(), none(), channel(12, 2)])),
+                ("m_DataSize", Value::Bytes(data)),
+            ])),
+        ])
+    }
+
+    fn material(color: Value) -> Value {
+        let slot = thing(vec![("m_Texture", color), ("m_Scale", vector(&[1.0, 1.0])), ("m_Offset", vector(&[0.0, 0.0]))]);
+        let props = thing(vec![
+            ("m_TexEnvs", List(vec![pair("_Col0Tex", slot)])),
+            ("m_Floats", List(vec![pair("_CullMode", Value::Float(2.0))])),
+            ("m_Colors", List(Vec::new())),
+        ]);
+        thing(vec![("m_Name", text("skin")), ("m_ShaderKeywords", text("")), ("m_SavedProperties", props)])
+    }
+
+    fn picture(name: &str, color: [u8; 4]) -> Value {
+        thing(vec![
+            ("m_Name", text(name)),
+            ("m_Width", Int(1)),
+            ("m_Height", Int(2)),
+            ("m_TextureFormat", Int(4)),
+            ("m_TextureSettings", thing(vec![("m_WrapU", Int(1)), ("m_WrapV", Int(0))])),
+            ("image data", Value::Bytes([color, [1, 2, 3, 0]].concat())),
+        ])
+    }
+
+    fn write(dir: &Path, path: &str, node: &str, objects: &[(i64, i32, Value)], others: &[&str]) {
+        let path = dir.join("romfs/Data/StreamingAssets/AssetAssistant").join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, wrap(&[(node, &pack(objects, others))])).unwrap();
+    }
+
+    /// Object 10 with object 20 below it, which has the mesh
+    fn being(color: i64) -> Vec<(i64, i32, Value)> {
+        let clips = thing(vec![("_animationPlayer", thing(vec![("_clips", List(vec![pointer(0, 30), pointer(0, 0)]))]))]);
+        vec![
+            listing(&[("assets/pm.prefab", 10)], &["pokemons/common/pm0025_00"]),
+            (10, class::GAME_OBJECT, object("pm0025", &[11, 12])),
+            (11, class::TRANSFORM, transform(10, &[21], [5.0, 0.0, 0.0])),
+            (12, class::BEHAVIOUR, clips),
+            (20, class::GAME_OBJECT, object("Tail", &[21, 22, 23])),
+            (21, class::TRANSFORM, transform(20, &[], [0.0, 1.0, 0.0])),
+            (22, class::MESH_FILTER, thing(vec![("m_Mesh", pointer(0, 40))])),
+            (23, class::MESH_RENDERER, thing(vec![("m_Enabled", Int(1)), ("m_Materials", List(vec![pointer(0, 41)]))])),
+            (30, class::CLIP, moving("Tail")),
+            (40, class::MESH, mesh()),
+            (41, class::MATERIAL, material(pointer(1, color))),
+        ]
+    }
+
+    #[test]
+    fn a_small_game_is_read() {
+        let dir = std::env::temp_dir().join(format!("pkm-unity-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        write(&dir, "Pokemon Database/pokemons/battle/pm0025_00_00", "CAB-1", &being(50), &["CAB-2"]);
+        write(&dir, "Pokemon Database/pokemons/battle/pm0025_00_01", "CAB-3", &being(51), &["CAB-2"]);
+        let colors = [listing(&[], &[]), (50, class::TEXTURE, picture("col", [255, 200, 0, 0])), (51, class::TEXTURE, picture("rare", [9, 9, 9, 0]))];
+        write(&dir, "Pokemon Database/pokemons/common/pm0025_00", "CAB-2", &colors, &[]);
+        let icon = [listing(&[("assets/textures_mass/item/item_0001.png", 7)], &[]), (7, class::TEXTURE, picture("item_0001", [1; 4]))];
+        write(&dir, "UIs/textures/common", "CAB-4", &icon, &[]);
+        let entry = |label: &str, word: &str| thing(vec![("labelName", text(label)), ("wordDataArray", List(vec![thing(vec![("eventID", Int(7)), ("str", text(word))])]))]);
+        let table = |list: Vec<Value>| thing(vec![("labelDataArray", List(list))]);
+        let words = [
+            listing(&[("assets/german_ss_monsname.asset", 2), ("assets/german_ss_itemname.asset", 3)], &[]),
+            (2, class::BEHAVIOUR, table(vec![entry("MONSNAME_025", "Pikachu")])),
+            (3, class::BEHAVIOUR, table(vec![entry("ITEMNAME_001", "Meisterball")])),
+        ];
+        write(&dir, "Message/german", "CAB-5", &words, &[]);
+        let catalog = thing(vec![("MonsNo", Int(25)), ("FormNo", Int(0)), ("Sex", Int(0)), ("AssetBundleName", text("pm0025_00_00"))]);
+        let info = [listing(&[("assets/pokemoninfo.asset", 2)], &[]), (2, class::BEHAVIOUR, thing(vec![("Catalog", List(vec![catalog]))]))];
+        write(&dir, "Dpr/masterdatas", "CAB-6", &info, &[]);
+
+        let s = UnitySource::open(&dir).unwrap();
+        let list: Vec<_> = s.assets().iter().map(|a| (a.kind, a.group.as_str(), a.name.as_str())).collect();
+        assert_eq!(list, [(Kind::Model, "Pokémon", "0025 Pikachu"), (Kind::Texture, "Items", "0001 Meisterball"), (Kind::Texture, "Modell · Pokémon", "0025 Pikachu")]);
+        let l = s.load_model(0, 0).unwrap();
+        assert_eq!((l.variants.len(), l.clips.len(), l.model.meshes.len(), &l.model.joint_names), (2, 1, 1, &vec!["pm0025".to_owned(), "Tail".to_owned()]));
+        // The picture is turned over, solid materials ignore its alpha.
+        assert_eq!((l.model.materials[0].alpha, &l.model.textures[0].rgba), (Alpha::Opaque, &vec![1, 2, 3, 255, 255, 200, 0, 255]));
+        assert_eq!(l.model.vertices[0].uv, [0.25, 0.25]);
+        let mut pose = l.model.rest_pose();
+        let (low, high) = l.model.bounds(&pose);
+        assert_eq!((low.to_array(), high.to_array()), ([-1.0, 1.0, 0.0], [0.0, 2.0, 1.0]));
+        l.clips[0].clip.apply(&l.model, 5.0, &mut pose);
+        assert_eq!(pose.joints[1].trans.to_array(), [-0.5, 6.0, 9.0]);
+        assert_eq!(s.load_model(0, 1).unwrap().model.textures[0].rgba[4..7], [9, 9, 9]);
+        assert_eq!((s.load_textures(1).unwrap().len(), s.load_textures(2).unwrap().len(), s.load_textures(0).is_err()), (1, 2, true));
+        assert!(crate::export::glb(&l, "Pikachu", s.unit()).unwrap().glb.starts_with(b"glTF"));
+        drop(s);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn sounds_are_sorted_by_their_event() {
+        let label = |name: &str, music: bool| {
+            let r = Recording::named(name, music);
+            describe(&Names::default(), &r)
+        };
+        assert_eq!(label("PLAY_PV_025_00_00", false), ("Pokémon-Rufe", "PV_025_00_00".into()));
+        assert_eq!(label("UI_COMMON_DECIDE", false), ("Effekte · Menü", "UI_COMMON_DECIDE".into()));
+        assert_eq!(label("PC_DAY", true), ("Musik", "Pokémon-Center · Tag · PC_DAY".into()));
+        assert_eq!(label("PLAY_025_WALK", false).0, "Pokémon-Geräusche");
+        assert_eq!((effect("ew053_hit"), effect("ef_b_ball_open"), effect("es5")), ("ew053".into(), "ef_b_ball".into(), "es5".into()));
     }
 }

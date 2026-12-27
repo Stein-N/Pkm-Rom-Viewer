@@ -315,7 +315,8 @@ fn main() -> Result<()> {
             for a in lib.assets() {
                 let g = groups.entry((a.kind, a.group.clone())).or_default();
                 g.0 += 1;
-                if g.1.len() < 4 { g.1.push(a.name.clone()); }
+                // ALL: every name instead of the first ones
+                if g.1.len() < 4 || std::env::var("ALL").is_ok() { g.1.push(a.name.clone()); }
             }
             for ((k, g), (n, ex)) in groups { println!("{k:?} {g}: {n} {ex:?}"); }
         }

@@ -191,3 +191,134 @@ impl Serialized {
         tree.read(self.data.sub(o.start, o.len)?).with_context(|| format!("object {} of class {}", o.id, o.class))
     }
 }
+
+#[cfg(test)]
+pub(super) mod tests {
+    use super::*;
+
+    /// Fields that describe a value, and its data
+    fn describe(v: &Value, name: &str, level: u8, nodes: &mut Vec<u8>, names: &mut Vec<u8>, data: &mut Vec<u8>) {
+        let mut node = |level: u8, kind: &str, name: &str, array: bool, align: bool, nodes: &mut Vec<u8>| {
+            let mut place = |s: &str| {
+                let at = names.len() as u32;
+                names.extend(s.bytes().chain([0]));
+                at
+            };
+            let (kind, name) = (place(kind), place(name));
+            nodes.extend([1, 0, level, array as u8]);
+            nodes.extend([kind, name, 0, 0, if align { 0x4000 } else { 0 }, 0, 0].iter().flat_map(|n| n.to_le_bytes()));
+        };
+        let fill = |data: &mut Vec<u8>| data.resize(data.len().next_multiple_of(4), 0);
+        let mut array = |kind: &str, count: usize, bytes: Vec<u8>, nodes: &mut Vec<u8>, data: &mut Vec<u8>| {
+            node(level, if kind == "char" { "string" } else { "vector" }, name, false, false, nodes);
+            node(level + 1, "Array", "Array", true, true, nodes);
+            node(level + 2, "int", "size", false, false, nodes);
+            if !kind.is_empty() {
+                node(level + 2, kind, "data", false, false, nodes);
+            }
+            data.extend((count as u32).to_le_bytes());
+            data.extend(bytes);
+            fill(data);
+        };
+        match v {
+            Value::Text(t) => array("char", t.len(), t.clone().into_bytes(), nodes, data),
+            Value::Bytes(b) => array("UInt8", b.len(), b.clone(), nodes, data),
+            Value::Ints(l) => array("unsigned int", l.len(), l.iter().flat_map(|n| n.to_le_bytes()).collect(), nodes, data),
+            Value::Floats(l) => array("float", l.len(), l.iter().flat_map(|n| n.to_le_bytes()).collect(), nodes, data),
+            Value::List(l) if l.is_empty() => array("int", 0, Vec::new(), nodes, data),
+            Value::List(l) => {
+                array("", l.len(), Vec::new(), nodes, data);
+                for (i, v) in l.iter().enumerate() {
+                    // All items share the fields of the first one.
+                    let mut spare = Vec::new();
+                    describe(v, "data", level + 2, if i == 0 { nodes } else { &mut spare }, names, data);
+                }
+            }
+            Value::Int(n) => {
+                node(level, "long long", name, false, false, nodes);
+                data.extend(n.to_le_bytes());
+            }
+            Value::Float(f) => {
+                node(level, "float", name, false, false, nodes);
+                data.extend(f.to_le_bytes());
+            }
+            Value::Struct(fields) => {
+                node(level, "Thing", name, false, false, nodes);
+                for (name, v) in fields {
+                    describe(v, name, level + 1, nodes, names, data);
+                }
+            }
+        }
+    }
+
+    /// A file with some objects: number, class and content
+    pub fn pack(objects: &[(i64, i32, Value)], externals: &[&str]) -> Vec<u8> {
+        let mut meta = b"2019.4.27f1\0".to_vec();
+        meta.extend(38u32.to_le_bytes());
+        meta.push(1);
+        meta.extend((objects.len() as u32).to_le_bytes());
+        let mut all = Vec::new();
+        for (_, class, v) in objects {
+            let (mut nodes, mut names, mut data) = (Vec::new(), Vec::new(), Vec::new());
+            describe(v, "Base", 0, &mut nodes, &mut names, &mut data);
+            meta.extend(class.to_le_bytes());
+            meta.extend([0, 0xFF, 0xFF]);
+            meta.extend(vec![0; if *class == class::BEHAVIOUR { 32 } else { 16 }]);
+            meta.extend([(nodes.len() / NODE) as u32, names.len() as u32].iter().flat_map(|n| n.to_le_bytes()));
+            meta.extend(nodes);
+            meta.extend(names);
+            meta.extend(0u32.to_le_bytes());
+            all.push(data);
+        }
+        meta.extend((objects.len() as u32).to_le_bytes());
+        let mut at = 0;
+        for (i, ((id, ..), data)) in objects.iter().zip(&all).enumerate() {
+            meta.resize((meta.len() + 20).next_multiple_of(4) - 20, 0);
+            meta.extend(id.to_le_bytes());
+            meta.extend([at as u32, data.len() as u32, i as u32].iter().flat_map(|n| n.to_le_bytes()));
+            at += data.len();
+        }
+        meta.extend(0u32.to_le_bytes());
+        meta.extend((externals.len() as u32).to_le_bytes());
+        for e in externals {
+            meta.extend(vec![0; 21]);
+            meta.extend(format!("archive:/{e}/{e}\0").bytes());
+        }
+        let base = 20 + meta.len();
+        let mut out: Vec<u8> = [meta.len() as u32, (base + at) as u32, 21, base as u32].iter().flat_map(|n| n.to_be_bytes()).collect();
+        out.extend([0; 4]);
+        out.extend(meta);
+        all.iter().for_each(|d| out.extend(d));
+        out
+    }
+
+    pub fn thing(fields: Vec<(&str, Value)>) -> Value {
+        Value::Struct(fields.into_iter().map(|(k, v)| (k.into(), v)).collect())
+    }
+
+    #[test]
+    fn objects_describe_themselves() {
+        let v = thing(vec![
+            ("m_Name", Value::Text("Pikachu".into())),
+            ("bytes", Value::Bytes(vec![1, 2, 3])),
+            ("numbers", Value::Ints(vec![7, 8])),
+            ("inner", thing(vec![("x", Value::Float(1.5)), ("y", Value::Int(-2))])),
+            ("list", Value::List(vec![thing(vec![("a", Value::Text("b".into()))]), thing(vec![("a", Value::Text("cde".into()))])])),
+            ("empty", Value::List(Vec::new())),
+        ]);
+        let data = pack(&[(-5, 114, v.clone()), (3, 1, thing(vec![("m_Name", Value::Text("x".into()))]))], &["CAB-Other"]);
+        let s = Serialized::parse(data.clone()).unwrap();
+        assert_eq!((s.objects.len(), s.externals.as_slice()), (2, &["cab-other".to_owned()][..]));
+        let read = s.read(s.object(-5).unwrap()).unwrap();
+        assert_eq!(read.get("m_Name").text(), "Pikachu");
+        assert_eq!((read.get("bytes").bytes(), read.get("numbers").ints()), (&[1, 2, 3][..], &[7, 8][..]));
+        assert_eq!((read.get("inner.x").float(), read.get("inner.y").int()), (1.5, -2));
+        assert_eq!(read.get("list").list()[1].get("a").text(), "cde");
+        assert_eq!((read.get("missing.field").int(), read.get("empty").list().len(), read.has("inner")), (0, 0, true));
+        assert_eq!(s.of_class(1).count(), 1);
+        // Damaged files give errors.
+        for n in 0..data.len() {
+            let _ = Serialized::parse(data[..n].to_vec()).map(|s| s.objects.iter().for_each(|o| drop(s.read(o))));
+        }
+    }
+}

@@ -131,3 +131,51 @@ impl Bundle {
         self.read(node, 0, node.len)
     }
 }
+
+#[cfg(test)]
+pub(super) mod tests {
+    use super::*;
+
+    /// A bundle with files that are not compressed
+    pub fn wrap(files: &[(&str, &[u8])]) -> Vec<u8> {
+        let total: usize = files.iter().map(|f| f.1.len()).sum();
+        let mut info = vec![0; 16];
+        info.extend(1u32.to_be_bytes());
+        info.extend([total as u32, total as u32].iter().flat_map(|n| n.to_be_bytes()));
+        info.extend(0u16.to_be_bytes());
+        info.extend((files.len() as u32).to_be_bytes());
+        let mut at = 0;
+        for (name, data) in files {
+            info.extend([at as u64, data.len() as u64].iter().flat_map(|n| n.to_be_bytes()));
+            info.extend(4u32.to_be_bytes());
+            info.extend(name.bytes().chain([0]));
+            at += data.len();
+        }
+        let mut out = b"UnityFS\0".to_vec();
+        out.extend(6u32.to_be_bytes());
+        out.extend(b"5.x.x\0002019.4.27f1\0");
+        out.extend(0u64.to_be_bytes());
+        out.extend([info.len() as u32, info.len() as u32, 0].iter().flat_map(|n| n.to_be_bytes()));
+        out.extend(info);
+        files.iter().for_each(|f| out.extend(f.1));
+        out
+    }
+
+    fn open(data: &[u8]) -> Result<Bundle> {
+        let mut map = memmap2::MmapMut::map_anon(data.len().max(1))?;
+        map[..data.len()].copy_from_slice(data);
+        Bundle::new(map.make_read_only()?)
+    }
+
+    #[test]
+    fn files_are_read_in_parts() {
+        let data = wrap(&[("CAB-a", b"hello"), ("CAB-a.resS", b"world")]);
+        let b = open(&data).unwrap();
+        let second = b.node("cab-a.ress").unwrap();
+        assert_eq!(b.read_all(&b.nodes[0]).unwrap(), b"hello");
+        assert_eq!(b.read(second, 1, 3).unwrap(), b"orl");
+        assert!(b.read(second, 3, 3).is_err());
+        assert!((0..data.len() - 10).all(|n| open(&data[..n]).is_err()));
+        assert!(open(b"UnityFS\0").is_err() && open(b"PK").is_err());
+    }
+}

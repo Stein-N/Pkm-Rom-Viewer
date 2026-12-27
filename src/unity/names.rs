@@ -157,6 +157,10 @@ impl Names {
             let kind = kind.iter().find(|k| code.contains(k.0)).map(|k| k.1.to_owned());
             // Several towns share a map.
             let place = places.into_iter().next().filter(|p| !p.is_empty() && !shared);
+            // Music and models of caves only name their number.
+            if let (Some(place), Some(zone)) = (&place, code.get(..3).filter(|z| z.starts_with('d'))) {
+                self.places.entry(zone.to_owned()).or_insert_with(|| place.clone());
+            }
             let parts: Vec<String> = [place, kind, labels::floor(&title)].into_iter().flatten().collect();
             if !parts.is_empty() {
                 self.places.insert(bundle, parts.join(" · "));

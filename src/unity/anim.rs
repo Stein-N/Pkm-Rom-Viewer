@@ -336,3 +336,79 @@ fn angles(a: [f32; 3]) -> Quat {
     let [x, y, z] = a.map(f32::to_radians);
     Quat::from_euler(EulerRot::ZYX, z, y, x)
 }
+
+#[cfg(test)]
+pub(super) mod tests {
+    use super::super::serialized::tests::thing;
+    use super::*;
+
+    #[test]
+    fn names_have_the_usual_checksum() {
+        assert_eq!(checksum(""), 0);
+        assert_eq!(checksum("Root/Ship_01"), 632_506_661);
+    }
+
+    /// A clip of one second that moves an object from 0 to 1 along X
+    pub fn moving(path: &str) -> Value {
+        // Beginning of time with three curves at rest, then a straight line
+        let key = |curve: u32, factors: [f32; 4]| [vec![curve], factors.map(f32::to_bits).to_vec()].concat();
+        let mut data = vec![f32::NEG_INFINITY.to_bits(), 1];
+        data.extend(key(0, [0.0; 4]));
+        data.extend([0f32.to_bits(), 1]);
+        data.extend(key(0, [0.0, 0.0, 1.0, 0.0]));
+        data.extend([f32::INFINITY.to_bits(), 0]);
+        let binding = |attribute: i64| thing(vec![("path", Value::Int(checksum(path) as i64)), ("attribute", Value::Int(attribute)), ("typeID", Value::Int(4))]);
+        let clip = thing(vec![
+            ("m_StreamedClip", thing(vec![("data", Value::Ints(data)), ("curveCount", Value::Int(1))])),
+            ("m_DenseClip", thing(vec![("m_CurveCount", Value::Int(1)), ("m_SampleRate", Value::Float(2.0)), ("m_SampleArray", Value::Floats(vec![5.0, 6.0, 7.0]))])),
+            ("m_ConstantClip", thing(vec![("data", Value::Floats(vec![9.0, 2.0, 2.0, 2.0]))])),
+        ]);
+        thing(vec![
+            ("m_Name", Value::Text("walk".into())),
+            ("m_SampleRate", Value::Float(10.0)),
+            ("m_MuscleClip", thing(vec![("m_Clip", thing(vec![("data", clip)])), ("m_StopTime", Value::Float(1.0))])),
+            ("m_ClipBindingConstant", thing(vec![("genericBindings", Value::List(vec![binding(1), binding(3)]))])),
+        ])
+    }
+
+    fn model(joints: usize) -> Model {
+        Model {
+            name: String::new(), vertices: Vec::new(), indices: Vec::new(), meshes: Vec::new(), materials: vec![Material::default()], textures: Vec::new(),
+            joint_names: vec![String::new(); joints], rest: vec![Joint::default(); joints], rig: Rig::Tree(TreeRig::default()),
+        }
+    }
+
+    #[test]
+    fn curves_of_all_kinds_move_joints() {
+        let raw = Arc::new(parse(&moving("a/b")).unwrap());
+        assert_eq!(raw.paths(), [checksum("a/b"); 2]);
+        let clip = UnityClip::new(raw, &[(checksum("a/b"), 1)].into(), Arc::default());
+        let m = model(2);
+        assert_eq!((clip.frames(), clip.fps(), clip.matches(&m)), (11.0, 10.0, 1));
+        let mut pose = m.rest_pose();
+        clip.apply(&m, 2.5, &mut pose);
+        // X is mirrored, the second curve has values twice a second.
+        assert!(pose.joints[1].trans.abs_diff_eq(Vec3::new(-0.25, 5.5, 9.0), 1e-5));
+        assert_eq!((pose.joints[1].scale, pose.joints[0].trans), (Vec3::splat(2.0), Vec3::ZERO));
+        assert!(UnityClip::new(Arc::new(parse(&moving("x")).unwrap()), &HashMap::new(), Arc::default()).is_empty());
+    }
+
+    #[test]
+    fn joints_move_textures_and_hide_parts() {
+        let followers = vec![
+            Follower { joint: 0, effect: Effect::Move(0, None) },
+            Follower { joint: 1, effect: Effect::Show(0..1) },
+            Follower { joint: 0, effect: Effect::Fade(0) },
+        ];
+        let extras = Extras { followers, uv: vec![([2.0, 1.0], [-0.5, 0.0])], ..Default::default() };
+        let mut m = model(2);
+        m.meshes.push(Mesh { name: String::new(), material: 0, indices: 0..0 });
+        let mut pose = m.rest_pose();
+        pose.joints[0].trans = Vec3::new(0.005, 0.0025, 0.0);
+        extras.follow(&mut pose);
+        assert_eq!((pose.uv[0], pose.mesh_visible[0], pose.color[0][3]), (uv_transform([2.0, 1.0], [0.0, 0.25]), false, 0.5));
+        assert_eq!(extras.moving(), [0].into());
+        // The lowest quarter of a picture lies at the end of its rows.
+        assert_eq!(uv_transform([1.0, 0.25], [0.0, 0.0]).y, [0.0, 0.25, 0.75]);
+    }
+}
