@@ -131,7 +131,7 @@ fn names(fs: &Trpfs) -> Result<(Cast, HashMap<String, String>)> {
         let shade = |w: &str| ["fa", "bo", "ra"].iter().any(|p| w.strip_prefix(p).is_some_and(|n| n.bytes().all(|b| b.is_ascii_digit())));
         let words: Vec<&str> = rest.split('_').skip_while(|w| shade(w) || ["on", "off"].contains(w)).collect();
         // One name lacks a separator.
-        if !words.contains(&"holo") && !words[0].starts_with("ra0") {
+        if !words.contains(&"holo") && !words.first().is_some_and(|w| w.starts_with("ra0")) {
             trades.entry(id.to_owned()).or_insert(words.join("_"));
         }
     }
@@ -208,6 +208,30 @@ pub fn player(fs: &Trpfs) -> Result<Person> {
     Ok(Person { path: "chara/savm_pc/player".into(), outfits })
 }
 
+/// A garment or haircut of the player in all of its colors.
+pub fn garment(fs: &Trpfs, model: &str) -> Option<Person> {
+    let folder = model.strip_prefix("chara/model_pc/")?.split('/').next()?;
+    // "p2_upb0001_00": what depends on the body has a master file for each.
+    let kind = if folder.starts_with("p0_") { folder.get(3..6) } else { folder.get(..6) }?;
+    let list = people::entries(&*fs.read(&format!("chara/savm_pc/{kind}/{kind}.ccdatam")).ok()?).ok()?;
+    let data = format!("chara/sav_pc/{folder}/{folder}.ccdata");
+    let colors = list.into_iter().filter(|e| e.1 == data).enumerate();
+    let outfits: Vec<Outfit> = colors.map(|(i, (_, file, look))| (format!("Farbe {}", i + 1), vec![(file, look)])).collect();
+    (outfits.len() > 1).then(|| Person { path: data, outfits })
+}
+
+/// Models without anything to see: skeletons, what only stops the player and the
+/// cubes that mark places in cutscenes
+pub fn is_empty(path: &str) -> bool {
+    ["_base.trmdl", "_hicol.trmdl", "loc_world.trmdl", "_loc.trmdl", "cmn_loc_hokaku.trmdl", "ob9999_99.trmdl"].iter().any(|e| path.ends_with(e))
+}
+
+/// Folders often say more than the file: "ob0014_00_sweets/ob0014_00.trmdl"
+pub fn full_name(path: &str, name: String) -> String {
+    let folder = path.rsplit('/').nth(1).unwrap_or_default();
+    if folder.starts_with(&name) { folder.to_owned() } else { name }
+}
+
 /// Category of a model of Lumiose City by its folders and name.
 pub fn place(path: &str) -> &'static str {
     let parts: Vec<&str> = path.split('/').collect();
@@ -233,4 +257,26 @@ pub fn whole_models(fs: &Trpfs, everyone: &[(String, Person)]) -> BTreeSet<Strin
         (parts.len == 1).then(|| Some(join(dir_of(path), parts.table(0)?.str(2)?))).flatten()
     };
     everyone.iter().filter_map(|(_, p)| first(p)).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn models_are_sorted_by_place_and_named_by_folder() {
+        assert_eq!(place("field/model/t1/t1_i001_2/t1_i001_2.trmdl"), "Gebäude & Innenräume");
+        assert_eq!(place("field/model/t1/t1_ar/t1_ar046/t1_ar046a.trmdl"), "Umgebung · Bauwerke & Objekte");
+        assert_eq!(place("field/model/t4/t4_sp_pl/t4_sp_pl001/t4_sp_pl001.trmdl"), "Umgebung · Pflanzen");
+        assert_eq!(place("field/model/env/field_item/field_item027/field_item027.trmdl"), "Umgebung · Gegenstände");
+        assert_eq!(full_name("chara/model_ob/ob0014_00_sweets/ob0014_00.trmdl", "ob0014_00".into()), "ob0014_00_sweets");
+        assert_eq!(full_name("field/model/t1/t1_g/t1_blue/t1_red.trmdl", "t1_red".into()), "t1_red");
+        assert!(is_empty("demo/ev/d110/d110_loc_world/d110loc_world.trmdl"));
+    }
+
+    #[test]
+    fn meshes_name_their_model() {
+        assert_eq!(before(b"\0\x05t1_ar046l.trmsh\0", ".trmsh"), Some("t1_ar046l"));
+        assert_eq!(before(b"nothing", ".trmsh"), None);
+    }
 }

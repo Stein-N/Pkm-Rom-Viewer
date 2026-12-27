@@ -112,7 +112,10 @@ pub fn load(fs: &dyn Files, person: &Person, outfit: usize, motions: Motions, wa
     }
     // The face decides on the skin of the whole player.
     let face = all.iter().filter(|p| p.model.contains("_face"));
-    if let Some(skin) = face.flat_map(|p| &p.choices).find(|c| c.0 == SKIN).cloned() {
+    let skin = face.flat_map(|p| &p.choices).find(|c| c.0 == SKIN).cloned();
+    // A single garment gets the skin the player has in the beginning.
+    let skin = skin.or_else(|| person.path.starts_with("chara/sav_pc/").then(|| (SKIN.to_owned(), 2)));
+    if let Some(skin) = skin {
         for p in &mut all {
             p.choices.retain(|c| c.0 != SKIN);
             p.choices.push(skin.clone());
@@ -179,4 +182,55 @@ pub fn load_clips(fs: &dyn Files, model: &Model, paths: Vec<String>, prefix: &st
         })
     };
     paths.into_par_iter().filter_map(load).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A FlatBuffers file: one vector of tables with strings only
+    fn table(rows: &[&[&str]]) -> Vec<u8> {
+        fn put(d: &mut Vec<u8>, at: usize) {
+            let distance = (d.len() - at) as u32;
+            d[at..at + 4].copy_from_slice(&distance.to_le_bytes());
+        }
+        let columns = rows.iter().map(|r| r.len()).max().unwrap_or(0);
+        // Table with one field, then the vector
+        let mut d = vec![12, 0, 0, 0, 6, 0, 8, 0, 4, 0, 0, 0, 8, 0, 0, 0, 4, 0, 0, 0];
+        d.extend((rows.len() as u32).to_le_bytes());
+        let slots = d.len();
+        d.extend(vec![0; 4 * rows.len()]);
+        for (i, row) in rows.iter().enumerate() {
+            let layout = d.len();
+            d.extend(((4 + 2 * columns) as u16).to_le_bytes());
+            d.extend(((4 + 4 * columns) as u16).to_le_bytes());
+            (0..columns).for_each(|c| d.extend(((4 + 4 * c) as u16).to_le_bytes()));
+            d.resize(d.len().next_multiple_of(4), 0);
+            put(&mut d, slots + 4 * i);
+            let at = d.len();
+            d.extend(((at - layout) as u32).to_le_bytes());
+            d.extend(vec![0; 4 * columns]);
+            for (c, text) in row.iter().enumerate() {
+                put(&mut d, at + 4 + 4 * c);
+                d.extend((text.len() as u32).to_le_bytes());
+                d.extend(text.as_bytes());
+                d.push(0);
+                d.resize(d.len().next_multiple_of(4), 0);
+            }
+        }
+        d
+    }
+
+    #[test]
+    fn a_master_file_lists_outfits() {
+        let file = "../../sav_cc_vr/tr0040_00_fa00/tr0040_00_fa00.ccdata";
+        let master = table(&[&["tr0040_00_fa00_ra00", file, "ra00"], &["tr0040_00_fa00_ra01", file, "ra01"], &["tr0040_00_fa00_holo_red", file, "holo_red"]]);
+        let p = person(&master).unwrap().unwrap();
+        assert_eq!(p.path, "chara/savm_cc_vr/tr0040_00");
+        assert_eq!(p.outfits.iter().map(|o| &o.0[..]).collect::<Vec<_>>(), ["Normal", "Variante 2", "Hologramm, rot"]);
+        assert_eq!(p.outfits[1].1, [("chara/sav_cc_vr/tr0040_00_fa00/tr0040_00_fa00.ccdata".to_owned(), "ra01".to_owned())]);
+        // Data files have parts instead, and damaged ones nothing.
+        assert_eq!(person(&table(&[&["drs", "", "x.trmdl"]])).unwrap(), None);
+        assert!(person(&[1, 2, 3]).is_err());
+    }
 }

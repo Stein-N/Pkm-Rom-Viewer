@@ -463,8 +463,8 @@ impl ArceusSource {
         let mut models: BTreeSet<String> = tree.loose.iter().filter(|p| p.ends_with(".trmdl")).cloned().collect();
         models.extend(names.models.keys().map(|m| format!("bin/pokemon/{}/{m}/mdl/{m}.trmdl", m.get(..6).unwrap_or(m))));
         models.extend(archived_models(&tree));
-        // The bodies below the clothes have no geometry.
-        models.retain(|m| tree.contains(m) && !m.contains("/base/") && !is_barrier(&tree, m));
+        // The bodies below the clothes have no geometry, marks of places are cubes.
+        models.retain(|m| tree.contains(m) && !m.contains("/base/") && !m.contains("/shr_locator") && !is_barrier(&tree, m));
         let used: BTreeSet<&String> = models.iter().chain(people.iter().flat_map(|p| &p.looks).flat_map(|l| &l.1).map(|m| &m.0)).collect();
         let mut textures: BTreeSet<String> = used.into_par_iter().flat_map_iter(|m| textures_of(&tree, m)).collect();
         textures.extend(tree.loose.iter().filter(|p| p.ends_with(".bntx")).cloned());

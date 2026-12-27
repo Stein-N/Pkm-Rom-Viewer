@@ -153,7 +153,8 @@ impl SwitchSource {
         let (cast, classes) = trainers(&fs).unwrap_or_default();
         let mut assets: Vec<Asset> = Vec::new();
         // The shared body skeletons have a model file but no geometry.
-        let mut models: Vec<String> = models.into_iter().filter(|m| !m.contains("c_base/") && !m.ends_with("_base.trmdl")).collect();
+        let empty = |m: &str| m.contains("c_base/model/") || fs.is_legends() && lumiose::is_empty(m);
+        let mut models: Vec<String> = models.into_iter().filter(|m| !empty(m)).collect();
         models.sort();
         let mut textures = gallery::with_siblings(&fs, &textures);
         let names = Names::read(&fs, names);
@@ -162,6 +163,9 @@ impl SwitchSource {
             for path in list {
                 let (group, mut name) =
                     if kind == Kind::Texture { names.describe(&path) } else { describe(&path, &names) };
+                if kind == Kind::Model && fs.is_legends() {
+                    name = lumiose::full_name(&path, name);
+                }
                 if let Some(label) = character(&path).and_then(|(id, class)| cast.label(id).or_else(|| classes.get(class).cloned())) {
                     name += &format!(" ({label})");
                 }
@@ -380,7 +384,7 @@ fn describe(path: &str, names: &Names) -> (String, String) {
         ["pokemon", ..] => "Pokémon",
         ["chara", "model_pc" | "model_pc_base", ..] => "Spielfigur & Kleidung",
         ["chara", "model_ob", ..] => "Gegenstände",
-        ["chara", "model_cc_vr", ..] => "Charaktere · Einzelteile",
+        ["chara", "model_cc_vr" | "model_cc_ir", ..] => "Charaktere · Einzelteile",
         ["chara", ..] => "Charaktere",
         ["field", "model", ..] => lumiose::place(path),
         ["effect", "battle_ew", ..] => {
@@ -425,6 +429,9 @@ impl Source for SwitchSource {
         }
         if let Some(person) = self.people.get(path) {
             return people::load(&self.fs, person, variant, &|table| self.motions_with(table), "");
+        }
+        if let Some(garment) = self.fs.is_legends().then(|| lumiose::garment(&self.fs, path)).flatten() {
+            return people::load(&self.fs, &garment, variant, &|_| Vec::new(), "");
         }
         let stem = path.trim_end_matches(".trmdl");
         let rare = format!("{stem}_rare.trmtr");
