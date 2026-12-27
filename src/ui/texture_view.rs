@@ -1,7 +1,7 @@
 //! Zoomable texture viewer.
 
-use super::{Output, theme};
-use eframe::egui::{self, Rect, Sense, Ui, Vec2, vec2};
+use super::{Output, Pan, theme};
+use eframe::egui::{self, Rect, Sense, Ui, vec2};
 use pkm_rom_viewer::scene::Texture;
 
 /// Longest side of the pictures in the list
@@ -15,8 +15,7 @@ pub struct TextureView {
     /// The selected texture, each time at half the size
     levels: Vec<egui::TextureHandle>,
     selected: usize,
-    zoom: f32,
-    pan: Vec2,
+    pan: Pan,
     alpha: bool,
     /// Blend between pixels when enlarged
     smooth: bool,
@@ -64,7 +63,7 @@ impl TextureView {
     pub fn set(&mut self, ctx: &egui::Context, name: String, textures: Vec<Texture>, pixels: bool) {
         // Small pictures are pixel art on every platform.
         let smooth = !pixels && textures.iter().any(|t| t.width.max(t.height) > 64);
-        *self = Self { name, textures, zoom: 0.0, alpha: true, smooth, ..Default::default() };
+        *self = Self { name, textures, alpha: true, smooth, ..Default::default() };
         self.thumbs = self
             .textures
             .iter()
@@ -148,7 +147,7 @@ impl TextureView {
                 });
             });
             if before != self.selected {
-                (self.zoom, self.pan) = (0.0, Vec2::ZERO);
+                self.pan = Pan::default();
                 self.refresh(ui.ctx());
             }
         }
@@ -169,32 +168,15 @@ impl TextureView {
         ui.painter().rect_filled(rect, 0.0, theme::BG);
         let Some(t) = self.textures.get(self.selected).filter(|_| !self.levels.is_empty()) else { return };
         let size = vec2(t.width as f32, t.height as f32);
-        if self.zoom == 0.0 || resp.double_clicked() {
-            let fit = (rect.width() / size.x).min(rect.height() / size.y) * 0.85;
-            // Whole-number zoom keeps pixel art crisp.
-            self.zoom = if fit >= 1.0 { fit.floor() } else { fit };
-            self.pan = Vec2::ZERO;
-        }
-        self.pan += resp.drag_delta();
-        if let Some(p) = resp.hover_pos() {
-            let scroll = ui.input(|i| i.smooth_scroll_delta().y);
-            if scroll != 0.0 {
-                let old = self.zoom;
-                self.zoom = (old * (scroll * 0.004).exp()).clamp(0.05, 64.0);
-                // Zoom around the pointer.
-                let rel = p - rect.center() - self.pan;
-                self.pan -= rel * (self.zoom / old - 1.0);
-            }
-        }
-        let r = Rect::from_center_size(rect.center() + self.pan, size * self.zoom);
+        let r = self.pan.update(ui, &resp, rect, size, 0.85);
         let p = ui.painter().with_clip_rect(rect);
         theme::checkerboard(&p, r);
         // The level closest to the size on screen
-        let shown = self.zoom * ui.ctx().pixels_per_point();
+        let shown = self.pan.zoom * ui.ctx().pixels_per_point();
         let level = (-shown.log2()).round().clamp(0.0, (self.levels.len() - 1) as f32) as usize;
         let whole = Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
         p.image(self.levels[level].id(), r, whole, egui::Color32::WHITE);
-        let label = format!("{:.0} %", self.zoom * 100.0);
+        let label = format!("{:.0} %", self.pan.zoom * 100.0);
         p.text(
             rect.left_bottom() + vec2(14.0, -12.0),
             egui::Align2::LEFT_BOTTOM,
