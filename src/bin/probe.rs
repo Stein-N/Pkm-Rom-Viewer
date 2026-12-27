@@ -25,6 +25,23 @@ fn main() -> Result<()> {
                 println!("{p}\t{}", fs.pack_files[i as usize].len());
             }
         }
+        // gfpak <archive> [index [out]]: files of an archive with their first bytes
+        "gfpak" => {
+            let g = pkm_rom_viewer::gfpak::archive::Gfpak::open(Path::new(arg(1)?))?;
+            if let Some(i) = args.get(2) {
+                let d = g.read(i.parse()?)?;
+                match args.get(3) {
+                    Some(out) => std::fs::write(out, d)?,
+                    None => println!("{} bytes\n{}", d.len(), flat::dump(&d, 8, 3)),
+                }
+                return Ok(());
+            }
+            for (i, e) in g.entries.iter().enumerate() {
+                let d = g.read(i)?;
+                let head: String = d.iter().take(16).map(|&b| if (32..127).contains(&b) { b as char } else { '.' }).collect();
+                println!("{i} {:016x} {:016x} {:016x} {:8} {head}", e.folder, e.name, e.path, d.len());
+            }
+        }
         "tr-dump" => {
             let fs = Trpfs::open(Path::new(arg(1)?))?;
             // A path or "#<hash>"

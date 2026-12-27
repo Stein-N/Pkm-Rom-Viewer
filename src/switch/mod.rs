@@ -1,4 +1,5 @@
 pub mod anim;
+pub mod arceus;
 pub mod bntx;
 pub mod flat;
 pub mod gallery;
