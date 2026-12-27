@@ -9,6 +9,7 @@ pub mod gba;
 pub mod gfpak;
 pub mod icon;
 pub mod katana;
+pub mod gamedata;
 pub mod games;
 pub mod keyart;
 pub mod library;

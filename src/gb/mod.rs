@@ -11,3 +11,5 @@ mod names;
 mod pics;
 pub mod rom;
 pub mod source;
+mod texts;
+mod tables;

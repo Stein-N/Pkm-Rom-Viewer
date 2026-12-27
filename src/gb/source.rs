@@ -4,8 +4,10 @@ use super::maps::Maps;
 use super::music::{Kind as Tone, Player, Track};
 use super::names;
 use super::pics::{self, Pic};
-use super::rom::{BANK, Canvas, GRAY, Palette, Rom, cut_out, list};
+use super::tables;
+use super::rom::{BANK, Canvas, GRAY, Palette, Rom, best_list, capitalized, cut_out, titles};
 use crate::audio::Sound;
+use crate::gamedata::Dataset;
 use crate::games;
 use crate::bytes::Bytes;
 use crate::library::{Asset, Kind, LoadedModel, Source};
@@ -14,6 +16,7 @@ use crate::species;
 use anyhow::{Context, Result, bail};
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
+use std::sync::{Arc, OnceLock};
 
 enum Loc {
     /// Position, size of a side for the second generation, colors
@@ -33,6 +36,8 @@ pub struct GbSource {
     assets: Vec<Asset>,
     locs: Vec<Loc>,
     title: String,
+    /// Read when first needed
+    data: OnceLock<Arc<Dataset>>,
 }
 
 /// First entry of the table with the values of all Pokémon
@@ -45,7 +50,7 @@ impl GbSource {
         let colors = super_palettes(&rom);
         let maps = Maps::read(&rom, colors);
         let player = Player::new(&rom);
-        let mut out = Self { rom, maps, player, assets: Vec::new(), locs: Vec::new(), title: games::identify(path).title };
+        let mut out = Self { rom, maps, player, assets: Vec::new(), locs: Vec::new(), title: games::identify(path).title, data: OnceLock::new() };
         if out.rom.second {
             out.second_generation();
         } else {
@@ -105,8 +110,8 @@ impl GbSource {
             [(0, 0x15), (5, 0x10), (10, 0x15)].iter().all(|(k, m)| e[k + 2..k + 5] == [0, *m, 0] && (0x40..0x80).contains(&e[k + 1]))
         });
         // "YOUNGSTER", then "BUG"
-        let names = rom.find_bytes(&[0x98, 0x8E, 0x94, 0x8D, 0x86, 0x92, 0x93, 0x84, 0x91, 0x50, 0x81, 0x94, 0x86]);
-        let names = names.map(|n| list(&rom.data, n, 47)).unwrap_or_default();
+        let names = best_list(rom, &[0x98, 0x8E, 0x94, 0x8D, 0x86, 0x92, 0x93, 0x84, 0x91, 0x50, 0x81, 0x94, 0x86], 47);
+        let names: Vec<String> = names.iter().map(|n| capitalized(n)).collect();
         let mut people = Vec::new();
         if let Some(table) = trainers {
             let fits = |bank: usize, i: usize| {
@@ -199,7 +204,7 @@ impl GbSource {
         }
         // "LEADER" five times
         let leader = [0x8B, 0x84, 0x80, 0x83, 0x84, 0x91, 0x50].repeat(5);
-        let names = rom.find_bytes(&leader).map(|n| list(&rom.data, n, 67)).unwrap_or_default();
+        let names = rom.find_bytes(&leader).map(|n| titles(&rom.data, n, 67)).unwrap_or_default();
         let banks = (1..rom.data.len() / BANK).map(|b| b * BANK);
         let people = banks.into_iter().find(|&t| Some(t) != table && Some(t) != unown && (0..60).all(|i| decodes(t + 3 * i, 7).is_some()));
         for i in 0..67 {
@@ -323,6 +328,9 @@ impl Source for GbSource {
     }
     fn assets(&self) -> &[Asset] {
         &self.assets
+    }
+    fn data(&self) -> Option<Arc<Dataset>> {
+        Some(self.data.get_or_init(|| Arc::new(tables::read(&self.rom))).clone())
     }
     fn load_model(&self, _asset: usize, _variant: usize) -> Result<LoadedModel> {
         bail!("Game-Boy-Spiele enthalten keine 3D-Modelle.")

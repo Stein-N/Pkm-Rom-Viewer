@@ -972,6 +972,26 @@ fn main() -> Result<()> {
             println!("{} sounds", res.len());
             for (k, (n, d)) in stats { println!("{k}: {n}, avg {:.1}s", d / n as f32); }
         }
+        // data <game> [table or id [query]]: counts and problems, records of a table, or one record
+        "data" => {
+            let lib = library::open(Path::new(arg(1)?))?;
+            let t = Instant::now();
+            let d = lib.data().context("no data")?;
+            match args.get(2) {
+                None => {
+                    println!("read in {:?}", t.elapsed());
+                    for (id, title, list) in d.tables() { println!("{id} ({title}): {} {:?}", list.len(), list.iter().take(5).map(|r| r.name.as_str()).collect::<Vec<_>>()); }
+                    println!("notes {:?}", d.notes);
+                    let known = lib.assets().iter().map(|a| a.path.as_str()).collect();
+                    let bad = d.check(&known);
+                    println!("{} dead references {:?}", bad.len(), bad.iter().take(12).collect::<Vec<_>>());
+                }
+                Some(id) => match d.get(id) {
+                    Some(r) => println!("{}", serde_json::to_string_pretty(&r.value)?),
+                    None => for r in d.search(Some(id), args.get(3).map_or("", |q| q)) { println!("{}", r.value); },
+                },
+            }
+        }
         // lengths <game> <group> <every nth>: seconds of the sounds of a group
         "lengths" => {
             use rayon::prelude::*;

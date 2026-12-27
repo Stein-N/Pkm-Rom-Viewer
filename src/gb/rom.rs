@@ -43,6 +43,33 @@ impl Rom {
         self.data.u16_at(at).ok().map(usize::from).filter(|p| (BANK..2 * BANK).contains(p))
     }
 
+    /// All places of the pattern
+    pub fn find_all(&self, pattern: &[i16]) -> Vec<usize> {
+        let mut out = Vec::new();
+        let mut from = 0;
+        while let Some(at) = self.find(from..self.data.len(), pattern) {
+            out.push(at);
+            from = at + 1;
+        }
+        out
+    }
+
+    /// Start of the table of pointers in the bank of `target` whose entry
+    /// number `index` leads there, and that has `count` valid entries
+    pub fn pointers_to(&self, target: usize, index: usize, count: usize) -> Option<usize> {
+        let bank = target / BANK;
+        let word = ((target % BANK + BANK) as u16).to_le_bytes();
+        let area = bank * BANK..(bank + 1) * BANK;
+        area.clone().filter(|&i| self.data.get(i..i + 2) == Some(&word)).filter_map(|i| i.checked_sub(2 * index)).find(|&t| {
+            t >= area.start && (0..count).all(|i| self.pointer(t + 2 * i).is_some())
+        })
+    }
+
+    /// Position of entry `i` of a table of pointers into its own bank
+    pub fn follow(&self, table: usize, i: usize) -> Option<usize> {
+        Some(self.at(table / BANK, self.pointer(table + 2 * i)?))
+    }
+
     pub fn byte(&self, at: usize) -> Option<u8> {
         self.data.get(at).copied()
     }
@@ -77,32 +104,82 @@ impl Rom {
     }
 }
 
-/// Text of the western versions up to its end or `limit` characters
+/// Characters of the western versions. Those from 80 on are the same in both
+/// generations, except for a few signs.
+pub fn character(b: u8, second: bool) -> Option<&'static str> {
+    const UPPER: &str = "ABCDEFGHIJKLMNOPQRSTUVWXYZ():;[]abcdefghijklmnopqrstuvwxyz";
+    const DIGITS: &str = "0123456789";
+    let plain = |s: &'static str, i: u8| s.get(i as usize..i as usize + 1);
+    Some(match b {
+        0x80..=0xB9 => return plain(UPPER, b - 0x80),
+        0xF6..=0xFF => return plain(DIGITS, b - 0xF6),
+        0x7F | 0x1F | 0x25 => " ",
+        // Points where a name may be broken into two lines
+        0x22 | 0x24 if second => " ",
+        0x4A => "PKMN",
+        0x54 => "POKé",
+        0x56 => "……",
+        0x5B => "PC",
+        0x5C => "TM",
+        0x5D => "TRAINER",
+        0x5E => "ROCKET",
+        0x70 => "‘",
+        0x71 => "’",
+        0x72 => "“",
+        0x73 => "”",
+        0x74 => "·",
+        0x75 => "…",
+        0xBA if !second => "é",
+        0xBB if !second => "'d",
+        0xBC if !second => "'l",
+        0xBD if !second => "'s",
+        0xBE if !second => "'t",
+        0xBF if !second => "'v",
+        0xE4 if !second => "'r",
+        0xE5 if !second => "'m",
+        0xC0 => "Ä",
+        0xC1 => "Ö",
+        0xC2 => "Ü",
+        0xC3 => "ä",
+        0xC4 => "ö",
+        0xC5 => "ü",
+        0xD0 if second => "'d",
+        0xD1 if second => "'l",
+        0xD2 if second => "'m",
+        0xD3 if second => "'r",
+        0xD4 if second => "'s",
+        0xD5 if second => "'t",
+        0xD6 if second => "'v",
+        0xE0 => "'",
+        0xE1 => "PK",
+        0xE2 => "MN",
+        0xE3 => "-",
+        0xE6 => "?",
+        0xE7 => "!",
+        0xE8 | 0xF2 => ".",
+        0xE9 => "&",
+        0xEA => "é",
+        0xEB => "→",
+        0xEC => "▷",
+        0xED => "▶",
+        0xEE => "▼",
+        0xEF => "♂",
+        0xF0 => "$",
+        0xF1 => "×",
+        0xF3 => "/",
+        0xF4 => ",",
+        0xF5 => "♀",
+        _ => return None,
+    })
+}
+
+/// A name up to its end or `limit` characters
 pub fn text(d: &[u8], limit: usize) -> String {
     let mut out = String::new();
-    for &b in d.iter().take(limit) {
+    for &b in d.iter().take(limit).take_while(|b| **b != 0x50) {
         match b {
-            0x50 | 0x53 => break,
-            0x80..=0x99 => out.push((b'A' + b - 0x80) as char),
-            0xA0..=0xB9 => out.push((b'a' + b - 0xA0) as char),
-            0xF6..=0xFF => out.push((b'0' + b - 0xF6) as char),
-            0x7F | 0x1F | 0x22 | 0x25 | 0x4E | 0x4F => out.push(' '),
-            0x54 => out.push_str("Poké"),
-            0xBA | 0xEA => out.push('é'),
-            0xC0..=0xC6 => out.push(['Ä', 'Ö', 'Ü', 'ä', 'ö', 'ü', 'ß'][b as usize - 0xC0]),
-            0xE0 => out.push('’'),
-            0xE1 => out.push_str("PK"),
-            0xE2 => out.push_str("MN"),
-            0xE3 => out.push('-'),
-            0xE6 => out.push('?'),
-            0xE7 => out.push('!'),
-            0xE8 | 0xF2 => out.push('.'),
-            0xE9 => out.push('&'),
-            0xEF => out.push('♂'),
-            0xF5 => out.push('♀'),
-            0xF4 => out.push(','),
-            0xF3 => out.push('/'),
-            _ => out.push('\u{FFFD}'),
+            0x4E | 0x4F | 0x22 => out.push(' '),
+            b => out += character(b, true).or(character(b, false)).unwrap_or("�"),
         }
     }
     out.trim().to_owned()
@@ -114,16 +191,28 @@ pub fn capitalized(s: &str) -> String {
     s.chars()
         .flat_map(|c| {
             let list: Vec<char> = if inside { c.to_lowercase().collect() } else { vec![c] };
-            inside = c.is_alphabetic() || c == '’';
+            inside = c.is_alphabetic() || c == '\'';
             list
         })
         .collect()
 }
 
-/// `count` texts one after the other
+/// `count` names one after the other
 pub fn list(d: &[u8], at: usize, count: usize) -> Vec<String> {
-    let texts = d.get(at..).unwrap_or(&[]).split(|b| *b == 0x50);
-    texts.take(count).map(|t| capitalized(&text(t, 40))).collect()
+    d.get(at..).unwrap_or(&[]).split(|b| *b == 0x50).take(count).map(|t| text(t, 40)).collect()
+}
+
+/// The list that starts like `head` and has the most names without unknown
+/// characters, since some games contain a shorter one as well
+pub fn best_list(rom: &Rom, head: &[u8], count: usize) -> Vec<String> {
+    let head: Vec<i16> = head.iter().map(|b| *b as i16).collect();
+    let clean = |l: &Vec<String>| l.iter().take_while(|n| !n.is_empty() && !n.contains('\u{FFFD}')).count();
+    rom.find_all(&head).into_iter().map(|at| list(&rom.data, at, count)).max_by_key(clean).unwrap_or_default()
+}
+
+/// The same for the lists of the viewer: "MASTER BALL" becomes "Master Ball".
+pub fn titles(d: &[u8], at: usize, count: usize) -> Vec<String> {
+    list(d, at, count).iter().map(|n| capitalized(n)).collect()
 }
 
 /// A picture under construction
@@ -191,7 +280,7 @@ mod tests {
     #[test]
     fn texts_and_lists() {
         assert_eq!(text(&[0x8F, 0x88, 0x8A, 0x7F, 0xF7, 0x50, 0x80], 9), "PIK 1");
-        assert_eq!(list(&[9, 0x80, 0x81, 0x50, 0x82, 0x83, 0x7F, 0x84, 0x85, 0x50], 1, 2), ["Ab", "Cd Ef"]);
+        assert_eq!(titles(&[9, 0x80, 0x81, 0x50, 0x82, 0x83, 0x7F, 0x84, 0x85, 0x50], 1, 2), ["Ab", "Cd Ef"]);
     }
 
     #[test]
