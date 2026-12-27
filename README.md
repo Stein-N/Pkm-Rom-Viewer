@@ -11,6 +11,7 @@ Sounds aus eigenen Spiel-Dumps. Es läuft kein Browser und kein Webserver mit.
 | Nintendo DS | `.nds` | Nitro-3D-Modelle, Texturen, 5 Animationstypen, 2D-Grafiken, SDAT-Sound |
 | Nintendo 3DS | entschlüsselte `.cia`, `.3ds`, `.cci`, `.cxi` | BCH-Modelle, PICA-Texturen, CLIM-Menübilder, Skelett-, Material- und Sichtbarkeitsanimationen, CSTM-, CWAV- und CSAR-Sound |
 | Switch | entpackter Spielordner mit `romfs/arc/data.trpfd` | Trinity-Modelle, BNTX-Texturen, Skelett- und Materialanimationen, Wwise-Sound |
+| Switch (Strahlender Diamant) | entpackter Spielordner mit `romfs/Data` | Unity-Modelle mit Animationen, Texturen, Menübilder, Wwise-Sound |
 | Switch 2 (Pokopia) | entpackter Spielordner mit `base/romfs/motor_asset_re` | G1M-Modelle mit Skelett, G1T-Texturen und Menübilder |
 
 Andere NDS- und 3DS-Spiele mit denselben Formaten öffnen sich ebenfalls. Dort sortiert
@@ -133,6 +134,17 @@ Hinter Gebäuden und Objekten steht in Klammern, was sie sind. Den internen Name
 - **Alle anderen:** Dort stehen Ort und Art, zum Beispiel `c7_house_02 (Nevaio City,
   Haus)`. Der Ort kommt aus den Karten des Spiels, die Art aus dem Viewer. Steht
   ein Modell an mehreren Orten, erscheint nur die Art, etwa `sign01 (Schild)`.
+
+## Strahlender Diamant
+
+- Alle Pokémon in normalen und schillernden Farben, Formen und die Animationen aus Kampf und
+  Oberwelt. Figuren und Trainer tragen deutsche Namen.
+- Karten der Oberwelt als Ganzes und nach Orten, dazu Innenräume, Untergrundhöhlen,
+  Kampfhintergründe sowie Gebäude und Objekte einzeln. Große Karten ergeben GLB-Dateien mit
+  100 MB und mehr.
+- Musik (auch in der DS-Fassung), Rufe und Effekte sind nach Ort, Pokémon und Attacke benannt.
+- Partikeleffekte erscheinen nicht als Modell, nur ihre Texturen. Feuer, Rauch und Wasser sind
+  vereinfacht. Leuchtende Perle sollte genauso funktionieren, ist aber nicht getestet.
 
 ## Kategorien und Namen
 
@@ -409,6 +421,7 @@ git push origin 0.6.0
 - `src/cast.rs`: Namen der Charaktere
 - `src/sorting.rs`: Kategorien nach Namen, für Sounds, Attacken und unbekannte Spiele
 - `src/switch`: TRPFS-Archive, Trinity-Formate, BNTX, Wwise
+- `src/unity`: Strahlender Diamant mit Asset-Bundles, Modellen, Animationen und Bildern
 - `src/katana`: Pokopia mit Archiv, Objektdatenbanken, Texttabellen, G1M und G1T
 - `src/games.rs`: erkennt Spiele an ihren Kopfdaten, für die Startseite
 - `src/folders.rs`: Ordner für Spiele und Exporte, Einstellungen
