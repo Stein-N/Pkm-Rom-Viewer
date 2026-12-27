@@ -83,10 +83,12 @@ impl Rom {
     }
 
     pub fn unpack(&self, at: usize) -> Result<Vec<u8>> {
-        match decompress(self.from(at)) {
-            Cow::Owned(d) if self.packed(at).is_some() => Ok(d),
-            _ => bail!("no packed data at {at:#x}"),
+        if self.packed(at).is_some()
+            && let Cow::Owned(d) = decompress(self.from(at))
+        {
+            return Ok(d);
         }
+        bail!("no packed data at {at:#x}")
     }
 
     /// Data that may or may not be packed

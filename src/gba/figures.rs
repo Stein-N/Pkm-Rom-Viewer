@@ -122,3 +122,32 @@ fn read(rom: &Rom, at: usize, starts: &HashSet<usize>, palettes: &HashMap<u16, u
     }
     Ok(Figure { size, images, count, palette, parts })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::super::rom::tests::cartridge;
+    use super::*;
+
+    const P: u32 = 0x0800_0000;
+
+    #[test]
+    fn figures_are_composed_of_parts() {
+        // 24x8 pixels of three tiles, which no single sprite can show
+        let info = [0x1103_FFFF, 0x0060_0000, 0x0008_0018, 0, P + 0x140, P + 0x148, P + 0x200, P + 0x160, 0];
+        let mut r = cartridge(&info);
+        let mut put = |at: usize, words: &[u32]| words.iter().enumerate().for_each(|(i, w)| r.data[at + 4 * i..][..4].copy_from_slice(&w.to_le_bytes()));
+        put(0x148, &[0, 0, 2, P + 0x158]);
+        // A part of 16x8 and one of 8x8
+        put(0x158, &[1 << 16 | 0xFCF4, 2 << 20 | 0xFC04]);
+        put(0x160, &[P + 0x200, 0x60, P + 0x200, 0x60, 0, 0]);
+        r.data[0x240] = 1;
+        r.data[0x302] = 0x1F;
+        let palettes = [(0x1103, 0x300)].into();
+        assert!(described(&r, 0x40));
+        let f = read(&r, 0x100, &HashSet::new(), &palettes).unwrap();
+        assert_eq!((f.size, f.count, f.parts.len()), ((24, 8), 2, 2));
+        let t = &f.draw(&r).unwrap()[0];
+        assert_eq!((t.width, t.height, &t.rgba[64..68]), (48, 8, &[255, 0, 0, 255][..]));
+        assert!(read(&r, 0x100, &HashSet::new(), &HashMap::new()).is_err());
+    }
+}

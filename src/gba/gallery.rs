@@ -109,10 +109,13 @@ impl Order {
     /// generation follows the National Dex in another order again.
     pub fn cries(&self, rom: &Rom) -> Vec<(usize, usize)> {
         let count = EGG - UNUSED.end;
-        let later = UNUSED.start - 1..EGG - 1;
+        // They are counted from 0, unlike the numbers of the National Dex, and
+        // two are left out.
+        let later = UNUSED.start - 1..UNUSED.start + 1 + count;
         let fits = |o: usize| {
             let mut seen = vec![false; later.len()];
-            rom.u16s(o, count).is_ok_and(|l| l.iter().all(|v| later.contains(&(*v as usize)) && !std::mem::replace(&mut seen[*v as usize - later.start], true)))
+            let new = |v: &u16| later.contains(&(*v as usize)) && !std::mem::replace(&mut seen[*v as usize - later.start], true);
+            rom.u16s(o, count).is_ok_and(|l| l.contains(&(later.start as u16)) && l.iter().all(new))
         };
         // The first entries rule out nearly all places at once.
         let likely = |o: usize| rom.u16s(o, 2).is_ok_and(|l| l[0] != l[1] && l.iter().all(|v| later.contains(&(*v as usize))));
@@ -292,7 +295,7 @@ fn trainers(rom: &Rom, pictures: usize) -> BTreeMap<usize, String> {
         }
     }
     // The first two classes have the same name.
-    let same = |o: usize| d[o..o + 13] == d[o + 13..o + 26];
+    let same = |o: usize| d.get(o..o + 13).is_some_and(|a| d.get(o + 13..o + 26) == Some(a));
     let classes = text::lists(rom, 13, highest + 1).into_iter().find(|c| c.1 < 200 && same(c.0));
     let class = |i: usize| classes.and_then(|(at, _)| text::decode(rom.from(at + 13 * i), 13)).map_or("Trainer".into(), |n| capitalized(&n));
     let label = |(c, names): (usize, Vec<String>)| match &names[..] {
@@ -363,5 +366,57 @@ impl Picture {
             Self::Screen(s) => [Some(s.tiles), s.map].into_iter().flatten().collect(),
             _ => Vec::new(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::rom::tests::cartridge;
+    use super::*;
+
+    #[test]
+    fn sheets_are_drawn_in_every_color() {
+        let mut r = cartridge(&[]);
+        // Two pictures of one tile each and two palettes
+        r.data[0x200] = 0x01;
+        r.data[0x220] = 0x02;
+        r.data[0x302..0x306].copy_from_slice(&[0x1F, 0, 0xE0, 0x03]);
+        r.data[0x322..0x324].copy_from_slice(&[0, 0x7C]);
+        let paints = [("Normal", 0x300), ("Schillernd", 0x320)].map(|(name, at)| Paint { name, at, bank: 0 }).into();
+        let mut s = Sheet { at: 0x200, size: 64, skip: 0, frame: (1, 1), columns: 1, split: true, paints };
+        let t = s.draw(&r).unwrap();
+        assert_eq!(t.iter().map(|t| t.name.as_str()).collect::<Vec<_>>(), ["Normal", "Schillernd", "Normal · Bild 2", "Schillernd · Bild 2"]);
+        assert_eq!([&t[0], &t[1], &t[2]].map(|t| t.rgba[..4].to_vec()), [[255, 0, 0, 255], [0, 0, 255, 255], [0, 255, 0, 255]]);
+        s.at = 0x3F0;
+        assert!(s.draw(&r).is_err());
+    }
+
+    #[test]
+    fn pokemon_are_numbered_by_the_national_dex() {
+        let mut r = cartridge(&[]);
+        // The third generation starts at place 277; here the first two are swapped.
+        let numbers = (1..=251u16).chain(387..412).chain([253, 252]).chain(254..=386);
+        r.data.resize(0x800, 0);
+        numbers.enumerate().for_each(|(i, n)| r.data[0x200 + 2 * i..][..2].copy_from_slice(&n.to_le_bytes()));
+        assert!(Order::read(&r).is_err());
+        r.data[0x200 + 2 * 276..][..2].copy_from_slice(&252u16.to_le_bytes());
+        let o = Order::read(&r).unwrap();
+        assert_eq!([0, 25, 251, 252, 277, 411, 412].map(|p| o.number(p)), [None, Some(25), Some(251), None, Some(252), Some(386), None]);
+        assert_eq!(o.who(25), Some(("25".into(), "025 Pikachu".into(), false)));
+        assert_eq!(o.who(413), Some(("201/b".into(), "201 Icognito · B".into(), true)));
+        assert_eq!(o.who(439).unwrap().1, "201 Icognito · ?");
+        assert_eq!((o.who(260), o.who(412).unwrap().1), (None, "Ei".into()));
+        assert_eq!(o.cries(&r).len(), 251);
+    }
+
+    #[test]
+    fn footprints_have_one_bit_per_pixel() {
+        let mut r = cartridge(&[]);
+        // Second pixel of the second tile, first pixel of the third
+        (r.data[0x208], r.data[0x210]) = (2, 1);
+        let t = footprint(&r, 0x200).unwrap();
+        let black = |x: usize, y: usize| t.rgba[4 * (16 * y + x) + 3] == 255;
+        assert!(black(9, 0) && black(0, 8) && !black(8, 0));
+        assert!(footprint(&r, 0x3F0).is_err());
     }
 }

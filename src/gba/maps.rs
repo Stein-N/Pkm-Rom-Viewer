@@ -117,7 +117,6 @@ struct Header {
     kind: u8,
     /// Floor in FireRed and LeafGreen
     floor: i8,
-    music: u16,
 }
 
 pub struct Atlas {
@@ -155,7 +154,7 @@ impl Atlas {
             let own = rom.data.u32_at(table + 4 * layout.checked_sub(1)?).ok()?;
             let events = d.u32_at(4).ok()?;
             let valid = a % 4 == 0 && layout <= count && own != 0 && d.u32_at(0).ok()? == own && (events == 0 || rom.place(events).is_some());
-            valid.then(|| Header { layout, section: d[20], kind: d[23], floor: if found_wide(&layouts) { d[26] as i8 } else { 0 }, music: d.u16_at(16).unwrap_or(0) })
+            valid.then(|| Header { layout, section: d[20], kind: d[23], floor: if found_wide(&layouts) { d[26] as i8 } else { 0 } })
         };
         let headers: HashSet<usize> = (0x40..rom.words()).map(|i| 4 * i).filter(|a| header(*a).is_some()).collect();
         let lists = rom.tables(1, 20, |i, _| rom.place(rom.word(i)).is_some_and(|a| headers.contains(&a)));
@@ -178,20 +177,11 @@ impl Atlas {
     }
 
     fn place(&self, m: &Header) -> String {
-        self.names.get(&m.section).cloned().unwrap_or_else(|| format!("Ort {}", m.section))
-    }
-
-    /// Places where a piece of music plays, the most common first
-    pub fn music(&self) -> BTreeMap<u16, Vec<String>> {
-        let mut out: BTreeMap<u16, Vec<String>> = BTreeMap::new();
-        for m in &self.maps {
-            let list = out.entry(m.music).or_default();
-            let name = self.place(m);
-            if !list.contains(&name) {
-                list.push(name);
-            }
+        match self.names.get(&m.section) {
+            Some(n) if !n.is_empty() => n.clone(),
+            // Rooms that can be anywhere, such as those for exchanging Pokémon
+            _ => "Besonderer Ort".into(),
         }
-        out
     }
 
     pub fn list(&self) -> Vec<Entry> {
@@ -285,7 +275,9 @@ fn found_wide(layouts: &[Option<Layout>]) -> bool {
 /// Names of the places by their number
 fn names(rom: &Rom, maps: &[Header]) -> BTreeMap<u8, String> {
     let (Some(low), Some(high)) = (maps.iter().map(|m| m.section).min(), maps.iter().map(|m| m.section).max()) else { return BTreeMap::new() };
-    let name = |a: u32| text::decode(rom.from(rom.place(a)?), 40).filter(|n| n.chars().count() <= 24);
+    // The words that the program fills in are swapped in Ruby.
+    let ruby = |n: String| if rom.code.starts_with("AXV") { n.replace("AQUA", "MAGMA") } else { n };
+    let name = |a: u32| text::decode(rom.from(rom.place(a)?), 40).filter(|n| n.chars().count() <= 24).map(ruby);
     let read = |table: usize, stride: usize, first: u8, count: usize| -> BTreeMap<u8, String> {
         (first..=u8::MAX).zip(0..count).filter_map(|(s, k)| Some((s, capitalized(&name(rom.data.u32_at(table + stride * k).ok()?)?)))).collect()
     };
@@ -304,4 +296,58 @@ fn names(rom: &Rom, maps: &[Header]) -> BTreeMap<u8, String> {
     let lists = rom.tables(1, 100, |i, _| named(rom.word(i)));
     let fits = lists.iter().find(|t| low >= KANTO && t.1 >= (high - KANTO) as usize);
     fits.map_or_else(BTreeMap::new, |t| read(t.0, 4, KANTO, t.1))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::rom::tests::cartridge;
+    use super::*;
+
+    const P: u32 = 0x0800_0000;
+
+    #[test]
+    fn maps_are_drawn_from_two_layers() {
+        // A map of 2x1 blocks with one tileset
+        let mut r = cartridge(&[2, 1, P + 0x120, P + 0x120, P + 0x130, 0, 0, 0]);
+        r.data.resize(0x8000, 0);
+        r.data[0x120..0x124].copy_from_slice(&[1, 0, 0, 4]);
+        let set = [0, P + 0x1000, P + 0x200, P + 0x140, P + 0x800];
+        set.iter().enumerate().for_each(|(i, v)| r.data[0x130 + 4 * i..][..4].copy_from_slice(&v.to_le_bytes()));
+        // Blocks lie at 0x140: the second has tile 1 below and tile 2 above.
+        r.data[0x150..0x152].copy_from_slice(&[1, 0]);
+        r.data[0x158..0x15A].copy_from_slice(&[2, 0x10]);
+        r.data[0x1020..0x1040].fill(0x11);
+        r.data[0x1040] = 0x01;
+        // Red and, in the second group, blue
+        r.data[0x202..0x204].copy_from_slice(&[0x1F, 0]);
+        r.data[0x222..0x224].copy_from_slice(&[0, 0x7C]);
+        let l = Layout::read(&r, 0x100).unwrap();
+        assert!(!l.sets[0].wide && l.sets[0] == l.sets[1]);
+        let atlas = Atlas { layouts: vec![Some(l), None], sets: Vec::new(), maps: Vec::new(), names: BTreeMap::new() };
+        let t = &atlas.draw(&r, 0).unwrap()[0];
+        assert_eq!((t.width, t.height), (32, 16));
+        let at = |x: usize| &t.rgba[4 * x..4 * x + 4];
+        assert_eq!((at(0), at(1), at(16), at(8)), (&[0, 0, 255, 255][..], &[255, 0, 0, 255][..], &[0, 0, 0, 255][..], &[0, 0, 0, 255][..]));
+        assert!(atlas.draw(&r, 1).is_err() && atlas.draw(&r, 2).is_err());
+        // Sizes that cannot be
+        r.data[0x100] = 0;
+        assert!(Layout::read(&r, 0x100).is_none());
+    }
+
+    #[test]
+    fn names_of_places_are_read() {
+        let mut words = Vec::new();
+        for i in 0..70u32 {
+            words.extend([0x0101_0000 | i % 28, P + 0x400 + 8 * i]);
+        }
+        let mut r = cartridge(&words);
+        r.data.resize(0x800, 0);
+        for i in 0..70 {
+            let t = super::text::tests::encode(if i == 3 { "ROUTE A" } else { "TOWN" });
+            r.data[0x400 + 8 * i..][..t.len()].copy_from_slice(&t);
+        }
+        let header = |section| Header { layout: 1, section, kind: 3, floor: 0 };
+        let names = names(&r, &[header(0), header(69)]);
+        assert_eq!((names.len(), names[&3].as_str(), names[&69].as_str()), (70, "Route A", "Town"));
+    }
 }

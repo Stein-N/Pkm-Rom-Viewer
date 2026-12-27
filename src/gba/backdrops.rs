@@ -57,9 +57,9 @@ pub fn list(rom: &Rom) -> Vec<Entry> {
     }
 
     // Tiles, arrangement and colors that are not packed; Ruby and Sapphire put
-    // the sizes in between.
+    // the size in between.
     let mut number = 0;
-    for (stride, map, colors) in [(3, 1, 2), (5, 2, 4)] {
+    for (stride, map, colors) in [(3, 1, 2), (4, 2, 3)] {
         let boxes = rom.tables(stride, 10, |i, _| {
             packed(i, 0x100..=0x4000).is_some() && packed(i + map, 0x2D0..=0x2D0).is_some() && place(i + colors).is_some_and(|a| rom.packed(a).is_none())
         });
@@ -75,7 +75,7 @@ pub fn list(rom: &Rom) -> Vec<Entry> {
     // Nine tiles and a palette
     let frames = rom.tables(2, 8, |i, k| {
         let step = |n: usize| (rom.word(i + n).wrapping_sub(rom.word(i + n - 2)), rom.word(i + n + 1).wrapping_sub(rom.word(i + n - 1)));
-        let fits = |s: (u32, u32)| (0x120..=0x160).contains(&s.0) && s.1 == 0x20;
+        let fits = |s: (u32, u32)| (0x120..=0x160).contains(&s.0) && (s.1 == 0x20 || s.1 == s.0);
         place(i).is_some() && place(i + 1).is_some() && fits(step(if k == 0 { 2 } else { 0 }))
     });
     if let Some(&(table, count)) = frames.iter().max_by_key(|t| t.1) {

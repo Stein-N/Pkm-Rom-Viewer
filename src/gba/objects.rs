@@ -3,6 +3,7 @@
 //! tables next to it explain.
 
 use super::gallery::{Paint, Picture, Sheet};
+use super::labels;
 use super::rom::Rom;
 use super::screens::{mark, plausible};
 use super::source::{Entry, texture};
@@ -121,7 +122,8 @@ pub fn list(rom: &Rom, known: &HashSet<usize>) -> Vec<Entry> {
                 }
                 _ => {
                     let Ok(mark) = rom.load(*at, bytes).map(|d| mark(&[&d])) else { continue };
-                    ("", format!("sprite-sheet/{mark:08x}"), format!("Grafik {at:07x}"))
+                    let (group, name) = labels::label(mark).map_or_else(|| ("Weitere Sprites", format!("Sprite {at:07x}")), |(g, n)| (g, n.to_owned()));
+                    (group, format!("sprite-sheet/{mark:08x}"), name)
                 }
             };
             out.push(texture(group, path, name, Picture::Sheet(sheet)));

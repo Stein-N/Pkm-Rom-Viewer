@@ -4,6 +4,7 @@ pub mod backdrops;
 pub mod code;
 pub mod figures;
 pub mod gallery;
+pub mod labels;
 pub mod maps;
 pub mod names;
 pub mod objects;

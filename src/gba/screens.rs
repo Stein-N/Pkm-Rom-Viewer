@@ -6,6 +6,7 @@
 
 use super::code;
 use super::gallery::Picture;
+use super::labels;
 use super::rom::Rom;
 use super::source::{Entry, texture};
 use super::tiles::{Canvas, Color, Look, are_colors, colors, frames};
@@ -65,7 +66,7 @@ impl Screen {
         // Without known colors, shades of gray
         let mut paint: Vec<Color> = (0..256).map(|i| [(i % 16 * 17) as u8; 3]).map(|[v, ..]| [v, v, v, 255]).collect();
         for l in &self.palette {
-            let list = palette(rom, l.at).context("Farben fehlen")?;
+            let list = palette(rom, l.at).unwrap_or_default();
             paint.iter_mut().skip(l.to).zip(list.into_iter().take(l.count)).for_each(|(p, c)| *p = c);
         }
         let canvas = match self.map {
@@ -83,7 +84,7 @@ impl Screen {
                 c
             }
         };
-        Ok(vec![canvas.trimmed().texture("Grafik", &format!("{} {:x?} pal {:x?} first {:?}", self.deep, self.tiles, self.palette.iter().map(|l| (l.at, l.to, l.count)).collect::<Vec<_>>(), self.first))])
+        Ok(vec![canvas.trimmed().texture("Grafik", if self.deep { "8 Bit" } else { "4 Bit" })])
     }
 }
 
@@ -193,7 +194,7 @@ fn arrangement(d: &[u8]) -> Option<Range> {
 fn round(d: &[u8]) -> Option<usize> {
     let near = d.windows(2).filter(|w| w[0].abs_diff(w[1]) <= 1).count();
     let next = d.windows(2).filter(|w| w[0].abs_diff(w[1]) == 1).count();
-    let valid = matches!(d.len(), 0x100 | 0x400 | 0x1000) && near * 5 >= d.len() * 3 && next * 20 >= d.len();
+    let valid = matches!(d.len(), 0x100 | 0x400 | 0x1000) && near * 5 >= d.len() * 2 && next * 40 >= d.len();
     valid.then(|| d.iter().copied().max().unwrap_or(0) as usize)
 }
 
@@ -307,8 +308,17 @@ impl Scene<'_> {
         out
     }
 
+    /// Groups of colors that tiles with 256 colors use
+    fn pixels(&self, tiles: usize) -> (usize, usize) {
+        let used = || self.blocks.get(&tiles).into_iter().flat_map(|b| b.data.iter()).filter(|b| **b != 0);
+        (used().min().map_or(0, |b| (b >> 4) as usize), used().max().map_or(0, |b| (b >> 4) as usize))
+    }
+
     /// Colors for tiles without an arrangement
     fn plain(&self, tiles: usize) -> Vec<Load> {
+        if self.blocks.get(&tiles).is_some_and(|b| b.deep) {
+            return self.background(tiles, self.pixels(tiles));
+        }
         let closest = |loads: &[Load], data: &[usize]| {
             let loads = loads.iter().map(|l| l.at);
             loads.chain(data.iter().copied().filter(|a| self.loose(*a).is_some())).min_by_key(|a| a.abs_diff(tiles))
@@ -321,9 +331,9 @@ impl Scene<'_> {
         let block = self.blocks.get(&map)?;
         // Backgrounds that turn have tiles of 256 colors.
         if let Some(highest) = block.round
-            && let Some(tiles) = self.data.iter().copied().find(|a| *a != map && self.is_tiles(*a) && self.blocks[a].deep && (highest + 1..4 * highest + 2).contains(&(self.count(*a) / 2)))
+            && let Some(tiles) = self.data.iter().chain(&self.near).copied().find(|a| *a != map && self.is_tiles(*a) && self.blocks[a].deep && (highest + 1..4 * highest + 2).contains(&(self.count(*a) / 2)))
         {
-            return Some((tiles, Screen { tiles, palette: self.background(tiles, (0, 0)), map: Some(map), width: 0, first: (0, 0), deep: true, round: true, rows: usize::MAX }));
+            return Some((tiles, Screen { tiles, palette: self.background(tiles, self.pixels(tiles)), map: Some(map), width: 0, first: (0, 0), deep: true, round: true, rows: usize::MAX }));
         }
         let (tiles, banks) = block.range?;
         let source = self.source(map, tiles)?;
@@ -335,7 +345,7 @@ impl Scene<'_> {
         };
         // With 256 colors there are half as many tiles.
         let deep = self.blocks[&source].deep && tiles.1 < count / 2;
-        let palette = self.background(source, banks);
+        let palette = self.background(source, if deep { self.pixels(source) } else { banks });
         Some((source, Screen { tiles: source, palette, map: Some(map), width: map_width(&block.data), first: (first, 0), deep, round: false, rows: usize::MAX }))
     }
 }
@@ -396,7 +406,69 @@ pub fn list(rom: &Rom, known: &HashSet<usize>) -> Vec<Entry> {
     // Tiles that some screen arranges need no picture of their own.
     let arranged: HashSet<usize> = out.values().filter(|s| s.0.map.is_some()).map(|s| s.0.tiles).collect();
     out.retain(|at, s| s.0.map.is_some() || !(arranged.contains(at) || maps.contains(at)));
-    let entry = |(at, (s, mark)): (usize, (Screen, u32))| texture("Weitere Grafiken", format!("screen/{mark:08x}"), format!("Grafik {at:07x}"), Picture::Screen(s));
+    let entry = |(at, (s, mark)): (usize, (Screen, u32))| {
+        let (group, name) = match labels::label(mark) {
+            Some((g, n)) => (g, n.to_owned()),
+            None if s.map.is_some() => ("Weitere Grafiken", format!("Grafik {at:07x}")),
+            // Nobody knows in which order these belong.
+            None => ("Weitere Kacheln", format!("Kacheln {at:07x}")),
+        };
+        texture(group, format!("screen/{mark:08x}"), name, Picture::Screen(s))
+    };
     let mut seen = HashSet::new();
     out.into_iter().map(entry).filter(|e| seen.insert(e.asset.path.clone())).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::rom::tests::cartridge;
+    use super::*;
+
+    #[test]
+    fn arrangements_differ_from_drawings() {
+        // Tiles 3 to 130 with the second group of colors
+        let map: Vec<u8> = (3..131u16).flat_map(|t| (t | 0x1000).to_le_bytes()).collect();
+        assert_eq!(arrangement(&map), Some(((3, 130), (1, 1))));
+        assert_eq!(arrangement(&[0x11; 0x100]), None);
+        assert_eq!(arrangement(&map[..10]), None);
+        // One byte per tile
+        let map: Vec<u8> = (0..0x400).map(|i| (i % 32) as u8).collect();
+        assert_eq!((round(&map), round(&[0; 0x400]), round(&map[1..])), (Some(31), None, None));
+        assert!(plausible(&[0x22; 64]) && !plausible(&map) && !plausible(&[0x22; 63]));
+    }
+
+    #[test]
+    fn sizes_of_arrangements() {
+        let v = |n: usize| vec![0u8; 2 * n];
+        assert_eq!([v(1024), v(640), v(600), v(4096)].map(|m| map_width(&m)), [32, 32, 30, 64]);
+        // The right part goes on where the left one ends.
+        let beside: Vec<u8> = (0..0x800u16).flat_map(|i| (if i < 0x400 { i % 32 } else { 32 + i % 32 }).to_le_bytes()).collect();
+        assert_eq!(map_width(&beside), 64);
+    }
+
+    #[test]
+    fn screens_are_drawn_with_the_loaded_colors() {
+        let mut r = cartridge(&[]);
+        r.data[0x220..0x240].fill(0x11);
+        r.data[0x302..0x304].copy_from_slice(&[0x1F, 0]);
+        r.data[0x320..0x322].copy_from_slice(&[1, 0x50]);
+        let map: Vec<u16> = vec![0x5001, 0];
+        let palette = vec![Load { at: 0x300, to: 80, count: 16 }];
+        let s = Screen { tiles: 0x200, palette, map: Some(0x320), width: 2, first: (0, 0), deep: false, round: false, rows: usize::MAX };
+        let mut paint = vec![[9; 4]; 256];
+        paint[81] = [255, 0, 0, 255];
+        let c = arranged(&r.data[0x200..0x240], &map, &paint, &s);
+        assert_eq!((c.width, c.height, c.pixels[0], c.pixels[8]), (16, 8, [255, 0, 0, 255], [0; 4]));
+        // Damaged places
+        assert!(Screen { tiles: 0x3FF, ..s.clone() }.draw(&r).is_err());
+        assert!(Screen { map: Some(0x500), ..s }.draw(&r).is_err());
+    }
+
+    #[test]
+    fn colors_are_recognized_by_the_call() {
+        let r = cartridge(&[]);
+        let call = |to, size| [Some(0x0800_0200), Some(to), Some(size), None];
+        assert_eq!(load(&r, &call(0x20, 0x20)), Some(Load { at: 0x200, to: 0x20, count: 16 }));
+        assert_eq!((load(&r, &call(0x200, 0x20)), load(&r, &call(0, 3)), load(&r, &[None; 4])), (None, None, None));
+    }
 }

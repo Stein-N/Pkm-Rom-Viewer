@@ -10,7 +10,7 @@ use crate::scene::Texture;
 use crate::species;
 use crate::bytes::Bytes;
 use anyhow::{Context, Result, bail};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 /// An asset and how to draw it
@@ -41,30 +41,32 @@ pub struct GbaSource {
 impl GbaSource {
     pub fn open(path: &Path) -> Result<Self> {
         let rom = Rom::open(path)?;
-        let t = std::time::Instant::now();
-        let (assets, locs) = (Vec::new(), Vec::new());
-        let atlas = Atlas::read(&rom).ok();
-        eprintln!("atlas {:?}", t.elapsed());
+        let r = &rom;
+        // Every search goes through the whole cartridge, so they run together.
+        let ((atlas, order), (people, things)) = rayon::join(
+            || rayon::join(|| Atlas::read(r).ok(), || Order::read(r)),
+            || {
+                rayon::join(
+                    || rayon::join(|| gallery::trainer_pictures(r), || gallery::item_icons(r, &gallery::items(r))),
+                    || rayon::join(|| figures::list(r), || backdrops::list(r)),
+                )
+            },
+        );
         let mut list = Vec::new();
-        let order = Order::read(&rom);
         if let Ok(order) = &order {
-            list.extend(gallery::pokemon(&rom, order));
-            list.extend(gallery::small(&rom, order));
+            let (sprites, small) = rayon::join(|| gallery::pokemon(r, order), || gallery::small(r, order));
+            list.extend(sprites.into_iter().chain(small));
         }
-        eprintln!("mon {:?}", t.elapsed());
-        list.extend(gallery::trainer_pictures(&rom));
-        eprintln!("tr {:?}", t.elapsed());
-        list.extend(gallery::item_icons(&rom, &gallery::items(&rom)));
-        list.extend(figures::list(&rom));
-        eprintln!("fig {:?}", t.elapsed());
+        let ((trainers, items), (figures, backdrops)) = (people, things);
+        list.extend(trainers.into_iter().chain(items).chain(figures));
         list.extend(atlas.iter().flat_map(Atlas::list));
-        list.extend(backdrops::list(&rom));
+        list.extend(backdrops);
         let known: HashSet<usize> = list.iter().flat_map(|e| e.picture.data()).collect();
         list.extend(objects::list(&rom, &known));
         let known: HashSet<usize> = list.iter().flat_map(|e| e.picture.data()).collect();
         list.extend(screens::list(&rom, &known));
-        eprintln!("scr {:?}", t.elapsed());
-        let mut source = Self { rom, atlas, assets, locs };
+        number_namesakes(&mut list);
+        let mut source = Self { rom, atlas, assets: Vec::new(), locs: Vec::new() };
         for e in list {
             source.assets.push(e.asset);
             source.locs.push(Loc::Picture(e.picture));
@@ -109,6 +111,19 @@ impl GbaSource {
     }
 }
 
+/// Tells assets with the same name in a group apart.
+fn number_namesakes(list: &mut [Entry]) {
+    let mut total: HashMap<(String, String), (usize, usize)> = HashMap::new();
+    let key = |e: &Entry| (e.asset.group.clone(), e.asset.name.clone());
+    list.iter().for_each(|e| total.entry(key(e)).or_default().0 += 1);
+    for e in list {
+        if let Some((count, seen)) = total.get_mut(&key(e)).filter(|t| t.0 > 1) {
+            *seen += 1;
+            e.asset.name += &format!(" {:0width$}", seen, width = count.to_string().len());
+        }
+    }
+}
+
 impl Source for GbaSource {
     fn unit(&self) -> f32 {
         1.0
@@ -144,5 +159,30 @@ impl Source for GbaSource {
             Some(Loc::Cry(at)) => sappy::cry(&self.rom, *at),
             _ => bail!("not a sound"),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::rom::tests::cartridge;
+    use super::*;
+
+    #[test]
+    fn other_games_are_refused() {
+        let path = std::env::temp_dir().join(format!("pkm-gba-{}.gba", std::process::id()));
+        std::fs::write(&path, &cartridge(&[0x0800_0100; 40]).data).unwrap();
+        let e = GbaSource::open(&path).err().unwrap().to_string();
+        assert!(e.contains("keine bekannten Daten"), "{e}");
+        std::fs::write(&path, b"abc").unwrap();
+        assert!(GbaSource::open(&path).is_err());
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn namesakes_are_numbered() {
+        let entry = |group: &str, name: &str| texture(group, String::new(), name.into(), Picture::Footprint(0));
+        let mut list = [entry("a", "x"), entry("a", "y"), entry("a", "x"), entry("b", "x")];
+        number_namesakes(&mut list);
+        assert_eq!(list.map(|e| e.asset.name), ["x 1", "y", "x 2", "x"]);
     }
 }
