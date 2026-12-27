@@ -51,6 +51,15 @@ impl UnitySource {
             let name = names.being(&model).unwrap_or_else(|| model.clone());
             self.add(Kind::Model, "Pokémon", name, path, Place::Pokemon(model));
         }
+        let mut sets: std::collections::BTreeMap<String, Vec<String>> = Default::default();
+        for (n, p) in self.library.folder("pokemons/common") {
+            // The pictures of a form are split into shared ones and one set per color.
+            sets.entry(n.get(..9).unwrap_or(n).to_owned()).or_default().push(p.to_owned());
+        }
+        for (model, paths) in sets {
+            let name = names.being(&model).unwrap_or_else(|| model.clone());
+            self.add(Kind::Texture, "Modell · Pokémon", name, format!("{POKEMON}/common/{model}"), Place::Set(paths));
+        }
         for (folder, group) in [
             ("persons/field", "Charaktere"),
             ("persons/battle", "Trainer (Kampf)"),

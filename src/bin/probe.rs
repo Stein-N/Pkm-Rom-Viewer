@@ -780,6 +780,37 @@ fn main() -> Result<()> {
                 std::fs::write(Path::new(arg(2)?).join(format!("{n}.txt")), index)?;
             }
         }
+        // clip-sheet <game> <out.png> <cell size> <columns> <model>[;clip[;part of its length[;variant
+        // [;yaw[;zoom]]]]]...: models in the middle of movements
+        "clip-sheet" => {
+            let lib = library::open(Path::new(arg(1)?))?;
+            let (cell, columns): (u32, usize) = (arg(3)?.parse()?, arg(4)?.parse()?);
+            let list = args.get(5..).unwrap_or(&[]);
+            let mut out = image::RgbaImage::new(cell * columns as u32, cell * list.len().div_ceil(columns).max(1) as u32);
+            let mut r = render::headless()?;
+            for (k, spec) in list.iter().enumerate() {
+                let v: Vec<&str> = spec.split(';').collect();
+                let num = |i: usize| v.get(i).and_then(|s| s.parse::<f32>().ok());
+                let Some(i) = lib.assets().iter().position(|a| a.kind == Kind::Model && (a.name.contains(v[0]) || a.path.ends_with(v[0]))) else { println!("{k} no model {}", v[0]); continue };
+                let m = lib.load_model(i, num(3).unwrap_or(0.0) as usize)?;
+                let mut pose = m.model.rest_pose();
+                let clip = v.get(1).filter(|c| !c.is_empty()).and_then(|c| m.clips.iter().find(|x| x.name.contains(*c)));
+                if let Some(c) = clip { c.clip.apply(&m.model, (c.clip.frames() - 1.0) * num(2).unwrap_or(0.5), &mut pose); }
+                println!("{k} {} | {} | {:?} | {:?}", lib.assets()[i].name, clip.map_or("-", |c| &c.name), m.variants, m.model.bounds(&pose));
+                if std::env::var("LOOK").is_ok() {
+                    for (i, x) in m.model.materials.iter().enumerate() { println!("  {} {:?} {:?} {:?} {:?}", x.name, x.alpha, x.color, pose.uv[i], x.texture.map(|t| &m.model.textures[t].name)); }
+                    for (x, v) in m.model.meshes.iter().zip(&pose.mesh_visible) { println!("  {} {} {v}", x.name, m.model.materials[x.material].name); }
+                }
+                r.set_model(Some(&m.model));
+                let opts = ViewOptions { background: [0.2, 0.22, 0.26], grid: false, ..Default::default() };
+                let mut camera = Camera::frame(m.model.bounds(&pose), 1.0);
+                camera.yaw = num(4).unwrap_or(camera.yaw);
+                camera.distance *= num(5).unwrap_or(1.0);
+                r.render(&m.model, &pose, &camera, &opts, [cell - 2; 2]);
+                image::imageops::replace(&mut out, &r.read_back()?, ((k % columns) as u32 * cell).into(), ((k / columns) as u32 * cell).into());
+            }
+            out.save(arg(2)?)?;
+        }
         // textures <game> <every nth>: decodes textures, prints failures and formats
         "textures" => {
             use rayon::prelude::*;

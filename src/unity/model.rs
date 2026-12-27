@@ -1,8 +1,8 @@
 //! Builds models from the objects of a prefab.
 
-use super::anim::{self, Effect, Extras, Follower, UnityClip, UvPart, checksum};
+use super::anim::{self, Effect, Extras, Follower, UnityClip, checksum};
 use super::files::{At, Files};
-use super::material::{self, Paint, Planned};
+use super::material::{self, Flame, Paint, Planned};
 use super::mesh::{self, Geometry, mirror, mirror_rotation};
 use super::serialized::class;
 use super::value::Value;
@@ -43,19 +43,21 @@ pub struct Built {
 
 struct Scene {
     nodes: Vec<Node>,
-    transforms: HashMap<At, usize>,
+    /// Objects and their places in space; references point to both
+    numbers: HashMap<At, usize>,
     behaviours: Vec<(usize, At, Value)>,
 }
 
 impl Scene {
     fn read(files: &mut Files, root: At) -> Result<Self> {
-        let mut out = Self { nodes: Vec::new(), transforms: HashMap::new(), behaviours: Vec::new() };
+        let mut out = Self { nodes: Vec::new(), numbers: HashMap::new(), behaviours: Vec::new() };
         let mut stack = vec![(root, None)];
         while let Some((object, parent)) = stack.pop() {
             ensure!(out.nodes.len() < MOST_OBJECTS, "too many objects");
             let v = files.read(object)?;
             let index = out.nodes.len();
             let above = parent.is_none_or(|p: usize| out.nodes[p].shown);
+            out.numbers.insert(object, index);
             let mut node = Node {
                 name: v.get("m_Name").text().to_owned(),
                 parent,
@@ -75,7 +77,7 @@ impl Scene {
                             rot: Mat3::from_quat(mirror_rotation(q.normalize())),
                             trans: mirror(Vec3::from(t.get("m_LocalPosition").vector::<3>())),
                         };
-                        out.transforms.insert(at, index);
+                        out.numbers.insert(at, index);
                         let children: Vec<At> = t.get("m_Children").list().iter().filter_map(|c| files.follow(at.file, c)).collect();
                         for child in children.into_iter().rev() {
                             let owner = files.read(child)?;
@@ -257,7 +259,7 @@ pub fn load(files: &mut Files, root: At, name: &str, coloring: usize, more: &[At
             None => clips.push((0, more.to_vec())),
         }
     }
-    let mut wanted: HashSet<usize> = drawn.iter().flat_map(|d| &d.bones).flatten().filter_map(|b| scene.transforms.get(b)).copied().collect();
+    let mut wanted: HashSet<usize> = drawn.iter().flat_map(|d| &d.bones).flatten().filter_map(|b| scene.numbers.get(b)).copied().collect();
     for (top, _) in &clips {
         wanted.extend((*top..scene.nodes.len()).filter(|n| scene.below(*n, *top)));
     }
@@ -269,12 +271,18 @@ pub fn load(files: &mut Files, root: At, name: &str, coloring: usize, more: &[At
     meshes.dedup();
     let geometry: HashMap<At, Geometry> = meshes.par_iter().filter_map(|m| Some((*m, mesh::load(files, *m).ok()?))).collect();
 
-    let mut out = Assembly::default();
+    let used = drawn.iter().flat_map(|d| &d.materials).flatten();
+    let flame = used.copied().collect::<HashSet<_>>().into_iter().find_map(|m| Paint::read(files, m).ok()?.flame());
+    let mut out = Assembly { flame, ..Default::default() };
     for d in &drawn {
         let Some(g) = geometry.get(&d.mesh) else { continue };
         out.add(files, &scene, &joints, d, g, &dyes);
     }
-    let extras = Arc::new(out.extras(files, &scene, &joints));
+    let mut extras = out.extras(files, &scene, &joints);
+    let moving = extras.moving();
+    out.plans.iter_mut().enumerate().for_each(|(i, p)| p.align(moving.contains(&i)));
+    extras.uv = out.plans.iter().map(|p| p.uv).collect();
+    let extras = Arc::new(extras);
     let (materials, textures) = material::finish(files, out.plans);
     let of = |n: &usize| &scene.nodes[*n];
     let rig = TreeRig {
@@ -295,6 +303,7 @@ pub fn load(files: &mut Files, root: At, name: &str, coloring: usize, more: &[At
     };
     rest_at_origin(&mut model);
     let mut bound = Vec::new();
+    settle(&mut model, &extras);
     for (top, list) in clips {
         let below = (0..joints.kept.len()).filter(|j| scene.below(joints.kept[*j], top));
         let paths: HashMap<u32, usize> = below.map(|j| (checksum(&scene.path(joints.kept[j], top)), j)).collect();
@@ -318,6 +327,15 @@ fn rest_at_origin(model: &mut Model) {
     }
 }
 
+/// Applies what follows the joints to the pose at rest.
+fn settle(model: &mut Model, extras: &Extras) {
+    let mut pose = model.rest_pose();
+    extras.follow(&mut pose);
+    for (m, (uv, color)) in model.materials.iter_mut().zip(pose.uv.iter().zip(&pose.color)) {
+        (m.uv, m.color) = (*uv, *color);
+    }
+}
+
 /// The growing geometry of a model
 #[derive(Default)]
 struct Assembly {
@@ -328,10 +346,11 @@ struct Assembly {
     /// Skin slots of joints that carry rigid parts
     rigid: HashMap<usize, u32>,
     plans: Vec<Planned>,
+    flame: Option<Flame>,
     /// First and number of the plans for a material with certain colors
     known: HashMap<(Option<At>, String), Range<usize>>,
     /// Meshes and first plan of every material of a renderer
-    renderers: HashMap<At, (Range<usize>, Vec<usize>)>,
+    renderers: HashMap<At, (Range<usize>, Vec<Option<usize>>)>,
 }
 
 impl Assembly {
@@ -342,8 +361,8 @@ impl Assembly {
         }
         let first = self.plans.len();
         match at.and_then(|at| Paint::read(files, at).ok()) {
-            Some(paint) => self.plans.extend(paint.plan(dyes)),
-            None => self.plans.push(Planned { material: Material::default(), color: None, normals: None, uv: ([1.0; 2], [0.0; 2]) }),
+            Some(paint) => self.plans.extend(paint.plan(dyes, self.flame)),
+            None => self.plans.push(Planned { material: Material::default(), color: None, normals: None, uv: ([1.0; 2], [0.0; 2]), below: false }),
         }
         self.known.insert(key, first..self.plans.len());
         first..self.plans.len()
@@ -353,7 +372,7 @@ impl Assembly {
         let skinned = !g.bones.is_empty() && !d.bones.is_empty() && !g.binds.is_empty();
         let (slot, place) = if skinned {
             let first = self.skin.len() as u32;
-            let bone = |i: usize| d.bones.get(i).copied().flatten().and_then(|b| scene.transforms.get(&b)).copied();
+            let bone = |i: usize| d.bones.get(i).copied().flatten().and_then(|b| scene.numbers.get(&b)).copied();
             for (i, bind) in g.binds.iter().enumerate() {
                 let node = bone(i).unwrap_or(d.node);
                 self.skin.push((joints.of[node], joints.within[node] * *bind));
@@ -393,7 +412,8 @@ impl Assembly {
             let at = d.materials.get(i).copied().flatten();
             let none = Vec::new();
             let plans = self.material(files, at, dyes.get(&(d.at, i)).unwrap_or(&none));
-            firsts.push(plans.start);
+            // Parts of helpers stay away.
+            firsts.push((!plans.is_empty()).then_some(plans.start));
             for plan in plans {
                 let start = self.indices.len() as u32;
                 self.indices.extend(part.iter().map(|k| first + k));
@@ -406,11 +426,80 @@ impl Assembly {
         self.renderers.insert(d.at, (begin..self.meshes.len(), firsts));
     }
 
+    /// Material a renderer uses for one of its parts
+    fn plan(&self, renderer: Option<At>, part: usize) -> Option<usize> {
+        self.renderers.get(&renderer?)?.1.get(part).copied().flatten()
+    }
+
     /// Parts that follow joints or curves
     fn extras(&self, files: &mut Files, scene: &Scene, joints: &Joints) -> Extras {
-        let mut out = Extras { uv: self.plans.iter().map(|p| p.uv).collect(), ..Default::default() };
-        let _ = (files, scene, joints, UvPart::Move, |f: Follower| f, |e: Effect| e);
-        out.followers.clear();
+        let mut out = Extras::default();
+        for (at, (meshes, _)) in &self.renderers {
+            let Some(d) = scene.nodes.iter().position(|n| n.parts.contains(at)) else { continue };
+            out.switches.insert(checksum(&scene.path(d, 0)), meshes.clone());
+        }
+        for (node, at, v) in &scene.behaviours {
+            // Pokémon hang values on joints.
+            for s in v.get("mCNViss").list() {
+                let (bone, skin) = (files.follow(at.file, s.get("bone")), files.follow(at.file, s.get("skin")));
+                let joint = bone.and_then(|b| scene.numbers.get(&b)).map(|n| joints.of[*n]);
+                if let (Some(joint), Some((meshes, _))) = (joint, skin.and_then(|s| self.renderers.get(&s))) {
+                    out.followers.push(Follower { joint, effect: Effect::Show(meshes.clone()) });
+                }
+            }
+            for m in v.get("mCustomNodeMaterials").list() {
+                let mut plans = Vec::new();
+                for u in m.get("mp.usings").list() {
+                    let renderer = files.follow(at.file, u.get("renderer"));
+                    plans.extend(self.plan(renderer, u.get("index").size()));
+                }
+                plans.sort();
+                plans.dedup();
+                for p in m.get("cnProperties").list() {
+                    let bone = files.follow(at.file, p.get("bone"));
+                    let Some(joint) = bone.and_then(|b| scene.numbers.get(&b)).map(|n| joints.of[*n]) else { continue };
+                    for plan in &plans {
+                        // The layer below comes right after what covers it.
+                        let layer = plan + 1;
+                        let effect = match p.get("propertyName").text() {
+                            "ColorUVTranslate" => Effect::Move(*plan, None),
+                            "Layer1UVTranslate" => Effect::Move(layer, None),
+                            "Layer1UVTranslateU" => Effect::Move(layer, Some(0)),
+                            "Layer1UVTranslateV" => Effect::Move(layer, Some(1)),
+                            "Mask0UVTranslate" | "Trans" => Effect::Move(*plan, None),
+                            "Mask0UVTranslateV" => Effect::Move(*plan, Some(1)),
+                            "TransU" => Effect::Move(*plan, Some(0)),
+                            "ConstantAlpha" => Effect::Fade(*plan),
+                            _ => continue,
+                        };
+                        let target = match effect {
+                            Effect::Move(m, _) | Effect::Fade(m) => m,
+                            Effect::Show(_) => continue,
+                        };
+                        // Materials without a layer still have values for one.
+                        if target == *plan || self.plans.get(layer).is_some_and(|p| p.below) {
+                            out.followers.push(Follower { joint, effect });
+                        }
+                    }
+                }
+            }
+            // Characters have curves for the pictures of eyes and mouth.
+            for i in 0..4 {
+                let name = format!("Property{i:02}");
+                let p = v.get(&name);
+                if p.get("propertyName").text() != "_UVOffset" {
+                    continue;
+                }
+                let renderer = files.follow(at.file, p.get("renderer"));
+                let Some(plan) = self.plan(renderer, p.get("materialIndex").size()) else { continue };
+                for (axis, letter) in ["x", "y"].iter().enumerate() {
+                    for part in ["baseUV", "offsetUV"] {
+                        let key = (checksum(&scene.path(*node, 0)), checksum(&format!("{name}.{part}.{letter}")));
+                        out.uv_curves.entry(key).or_default().push((plan, axis));
+                    }
+                }
+            }
+        }
         out
     }
 }

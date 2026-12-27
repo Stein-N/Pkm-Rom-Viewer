@@ -5,7 +5,7 @@ use super::value::Value;
 use crate::scene::*;
 use anyhow::{Context, Result, ensure};
 use glam::{EulerRot, Mat3, Quat, Vec3};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -126,27 +126,21 @@ pub fn parse(v: &Value) -> Result<RawClip> {
     })
 }
 
-#[derive(Clone, Debug, PartialEq)]
-pub enum UvPart {
-    /// Movement of the texture
-    Move,
-    /// Its repetition
-    Scale,
-}
+/// Values the artists tied to the place of a joint, a hundredth each
+const TIED: f32 = 100.0;
 
 /// Something other than a joint that follows a joint
 #[derive(Clone, Debug)]
 pub struct Follower {
     pub joint: usize,
-    /// Axis of the joint's position, for single numbers
-    pub axis: Option<usize>,
     pub effect: Effect,
 }
 
 #[derive(Clone, Debug)]
 pub enum Effect {
-    Uv { material: usize, part: UvPart, base: [f32; 2], scale: [f32; 2] },
-    /// Meshes that are shown while the value is above one half
+    /// Movement of the texture of a material, or only along one axis
+    Move(usize, Option<usize>),
+    /// Meshes that are shown while the value is one
     Show(Range<usize>),
     /// Opacity of a material
     Fade(usize),
@@ -157,7 +151,7 @@ pub enum Effect {
 pub struct Extras {
     pub followers: Vec<Follower>,
     /// Curves by path and attribute that move the texture of a material:
-    /// material, axis and whether it is the base or the offset on top
+    /// material and axis
     pub uv_curves: HashMap<(u32, u32), Vec<(usize, usize)>>,
     /// Meshes by the path of their object, for curves that switch them
     pub switches: HashMap<u32, Range<usize>>,
@@ -171,44 +165,43 @@ pub fn uv_transform([sx, sy]: [f32; 2], [ox, oy]: [f32; 2]) -> UvTransform {
 }
 
 impl Extras {
+    /// Materials with textures that move
+    pub fn moving(&self) -> HashSet<usize> {
+        let follow = self.followers.iter().filter_map(|f| if let Effect::Move(m, _) = f.effect { Some(m) } else { None });
+        follow.chain(self.uv_curves.values().flatten().map(|c| c.0)).collect()
+    }
+
     /// Sets what depends on the joints of a pose.
     pub fn follow(&self, pose: &mut Pose) {
-        let mut places = self.uv.clone();
-        let mut moved = vec![false; places.len()];
+        let mut moved: HashMap<usize, [f32; 2]> = HashMap::new();
         for f in &self.followers {
-            let Some(at) = pose.joints.get(f.joint).map(|j| mirror(j.trans)) else { continue };
-            let value = f.axis.map_or(at.x, |a| at[a]);
+            let Some(at) = pose.joints.get(f.joint).map(|j| j.trans * TIED) else { continue };
             match &f.effect {
-                Effect::Uv { material, part, base, scale } => {
-                    let Some(p) = places.get_mut(*material) else { continue };
-                    let at = match f.axis {
-                        // One number for one direction
-                        Some(a) => std::array::from_fn(|i| if i == a { at.x } else { p.1[i] }),
-                        None => [at.x + base[0], at.y + base[1]],
-                    };
-                    match part {
-                        UvPart::Move => p.1 = at,
-                        UvPart::Scale => p.0 = at,
+                Effect::Move(material, axis) => {
+                    let m = moved.entry(*material).or_default();
+                    match axis {
+                        Some(a) => m[*a] += at.x,
+                        None => *m = [m[0] + at.x, m[1] + at.y],
                     }
-                    if scale[0] != 0.0 && scale[1] != 0.0 {
-                        p.0 = *scale;
-                    }
-                    moved[*material] = true;
                 }
                 Effect::Show(meshes) => {
-                    let shown = value > 0.5;
-                    pose.mesh_visible.iter_mut().take(meshes.end).skip(meshes.start).for_each(|v| *v = shown);
+                    pose.mesh_visible.iter_mut().take(meshes.end).skip(meshes.start).for_each(|v| *v = at.x > 0.5);
                 }
                 Effect::Fade(material) => {
                     if let Some(c) = pose.color.get_mut(*material) {
-                        c[3] = value.clamp(0.0, 1.0);
+                        c[3] = at.x.clamp(0.0, 1.0);
                     }
                 }
             }
         }
-        for (i, (scale, at)) in places.into_iter().enumerate().filter(|(i, _)| moved[*i]) {
-            if let Some(uv) = pose.uv.get_mut(i) {
-                *uv = uv_transform(scale, at);
+        self.shift(pose, moved);
+    }
+
+    /// Moves textures away from their place at rest.
+    fn shift(&self, pose: &mut Pose, moved: HashMap<usize, [f32; 2]>) {
+        for (material, by) in moved {
+            if let (Some(uv), Some((scale, at))) = (pose.uv.get_mut(material), self.uv.get(material)) {
+                *uv = uv_transform(*scale, [at[0] + by[0], at[1] + by[1]]);
             }
         }
     }
@@ -297,16 +290,12 @@ impl Clip for UnityClip {
             }
         }
         self.extras.follow(pose);
-        let mut places: HashMap<usize, [f32; 2]> = HashMap::new();
+        let mut moved: HashMap<usize, [f32; 2]> = HashMap::new();
         for (material, axis, first) in &self.uvs {
             let [v] = self.values(*first, time);
-            places.entry(*material).or_default()[*axis] += v;
+            moved.entry(*material).or_default()[*axis] += v;
         }
-        for (material, at) in places {
-            if let (Some(uv), Some((scale, _))) = (pose.uv.get_mut(material), self.extras.uv.get(material)) {
-                *uv = uv_transform(*scale, at);
-            }
-        }
+        self.extras.shift(pose, moved);
         for (first, meshes) in &self.switches {
             let [v] = self.values(*first, time);
             pose.mesh_visible.iter_mut().take(meshes.end).skip(meshes.start).for_each(|s| *s = v > 0.5);

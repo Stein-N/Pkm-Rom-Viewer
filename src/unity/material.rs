@@ -35,7 +35,17 @@ pub enum Recipe {
     Plain(At),
     /// A picture in gray, a mask with one channel per color, and the colors
     Dyed(At, At, [[f32; 3]; 3]),
+    /// A picture repeated along both axes
+    Repeated(At, [u32; 2]),
+    /// Light added to what lies behind
+    Light(At),
+    /// Shapes of flames or smoke with the color at their tip and their bottom.
+    /// A second shape widens the first one or cuts it.
+    Flame { shape: At, second: Option<(At, bool)>, colors: Flame },
 }
+
+/// Colors of fire or smoke, at the tip and at the bottom
+pub type Flame = [[f32; 3]; 2];
 
 /// A material and what to load for it
 pub struct Planned {
@@ -44,6 +54,8 @@ pub struct Planned {
     pub normals: Option<At>,
     /// Repetition and movement of the texture at rest
     pub uv: ([f32; 2], [f32; 2]),
+    /// A second look below the one before
+    pub below: bool,
 }
 
 impl Paint {
@@ -79,10 +91,37 @@ impl Paint {
         self.keywords.split(' ').any(|k| k == keyword)
     }
 
-    /// The looks a material needs, one on top of the other. `dyes` replaces
-    /// colors of a character: channel and color.
-    pub fn plan(&self, dyes: &[(usize, [f32; 3])]) -> Vec<Planned> {
-        if self.slots.contains_key("_Col0Tex") { self.pokemon() } else { vec![self.standard(dyes)] }
+    /// Colors of the fire this material fills a flame with
+    pub fn flame(&self) -> Option<Flame> {
+        let part = |name| self.colors.get(name).map(|c| [c[0], c[1], c[2]]);
+        self.slots.contains_key("_Blend0Tex").then(|| Some([part("_BaseColor")?, part("_LayerColor")?])).flatten()
+    }
+
+    /// The looks a material needs, one below the other. `dyes` replaces
+    /// colors of a character: channel and color. Helpers have no look.
+    pub fn plan(&self, dyes: &[(usize, [f32; 3])], flame: Option<Flame>) -> Vec<Planned> {
+        match flame {
+            _ if self.name.contains("DepthOnly") => Vec::new(),
+            Some(colors) if self.slots.contains_key("_Mask0Tex") => self.burning(colors).into_iter().collect(),
+            _ if self.slots.contains_key("_Blend0Tex") => Vec::new(),
+            _ if self.slots.contains_key("_Col0Tex") => self.pokemon(),
+            _ => vec![self.standard(dyes)],
+        }
+    }
+
+    /// The game draws flames in two steps: where they are and how they look
+    /// there. One material has to do both.
+    fn burning(&self, colors: Flame) -> Option<Planned> {
+        let shape = self.texture("_Mask0Tex")?;
+        let second = self.texture("_Mask1Tex").map(|t| (t, self.has("MASK_CALC_MODE_MULTIPLY")));
+        // Smoke surrounds the body, so its near side would hide it.
+        let cull = if self.slots.contains_key("_Mask1Tex") { Cull::None } else { Cull::Front };
+        let m = Material { alpha: Alpha::Mask, cull, unlit: true, ..self.base() };
+        let mut out = self.planned(m, "_Mask0Tex", Some(Recipe::Flame { shape, second, colors }), None, [0.0; 2]);
+        let scale = [self.number("_Mask0UVScaleU", 1.0), self.number("_Mask0UVScaleV", 1.0)];
+        out.uv = (scale.map(|s| if s == 0.0 { 1.0 } else { s }), [0.0; 2]);
+        out.material.uv = uv_transform(out.uv.0, out.uv.1);
+        Some(out)
     }
 
     fn base(&self) -> Material {
@@ -103,24 +142,30 @@ impl Paint {
         let s = self.slots.get(slot).cloned().unwrap_or(Slot { scale: [1.0; 2], ..Default::default() });
         let uv = (s.scale, [s.offset[0] + base[0], s.offset[1] + base[1]]);
         material.uv = uv_transform(uv.0, uv.1);
-        Planned { material, color, normals, uv }
+        Planned { material, color, normals, uv, below: false }
     }
 
-    /// Pokémon have a picture for the color and a second one that lies on top,
-    /// such as the light in the eyes.
+    /// Pokémon have a picture for the color and often a second one that shows
+    /// through where the first one is transparent, such as the iris of an eye.
     fn pokemon(&self) -> Vec<Planned> {
         let mut m = self.base();
         let tint = self.color("_ConstantColor0");
         m.color = [tint[0], tint[1], tint[2], self.number("_ConstantAlpha", 1.0)];
         let base = [self.number("_ColorBaseU", 0.0), self.number("_ColorBaseV", 0.0)];
         let mut out = vec![self.planned(m, "_Col0Tex", self.texture("_Col0Tex").map(Recipe::Plain), self.texture("_NormalMapTex"), base)];
-        if let Some(t) = self.texture("_L1Col0Tex").filter(|_| self.has("USE_LAYER1")) {
-            let mut m = self.base();
+        if self.number("_DstBlend", 0.0) == 1.0 {
+            out[0].color = self.texture("_Col0Tex").map(Recipe::Light);
+        }
+        let solid = out[0].material.alpha == Alpha::Opaque;
+        let through = solid && self.number("_Layer1OverLerpValue", 1.0) > 0.0 && self.has("USE_LAYER1");
+        if let Some(t) = self.texture("_L1Col0Tex").filter(|_| through) {
+            out[0].material.alpha = Alpha::Blend;
+            let mut m = Material { alpha: Alpha::Opaque, ..self.base() };
             m.name += "_layer";
-            m.alpha = Alpha::Blend;
-            m.color[3] = self.number("_Layer1OverLerpValue", 1.0);
+            let tint = self.color("_L1ConstantColor0");
+            m.color = [tint[0], tint[1], tint[2], 1.0];
             let base = [self.number("_Layer1BaseU", 0.0), self.number("_Layer1BaseV", 0.0)];
-            out.push(self.planned(m, "_L1Col0Tex", Some(Recipe::Plain(t)), None, base));
+            out.push(Planned { below: true, ..self.planned(m, "_L1Col0Tex", Some(Recipe::Plain(t)), None, base) });
         }
         out
     }
@@ -152,6 +197,45 @@ impl Paint {
     }
 }
 
+impl Planned {
+    /// The game places normals apart from colors. Colors repeated in a picture
+    /// of their own can share the place of the normals, unless they move.
+    pub fn align(&mut self, moves: bool) {
+        let (scale, at) = self.uv;
+        if self.normals.is_none() || (scale, at) == ([1.0; 2], [0.0; 2]) && !moves {
+            return;
+        }
+        let count = scale.map(|s| s as u32);
+        let whole = at == [0.0; 2] && (0..2).all(|i| count[i] as f32 == scale[i] && (1..=4).contains(&count[i]));
+        match self.color {
+            Some(Recipe::Plain(color)) if whole && !moves => {
+                self.color = Some(Recipe::Repeated(color, count));
+                self.uv = ([1.0; 2], [0.0; 2]);
+                self.material.uv = UvTransform::default();
+            }
+            _ => self.normals = None,
+        }
+    }
+}
+
+fn repeat(t: &Texture, wrap: [Wrap; 2], count: [u32; 2]) -> Texture {
+    let place = |i: u32, size: u32, wrap: Wrap| match wrap {
+        Wrap::Repeat => i % size,
+        Wrap::Clamp => i.min(size - 1),
+        Wrap::Mirror if i / size % 2 == 1 => size - 1 - i % size,
+        Wrap::Mirror => i % size,
+    };
+    let (width, height) = (t.width * count[0], t.height * count[1]);
+    let pixels = t.rgba.as_chunks::<4>().0;
+    let mut rgba = Vec::with_capacity(t.rgba.len() * (count[0] * count[1]) as usize);
+    for y in 0..height {
+        // Mirrored pictures count from the bottom.
+        let y = t.height - 1 - place(height - 1 - y, t.height, wrap[1]);
+        rgba.extend((0..width).flat_map(|x| pixels[(y * t.width + place(x, t.width, wrap[0])) as usize]));
+    }
+    Texture { width, height, rgba, ..t.clone() }
+}
+
 /// Colors every pixel by the strongest of the three parts of the mask.
 fn dye(color: &mut Texture, mask: &Texture, colors: &[[f32; 3]; 3]) {
     if color.width == 0 || mask.width == 0 {
@@ -175,10 +259,38 @@ fn dye(color: &mut Texture, mask: &Texture, colors: &[[f32; 3]; 3]) {
     });
 }
 
+/// Turns added light into a color that covers as much as it is bright.
+fn light(t: &mut Texture) {
+    for p in t.rgba.as_chunks_mut::<4>().0 {
+        let bright = p[0].max(p[1]).max(p[2]) as u32;
+        if bright > 0 {
+            (0..3).for_each(|i| p[i] = (p[i] as u32 * 255 / bright) as u8);
+        }
+        p[3] = (bright * p[3] as u32 / 255) as u8;
+    }
+}
+
+fn burn(t: &mut Texture, second: Option<(&Texture, bool)>, [tip, bottom]: &Flame) {
+    let (w, h) = (t.width as usize, t.height as usize);
+    for (i, p) in t.rgba.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+        let (x, y) = (i % w, i / w);
+        let mut there = p[0];
+        if let Some((s, cuts)) = second {
+            let (sw, sh) = (s.width as usize, s.height as usize);
+            let other = s.rgba.get((y * sh / h * sw + x * sw / w) * 4).copied().unwrap_or(0);
+            there = if cuts { (there as u32 * other as u32 / 255) as u8 } else { there.saturating_add(other) };
+        }
+        let share = y as f32 / h.max(2) as f32;
+        (0..3).for_each(|k| p[k] = ((tip[k] + (bottom[k] - tip[k]) * share).clamp(0.0, 1.0) * 255.0) as u8);
+        p[3] = there;
+    }
+}
+
 /// Loads the textures of all planned materials, each only once.
 pub fn finish(files: &Files, plans: Vec<Planned>) -> (Vec<Material>, Vec<Texture>) {
-    let mut recipes: Vec<Recipe> = Vec::new();
-    let mut place = |r: Recipe| {
+    // Solid materials keep other values in the alpha channel.
+    let mut recipes: Vec<(Recipe, bool)> = Vec::new();
+    let mut place = |r: (Recipe, bool)| {
         recipes.iter().position(|k| *k == r).unwrap_or_else(|| {
             recipes.push(r);
             recipes.len() - 1
@@ -186,19 +298,32 @@ pub fn finish(files: &Files, plans: Vec<Planned>) -> (Vec<Material>, Vec<Texture
     };
     let mut wanted: Vec<_> = Vec::new();
     for p in &plans {
-        wanted.push((p.color.clone().map(&mut place), p.normals.map(|n| place(Recipe::Plain(n)))));
+        let solid = p.material.alpha == Alpha::Opaque;
+        wanted.push((p.color.clone().map(|c| place((c, solid))), p.normals.map(|n| place((Recipe::Plain(n), false)))));
     }
     // A texture that cannot be read only leaves its material plain.
-    let make = |r: &Recipe| -> Option<(Texture, [Wrap; 2])> {
-        let (first, dyes) = match r {
-            Recipe::Plain(at) => (*at, None),
-            Recipe::Dyed(at, mask, colors) => (*at, Some((*mask, colors))),
-        };
-        let mut t = texture::load(files, first).ok()?;
-        if let Some((mask, colors)) = dyes && let Ok(mask) = texture::load(files, mask) {
-            dye(&mut t, &mask, colors);
+    let make = |(r, solid): &(Recipe, bool)| -> Option<(Texture, [Wrap; 2])> {
+        let (Recipe::Plain(first) | Recipe::Dyed(first, ..) | Recipe::Repeated(first, _) | Recipe::Light(first) | Recipe::Flame { shape: first, .. }) = r;
+        let mut t = texture::load(files, *first).ok()?;
+        let wrap = texture::wrap(files.read(*first).ok()?.get("m_TextureSettings"));
+        match r {
+            Recipe::Dyed(_, mask, colors) => {
+                if let Ok(mask) = texture::load(files, *mask) {
+                    dye(&mut t, &mask, colors);
+                }
+            }
+            Recipe::Repeated(_, count) if t.width * count[0] <= 8192 && t.height * count[1] <= 8192 => t = repeat(&t, wrap, *count),
+            Recipe::Light(_) => light(&mut t),
+            Recipe::Flame { second, colors, .. } => {
+                let second = second.and_then(|(at, cuts)| Some((texture::load(files, at).ok()?, cuts)));
+                burn(&mut t, second.as_ref().map(|(t, cuts)| (t, *cuts)), colors);
+            }
+            _ => {}
         }
-        Some((t, texture::wrap(files.read(first).ok()?.get("m_TextureSettings"))))
+        if *solid {
+            t.make_opaque();
+        }
+        Some((t, wrap))
     };
     let made: Vec<_> = recipes.par_iter().map(make).collect();
     let mut index = vec![None; made.len()];
