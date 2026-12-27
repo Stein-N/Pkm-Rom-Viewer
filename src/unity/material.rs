@@ -37,11 +37,22 @@ pub enum Recipe {
     Dyed(At, At, [[f32; 3]; 3]),
     /// A picture repeated along both axes
     Repeated(At, [u32; 2]),
+    /// A picture in gray that leads from one color to the other
+    Shades(At, [[f32; 3]; 2]),
     /// Light added to what lies behind
     Light(At),
     /// Shapes of flames or smoke with the color at their tip and their bottom.
     /// A second shape widens the first one or cuts it.
     Flame { shape: At, second: Option<(At, bool)>, colors: Flame },
+}
+
+/// Where the second texture of the ground covers the first one
+#[derive(Clone, Debug)]
+pub enum Cover {
+    /// The last number of the vertex colors says it.
+    Corners,
+    /// The brightness of a picture on one of the sheets of coordinates
+    Picture { picture: At, sheet: usize, scale: [f32; 2], offset: [f32; 2] },
 }
 
 /// Colors of fire or smoke, at the tip and at the bottom
@@ -56,6 +67,10 @@ pub struct Planned {
     pub uv: ([f32; 2], [f32; 2]),
     /// A second look below the one before
     pub below: bool,
+    /// The texture lies on the ground like a carpet instead of on the mesh
+    pub carpet: bool,
+    /// Normals have the same place as the color.
+    together: bool,
 }
 
 impl Paint {
@@ -91,6 +106,17 @@ impl Paint {
         self.keywords.split(' ').any(|k| k == keyword)
     }
 
+    /// Light of lamps and windows that only shines at night
+    fn is_glow(&self) -> bool {
+        // Multiplied with what lies behind
+        if self.number("_SrcBlend", 1.0) == 2.0 {
+            return true;
+        }
+        let dark = self.color("_Color")[..3].iter().all(|c| *c < 0.02);
+        let empty = self.texture("_MainTex").is_none();
+        empty && self.number("_DstBlend", 0.0) != 0.0 && (dark || self.texture("_EmissionTex").is_some())
+    }
+
     /// Colors of the fire this material fills a flame with
     pub fn flame(&self) -> Option<Flame> {
         let part = |name| self.colors.get(name).map(|c| [c[0], c[1], c[2]]);
@@ -105,7 +131,8 @@ impl Paint {
             Some(colors) if self.slots.contains_key("_Mask0Tex") => self.burning(colors).into_iter().collect(),
             _ if self.slots.contains_key("_Blend0Tex") => Vec::new(),
             _ if self.slots.contains_key("_Col0Tex") => self.pokemon(),
-            _ => vec![self.standard(dyes)],
+            _ if self.is_glow() => Vec::new(),
+            _ => vec![self.special().unwrap_or_else(|| self.standard(dyes))],
         }
     }
 
@@ -142,7 +169,11 @@ impl Paint {
         let s = self.slots.get(slot).cloned().unwrap_or(Slot { scale: [1.0; 2], ..Default::default() });
         let uv = (s.scale, [s.offset[0] + base[0], s.offset[1] + base[1]]);
         material.uv = uv_transform(uv.0, uv.1);
-        Planned { material, color, normals, uv, below: false }
+        let place = |name: &str| self.slots.get(name).map(|s| (s.scale, s.offset));
+        let carpet = self.number(&format!("{slot}_ProjS"), 0.0) > 0.5;
+        // Projected normals have no switch of their own.
+        let together = !carpet && place(slot) == place("_BumpTex");
+        Planned { material, color, normals, uv, below: false, carpet, together }
     }
 
     /// Pokémon have a picture for the color and often a second one that shows
@@ -170,13 +201,64 @@ impl Paint {
         out
     }
 
+    /// Vertex colors of maps contain shadows.
+    pub fn is_shaded(&self) -> bool {
+        self.numbers.contains_key("_Cascade")
+    }
+
+    /// Second texture of the ground or a wall and where it covers the first one
+    pub fn cover(&self) -> Option<(Planned, Cover)> {
+        if self.base().alpha != Alpha::Opaque {
+            return None;
+        }
+        let picture = |sheet| {
+            let s = self.slots.get("_BlendTex")?;
+            Some(Cover::Picture { picture: s.texture?, sheet, scale: s.scale, offset: s.offset })
+        };
+        let cover = match self.number("_Cascade", 0.0) as i32 {
+            2 => Cover::Corners,
+            3 => picture(0)?,
+            4 => picture(1)?,
+            _ => return None,
+        };
+        let mut m = Material { alpha: Alpha::Blend, ..self.base() };
+        m.name += "_layer";
+        m.color = self.tint("_LayerColor", "_LayerColorIntensity");
+        let normals = self.texture("_LayerBumpTex");
+        let mut out = self.planned(m, "_LayerTex", self.texture("_LayerTex").map(Recipe::Plain), normals, [0.0; 2]);
+        out.together = false;
+        Some((out, cover))
+    }
+
+    fn tint(&self, color: &str, brightness: &str) -> [f32; 4] {
+        let c = self.color(color);
+        // The factor counts light, colors are stored as people see them.
+        let bright = self.number(brightness, 1.0).max(0.0).powf(1.0 / 2.2);
+        [c[0], c[1], c[2], 1.0].map(|v| (v * bright).clamp(0.0, 1.0))
+    }
+
+    /// Looks of water and the sky, which the game computes
+    fn special(&self) -> Option<Planned> {
+        let mut m = self.base();
+        let mix = |a: [f32; 4], b: [f32; 4], t: f32| std::array::from_fn(|i| (a[i] + (b[i] - a[i]) * t).clamp(0.0, 1.0));
+        if let (Some(water), None) = (self.colors.get("_WaterColor"), self.texture("_MainTex")) {
+            m.color = mix(*water, self.color("_SkyColor"), 0.4);
+            (m.color[3], m.alpha) = (0.85, Alpha::Blend);
+            return Some(self.planned(m, "_MainTex", None, None, [0.0; 2]));
+        }
+        if self.slots.contains_key("_SceneryTex") {
+            let [upper, lower] = ["_UpperColor", "_LowerColor"].map(|n| self.color(n)).map(|c| [c[0], c[1], c[2]]);
+            m.unlit = true;
+            m.cull = Cull::None;
+            return Some(self.planned(m, "_MainTex", self.texture("_MainTex").map(|t| Recipe::Shades(t, [upper, lower])), None, [0.0; 2]));
+        }
+        None
+    }
+
     fn standard(&self, dyes: &[(usize, [f32; 3])]) -> Planned {
         let mut m = self.base();
-        let tint = self.color("_Color");
-        let bright = self.number("_ColorIntensity", 1.0);
-        // The factor counts light, colors are stored as people see them.
-        let part = |c: f32| (c * bright.max(0.0).powf(1.0 / 2.2)).clamp(0.0, 1.0);
-        m.color = [part(tint[0]), part(tint[1]), part(tint[2]), if m.alpha == Alpha::Opaque { 1.0 } else { tint[3] }];
+        m.color = self.tint("_Color", "_ColorIntensity");
+        m.color[3] = if m.alpha == Alpha::Opaque { 1.0 } else { self.color("_Color")[3] };
         let main = self.texture("_MainTex");
         let glow = self.texture("_EmissionTex");
         if m.color[..3].iter().all(|c| *c < 0.02) && let Some(glow) = glow {
@@ -191,6 +273,7 @@ impl Paint {
                 dyes.iter().for_each(|(i, c)| colors[(*i).min(2)] = *c);
                 Some(Recipe::Dyed(main, mask, colors))
             }
+            (Some(main), _) if self.number("_DstBlend", 0.0) == 1.0 => Some(Recipe::Light(main)),
             (main, _) => main.map(Recipe::Plain),
         };
         self.planned(m, "_MainTex", color, self.texture("_BumpTex"), [0.0; 2])
@@ -198,11 +281,17 @@ impl Paint {
 }
 
 impl Planned {
+    /// For parts without a material
+    pub fn plain() -> Self {
+        let uv = ([1.0; 2], [0.0; 2]);
+        Self { material: Material::default(), color: None, normals: None, uv, below: false, carpet: false, together: false }
+    }
+
     /// The game places normals apart from colors. Colors repeated in a picture
     /// of their own can share the place of the normals, unless they move.
     pub fn align(&mut self, moves: bool) {
         let (scale, at) = self.uv;
-        if self.normals.is_none() || (scale, at) == ([1.0; 2], [0.0; 2]) && !moves {
+        if self.normals.is_none() || (self.together || (scale, at) == ([1.0; 2], [0.0; 2])) && !moves {
             return;
         }
         let count = scale.map(|s| s as u32);
@@ -303,7 +392,7 @@ pub fn finish(files: &Files, plans: Vec<Planned>) -> (Vec<Material>, Vec<Texture
     }
     // A texture that cannot be read only leaves its material plain.
     let make = |(r, solid): &(Recipe, bool)| -> Option<(Texture, [Wrap; 2])> {
-        let (Recipe::Plain(first) | Recipe::Dyed(first, ..) | Recipe::Repeated(first, _) | Recipe::Light(first) | Recipe::Flame { shape: first, .. }) = r;
+        let (Recipe::Plain(first) | Recipe::Dyed(first, ..) | Recipe::Repeated(first, _) | Recipe::Light(first) | Recipe::Shades(first, _) | Recipe::Flame { shape: first, .. }) = r;
         let mut t = texture::load(files, *first).ok()?;
         let wrap = texture::wrap(files.read(*first).ok()?.get("m_TextureSettings"));
         match r {
@@ -314,6 +403,12 @@ pub fn finish(files: &Files, plans: Vec<Planned>) -> (Vec<Material>, Vec<Texture
             }
             Recipe::Repeated(_, count) if t.width * count[0] <= 8192 && t.height * count[1] <= 8192 => t = repeat(&t, wrap, *count),
             Recipe::Light(_) => light(&mut t),
+            Recipe::Shades(_, [dark, bright]) => {
+                for p in t.rgba.as_chunks_mut::<4>().0 {
+                    let share = p[0] as f32 / 255.0;
+                    (0..3).for_each(|k| p[k] = ((dark[k] + (bright[k] - dark[k]) * share).clamp(0.0, 1.0) * 255.0) as u8);
+                }
+            }
             Recipe::Flame { second, colors, .. } => {
                 let second = second.and_then(|(at, cuts)| Some((texture::load(files, at).ok()?, cuts)));
                 burn(&mut t, second.as_ref().map(|(t, cuts)| (t, *cuts)), colors);

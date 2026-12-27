@@ -2,9 +2,11 @@
 
 use super::anim::{self, Effect, Extras, Follower, UnityClip, checksum};
 use super::files::{At, Files};
-use super::material::{self, Flame, Paint, Planned};
+use super::ground::{Corner, Ground, Pictures, shade};
+use super::material::{self, Cover, Flame, Paint, Planned};
 use super::mesh::{self, Geometry, mirror, mirror_rotation};
 use super::serialized::class;
+use super::texture;
 use super::value::Value;
 use crate::scene::*;
 use anyhow::{Result, ensure};
@@ -218,6 +220,8 @@ struct Joints {
     of: Vec<usize>,
     /// Position of the object in that joint
     within: Vec<Mat4>,
+    /// Places of the kept joints in the whole model at rest
+    world: Vec<Mat4>,
     kept: Vec<usize>,
 }
 
@@ -231,12 +235,15 @@ impl Joints {
                 at = scene.nodes[n].parent;
             }
         }
-        let mut out = Self { of: Vec::new(), within: Vec::new(), kept: Vec::new() };
+        let mut out = Self { of: Vec::new(), within: Vec::new(), world: Vec::new(), kept: Vec::new() };
         for (i, n) in scene.nodes.iter().enumerate() {
             // Objects come after the one they belong to.
             let (joint, within) = match n.parent {
                 Some(p) if !keep[i] => (out.of[p], out.within[p] * n.joint.matrix()),
                 _ => {
+                    // The whole model starts at the origin.
+                    let above = n.parent.map(|p| out.world[out.of[p]] * n.joint.matrix());
+                    out.world.push(above.unwrap_or(Mat4::from_mat3(n.joint.rot * Mat3::from_diagonal(n.joint.scale))));
                     out.kept.push(i);
                     (out.kept.len() - 1, Mat4::IDENTITY)
                 }
@@ -347,6 +354,9 @@ struct Assembly {
     rigid: HashMap<usize, u32>,
     plans: Vec<Planned>,
     flame: Option<Flame>,
+    /// What lies on top of the materials of maps
+    grounds: HashMap<At, Ground>,
+    pictures: Pictures,
     /// First and number of the plans for a material with certain colors
     known: HashMap<(Option<At>, String), Range<usize>>,
     /// Meshes and first plan of every material of a renderer
@@ -361,11 +371,34 @@ impl Assembly {
         }
         let first = self.plans.len();
         match at.and_then(|at| Paint::read(files, at).ok()) {
-            Some(paint) => self.plans.extend(paint.plan(dyes, self.flame)),
-            None => self.plans.push(Planned { material: Material::default(), color: None, normals: None, uv: ([1.0; 2], [0.0; 2]), below: false }),
+            Some(paint) => {
+                self.plans.extend(paint.plan(dyes, self.flame));
+                if let Some(at) = at.filter(|_| paint.is_shaded() && self.plans.len() > first) {
+                    let last = self.plans.len();
+                    self.ground(files, at, &paint);
+                    self.known.insert(key, first..last);
+                    return first..last;
+                }
+            }
+            None => self.plans.push(Planned::plain()),
         }
         self.known.insert(key, first..self.plans.len());
         first..self.plans.len()
+    }
+
+    /// Prepares what lies on top of a material of a map.
+    fn ground(&mut self, files: &Files, at: At, paint: &Paint) {
+        let last = self.plans.len();
+        let mut ground = Ground { plan: last, cover: None, picture: None };
+        if let Some((plan, cover)) = paint.cover() {
+            if let Cover::Picture { picture, .. } = cover {
+                let load = || texture::load(files, picture).ok().map(Arc::new);
+                ground.picture = self.pictures.entry(picture).or_insert_with(load).clone();
+            }
+            ground.cover = Some(cover);
+            self.plans.push(plan);
+        }
+        self.grounds.insert(at, ground);
     }
 
     fn add(&mut self, files: &mut Files, scene: &Scene, joints: &Joints, d: &Drawn, g: &Geometry, dyes: &Dyes) {
@@ -406,6 +439,7 @@ impl Assembly {
         }
         // Parts scaled by a negative number are inside out.
         let mirrored = place.determinant() < 0.0;
+        let world = joints.world[joints.of[d.node]];
         let begin = self.meshes.len();
         let mut firsts = Vec::new();
         for (i, part) in g.parts.iter().enumerate() {
@@ -414,16 +448,57 @@ impl Assembly {
             let plans = self.material(files, at, dyes.get(&(d.at, i)).unwrap_or(&none));
             // Parts of helpers stay away.
             firsts.push((!plans.is_empty()).then_some(plans.start));
-            for plan in plans {
-                let start = self.indices.len() as u32;
-                self.indices.extend(part.iter().map(|k| first + k));
-                if mirrored {
-                    self.indices[start as usize..].as_chunks_mut::<3>().0.iter_mut().for_each(|t| t.swap(1, 2));
+            let mut part: Vec<u32> = part.clone();
+            if mirrored {
+                part.as_chunks_mut::<3>().0.iter_mut().for_each(|t| t.swap(1, 2));
+            }
+            let name = &scene.nodes[d.node].name;
+            let Some(ground) = at.and_then(|at| self.grounds.get(&at)).cloned().filter(|_| !plans.is_empty()) else {
+                for plan in plans {
+                    self.mesh(name, plan, part.iter().map(|k| first + k));
                 }
-                self.meshes.push(Mesh { name: scene.nodes[d.node].name.clone(), material: plan, indices: start..self.indices.len() as u32 });
+                continue;
+            };
+            let lay = |v: &mut Vertex, carpet: bool| {
+                if carpet {
+                    let at = world.transform_point3(Vec3::from(v.pos));
+                    v.uv = [-at.x, 1.0 - at.z];
+                }
+            };
+            let color = |i: u32| g.colors.get(i as usize).copied().unwrap_or([1.0; 4]);
+            let carpet = self.plans[plans.start].carpet;
+            if ground.cover.is_none() {
+                for i in part.iter().collect::<HashSet<_>>() {
+                    let v = &mut self.vertices[(first + i) as usize];
+                    v.color = shade(color(*i));
+                    lay(v, carpet);
+                }
+                self.mesh(name, plans.start, part.iter().map(|k| first + k));
+                continue;
+            }
+            let corner = |i: u32| {
+                let sheet = |s: usize| g.uvs[s].get(i as usize).copied().unwrap_or_default();
+                let vertex = Vertex { color: shade(color(i)), ..self.vertices[(first + i) as usize] };
+                Corner { vertex, sheets: [sheet(0), sheet(1)], share: color(i)[3] }
+            };
+            let corners: HashMap<u32, Corner> = part.iter().map(|i| (*i, corner(*i))).collect();
+            let cut = ground.cut(&part, &corners, skinned);
+            for (plan, mut corners) in [(plans.start, cut.base), (ground.plan, cut.top)] {
+                let (start, count, carpet) = (self.vertices.len() as u32, corners.len() as u32, self.plans[plan].carpet);
+                corners.iter_mut().for_each(|v| lay(v, carpet));
+                self.vertices.extend(corners);
+                if count > 0 {
+                    self.mesh(name, plan, start..start + count);
+                }
             }
         }
         self.renderers.insert(d.at, (begin..self.meshes.len(), firsts));
+    }
+
+    fn mesh(&mut self, name: &str, material: usize, indices: impl Iterator<Item = u32>) {
+        let start = self.indices.len() as u32;
+        self.indices.extend(indices);
+        self.meshes.push(Mesh { name: name.to_owned(), material, indices: start..self.indices.len() as u32 });
     }
 
     /// Material a renderer uses for one of its parts
@@ -434,9 +509,10 @@ impl Assembly {
     /// Parts that follow joints or curves
     fn extras(&self, files: &mut Files, scene: &Scene, joints: &Joints) -> Extras {
         let mut out = Extras::default();
-        for (at, (meshes, _)) in &self.renderers {
-            let Some(d) = scene.nodes.iter().position(|n| n.parts.contains(at)) else { continue };
-            out.switches.insert(checksum(&scene.path(d, 0)), meshes.clone());
+        for (node, at) in scene.nodes.iter().enumerate().flat_map(|(i, n)| n.parts.iter().map(move |p| (i, p))) {
+            if let Some((meshes, _)) = self.renderers.get(at) {
+                out.switches.insert(checksum(&scene.path(node, 0)), meshes.clone());
+            }
         }
         for (node, at, v) in &scene.behaviours {
             // Pokémon hang values on joints.

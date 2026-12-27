@@ -3,6 +3,7 @@
 pub mod anim;
 pub mod bundle;
 pub mod files;
+pub mod ground;
 pub mod material;
 pub mod mesh;
 pub mod model;
