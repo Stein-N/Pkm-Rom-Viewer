@@ -11,6 +11,7 @@ Sounds aus eigenen Spiel-Dumps. Es läuft kein Browser und kein Webserver mit.
 | Nintendo DS | `.nds` | Nitro-3D-Modelle, Texturen, 5 Animationstypen, 2D-Grafiken, SDAT-Sound |
 | Nintendo 3DS | entschlüsselte `.cia`, `.3ds`, `.cci`, `.cxi` | BCH-Modelle, PICA-Texturen, CLIM-Menübilder, Skelett-, Material- und Sichtbarkeitsanimationen, CSTM-, CWAV- und CSAR-Sound |
 | Switch | entpackter Spielordner mit `romfs/arc/data.trpfd` | Trinity-Modelle, BNTX-Texturen, Skelett- und Materialanimationen, Wwise-Sound |
+| Switch (Let's Go, Schwert/Schild) | entpackter Spielordner mit `romfs/bin/archive` | GFBMDL-Modelle, GFBANM-Animationen, BNTX-Texturen, Menübilder, Wwise-Sound |
 | Switch (Strahlender Diamant) | entpackter Spielordner mit `romfs/Data` | Unity-Modelle mit Animationen, Texturen, Menübilder, Wwise-Sound |
 | Switch 2 (Pokopia) | entpackter Spielordner mit `base/romfs/motor_asset_re` | G1M-Modelle mit Skelett, G1T-Texturen und Menübilder |
 
@@ -134,6 +135,17 @@ Hinter Gebäuden und Objekten steht in Klammern, was sie sind. Den internen Name
 - **Alle anderen:** Dort stehen Ort und Art, zum Beispiel `c7_house_02 (Nevaio City,
   Haus)`. Der Ort kommt aus den Karten des Spiels, die Art aus dem Viewer. Steht
   ein Modell an mehreren Orten, erscheint nur die Art, etwa `sign01 (Schild)`.
+
+## Let's Go und Schwert/Schild
+
+- Alle Pokémon mit Formen, Mega- und Gigadynamax-Gestalten und schillernder Farbe, dazu Figuren
+  mit Animationen, Gegenstände, Karten, Innenräume, Kampfhintergründe und Attacken-Modelle.
+- Die Spielfiguren sind angezogen, in Let's Go mit allen Outfits zur Auswahl. In Schwert/Schild
+  steht jedes Kleidungsstück auch einzeln.
+- Musik, Rufe und Effekte tragen, wo möglich, den deutschen Namen von Pokémon oder Attacke. Rund
+  1100 Klänge aus Schwert/Schild ohne auffindbaren Namen stehen unter „Weitere Klänge“.
+- Lange Musikstücke aus Let's Go brauchen bis zu 20 Sekunden zum Laden.
+- Weltansicht, Partikeleffekte und Animationen der Zwischensequenzen fehlen. Wasser ist einfarbig.
 
 ## Strahlender Diamant
 
@@ -421,6 +433,7 @@ git push origin 0.6.0
 - `src/cast.rs`: Namen der Charaktere
 - `src/sorting.rs`: Kategorien nach Namen, für Sounds, Attacken und unbekannte Spiele
 - `src/switch`: TRPFS-Archive, Trinity-Formate, BNTX, Wwise
+- `src/gfpak`: Let's Go und Schwert/Schild mit GFPAK-Archiven, Modellen und Animationen
 - `src/unity`: Strahlender Diamant mit Asset-Bundles, Modellen, Animationen und Bildern
 - `src/katana`: Pokopia mit Archiv, Objektdatenbanken, Texttabellen, G1M und G1T
 - `src/games.rs`: erkennt Spiele an ihren Kopfdaten, für die Startseite
