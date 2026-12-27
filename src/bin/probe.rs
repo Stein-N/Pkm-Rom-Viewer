@@ -972,6 +972,14 @@ fn main() -> Result<()> {
             println!("{} sounds", res.len());
             for (k, (n, d)) in stats { println!("{k}: {n}, avg {:.1}s", d / n as f32); }
         }
+        // lengths <game> <group> <every nth>: seconds of the sounds of a group
+        "lengths" => {
+            use rayon::prelude::*;
+            let lib = library::open(Path::new(arg(1)?))?;
+            let list: Vec<usize> = (0..lib.assets().len()).filter(|&i| lib.assets()[i].kind == Kind::Sound && lib.assets()[i].group == args[2]).step_by(arg(3)?.parse()?).collect();
+            for (i, r) in list.par_iter().map(|&i| (i, lib.load_sound(i).map(|s| s.duration()))).collect::<Vec<_>>() { print!("{} {}; ", lib.assets()[i].name, r.map_or_else(|e| e.to_string(), |d| format!("{d:.0}"))); }
+            println!();
+        }
         // wav <game> <name part> <out>
         "wav" => {
             let lib = library::open(Path::new(arg(1)?))?;

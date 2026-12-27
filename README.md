@@ -7,6 +7,7 @@ Sounds aus eigenen Spiel-Dumps. Es läuft kein Browser und kein Webserver mit.
 
 | Plattform | Eingabe | Inhalt |
 | --- | --- | --- |
+| Game Boy | `.gb`, `.gbc` | Sprites, Trainer, Karten, Kacheln, Musik, Effekte und Rufe von Rot bis Kristall |
 | Nintendo DS | `.nds` | Nitro-3D-Modelle, Texturen, 5 Animationstypen, 2D-Grafiken, SDAT-Sound |
 | Nintendo 3DS | entschlüsselte `.cia`, `.3ds`, `.cci`, `.cxi` | BCH-Modelle, PICA-Texturen, CLIM-Menübilder, Skelett-, Material- und Sichtbarkeitsanimationen, CSTM-, CWAV- und CSAR-Sound |
 | Switch | entpackter Spielordner mit `romfs/arc/data.trpfd` | Trinity-Modelle, BNTX-Texturen, Skelett- und Materialanimationen, Wwise-Sound |
@@ -92,6 +93,18 @@ zeigen, zum Beispiel `rstr0012_00_fi (Troy, Champ)`. Die Zuordnung stammt aus de
 Trainertabellen des Spiels. Teilen sich mehrere Trainer ein Modell, steht dort
 nur die Klasse, etwa `(Käfersammler)`. Modelle ohne Eintrag in diesen Tabellen
 (viele Nebenfiguren, auch die Professoren in Karmesin) bleiben ohne Zusatz.
+
+## Rot bis Kristall (Game Boy)
+
+- **Grafiken:** Pokémon von vorne und hinten, Trainer und Figuren. Rot, Blau und Gelb zeigen die
+  Farben des Super Game Boy, Gold, Silber und Kristall auch die schillernden.
+- **Karten** erscheinen als Bild, einzeln und als ganzes Kanto und Johto. Rot, Blau und Gelb nennen
+  ihre Innenräume nicht, diese tragen deshalb nur Nummern.
+- **Sounds:** Der Viewer lässt das Tonprogramm des Spiels auf einem nachgebildeten Game Boy laufen.
+  Endlose Musik spielt zwei Durchgänge und blendet dann aus. Die Titel der Lieder stammen aus dem
+  Viewer, einzelne Einträge ohne Ton meldet er beim Öffnen.
+- Pokémon tragen deutsche Namen, alle anderen Namen stehen in der Sprache der ROM.
+- 3D-Modelle gibt es in diesen Spielen nicht.
 
 ## Diamant/Perl bis Schwarz 2/Weiß 2
 
@@ -208,6 +221,8 @@ Beim ersten Start fragt der Viewer nach einem Ort und legt dort diesen Ordner an
 ```text
 PkmViewer
 ├── Games
+│   ├── gb        Game-Boy-ROMs
+│   ├── gba       Game-Boy-Advance-ROMs
 │   ├── nds       NDS-ROMs
 │   ├── 3ds       entschlüsselte 3DS-ROMs
 │   ├── switch    entpackte Switch-Spiele, ein Ordner je Spiel
@@ -221,6 +236,7 @@ PkmViewer
   per Drag & Drop öffnen.
 - **Keyarts:** Die Bilder der Switch-Spiele stammen aus dem Spiel selbst. Für NDS- und
   3DS-Spiele lädt der Viewer das Cover einmalig von [GameTDB](https://www.gametdb.com),
+  für Game-Boy-Spiele von [libretro-thumbnails](https://github.com/libretro-thumbnails) und
   für Pokémon Masters EX das App-Icon aus dem App Store. Übertragen wird dabei nur der
   Produktcode des Spiels, etwa `IRBD`. Ohne Internet erscheint das kleine Icon aus der
   ROM. Für ein eigenes Bild die Datei in `Keyart` ersetzen. Fehlt einem entpackten
@@ -387,6 +403,7 @@ git push origin 0.6.0
 
 ## Aufbau
 
+- `src/gb`: Game Boy mit Prozessor, Soundchip, Bildern und Karten
 - `src/nds`: ROM-Dateisystem, Nitro-Formate, SDAT, Namen und Kategorien je Generation
 - `src/n3ds`: CIA und RomFS, GARC, BCH, Texture Combiner, Bewegungen, Sound
 - `src/cast.rs`: Namen der Charaktere
