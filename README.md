@@ -7,9 +7,12 @@ Sounds aus eigenen Spiel-Dumps. Es läuft kein Browser und kein Webserver mit.
 
 | Plattform | Eingabe | Inhalt |
 | --- | --- | --- |
+| Game Boy | `.gb`, `.gbc` | Sprites, Trainer, Karten, Kacheln, Musik, Effekte und Rufe von Rot bis Kristall |
 | Nintendo DS | `.nds` | Nitro-3D-Modelle, Texturen, 5 Animationstypen, 2D-Grafiken, SDAT-Sound |
 | Nintendo 3DS | entschlüsselte `.cia`, `.3ds`, `.cci`, `.cxi` | BCH-Modelle, PICA-Texturen, CLIM-Menübilder, Skelett-, Material- und Sichtbarkeitsanimationen, CSTM-, CWAV- und CSAR-Sound |
 | Switch | entpackter Spielordner mit `romfs/arc/data.trpfd` | Trinity-Modelle, BNTX-Texturen, Skelett- und Materialanimationen, Wwise-Sound |
+| Switch (Let's Go, Schwert/Schild) | entpackter Spielordner mit `romfs/bin/archive` | GFBMDL-Modelle, GFBANM-Animationen, BNTX-Texturen, Menübilder, Wwise-Sound |
+| Switch (Strahlender Diamant) | entpackter Spielordner mit `romfs/Data` | Unity-Modelle mit Animationen, Texturen, Menübilder, Wwise-Sound |
 | Switch 2 (Pokopia) | entpackter Spielordner mit `base/romfs/motor_asset_re` | G1M-Modelle mit Skelett, G1T-Texturen und Menübilder |
 
 Andere NDS- und 3DS-Spiele mit denselben Formaten öffnen sich ebenfalls. Dort sortiert
@@ -49,6 +52,10 @@ claude mcp add --scope user pkm-rom-viewer -- "C:\Pfad\Pkm-Rom-Viewer.exe" --mcp
 | `asset_info` | Größe, Varianten, Texturen und Animationen eines Modells, Länge eines Sounds |
 | `preview_assets` | Bild eines Modells oder einer Textur, auf Wunsch in einer Animation, bis zu 25 auf einmal |
 | `export_assets` | Schreibt GLB, PNG und WAV und nennt die Pfade der Dateien |
+| `list_tables` | Tabellen der Spieldaten mit Anzahl und Feldern |
+| `search_data` | Pokémon, Attacken, Items, Trainer, Fundorte, Karten, Texte und Skripte, auch über das, worauf sie verweisen |
+| `read_data` | Ganze Datensätze nach ID, mit den Namen aller genannten IDs |
+| `export_data` | Schreibt die Spieldaten als JSON |
 
 - Ohne Angabe landen die Dateien in `Export/<Spielname>`. Der Agent kann mit `folder` jeden
   anderen Ordner nennen. Gleichnamige Dateien darin werden ersetzt.
@@ -93,6 +100,18 @@ Trainertabellen des Spiels. Teilen sich mehrere Trainer ein Modell, steht dort
 nur die Klasse, etwa `(Käfersammler)`. Modelle ohne Eintrag in diesen Tabellen
 (viele Nebenfiguren, auch die Professoren in Karmesin) bleiben ohne Zusatz.
 
+## Rot bis Kristall (Game Boy)
+
+- **Grafiken:** Pokémon von vorne und hinten, Trainer und Figuren. Rot, Blau und Gelb zeigen die
+  Farben des Super Game Boy, Gold, Silber und Kristall auch die schillernden.
+- **Karten** erscheinen als Bild, einzeln und als ganzes Kanto und Johto. Rot, Blau und Gelb nennen
+  ihre Innenräume nicht, diese tragen deshalb nur Nummern.
+- **Sounds:** Der Viewer lässt das Tonprogramm des Spiels auf einem nachgebildeten Game Boy laufen.
+  Endlose Musik spielt zwei Durchgänge und blendet dann aus. Die Titel der Lieder stammen aus dem
+  Viewer, einzelne Einträge ohne Ton meldet er beim Öffnen.
+- Pokémon tragen deutsche Namen, alle anderen Namen stehen in der Sprache der ROM.
+- 3D-Modelle gibt es in diesen Spielen nicht.
+
 ## Diamant/Perl bis Schwarz 2/Weiß 2
 
 - **Sprites:** Kampfsprites, Formen, Icons, Items, Trainer und Fußabdrücke tragen ihre deutschen
@@ -120,6 +139,28 @@ Hinter Gebäuden und Objekten steht in Klammern, was sie sind. Den internen Name
 - **Alle anderen:** Dort stehen Ort und Art, zum Beispiel `c7_house_02 (Nevaio City,
   Haus)`. Der Ort kommt aus den Karten des Spiels, die Art aus dem Viewer. Steht
   ein Modell an mehreren Orten, erscheint nur die Art, etwa `sign01 (Schild)`.
+
+## Let's Go und Schwert/Schild
+
+- Alle Pokémon mit Formen, Mega- und Gigadynamax-Gestalten und schillernder Farbe, dazu Figuren
+  mit Animationen, Gegenstände, Karten, Innenräume, Kampfhintergründe und Attacken-Modelle.
+- Die Spielfiguren sind angezogen, in Let's Go mit allen Outfits zur Auswahl. In Schwert/Schild
+  steht jedes Kleidungsstück auch einzeln.
+- Musik, Rufe und Effekte tragen, wo möglich, den deutschen Namen von Pokémon oder Attacke. Rund
+  1100 Klänge aus Schwert/Schild ohne auffindbaren Namen stehen unter „Weitere Klänge“.
+- Lange Musikstücke aus Let's Go brauchen bis zu 20 Sekunden zum Laden.
+- Weltansicht, Partikeleffekte und Animationen der Zwischensequenzen fehlen. Wasser ist einfarbig.
+
+## Strahlender Diamant
+
+- Alle Pokémon in normalen und schillernden Farben, Formen und die Animationen aus Kampf und
+  Oberwelt. Figuren und Trainer tragen deutsche Namen.
+- Karten der Oberwelt als Ganzes und nach Orten, dazu Innenräume, Untergrundhöhlen,
+  Kampfhintergründe sowie Gebäude und Objekte einzeln. Große Karten ergeben GLB-Dateien mit
+  100 MB und mehr.
+- Musik (auch in der DS-Fassung), Rufe und Effekte sind nach Ort, Pokémon und Attacke benannt.
+- Partikeleffekte erscheinen nicht als Modell, nur ihre Texturen. Feuer, Rauch und Wasser sind
+  vereinfacht. Leuchtende Perle sollte genauso funktionieren, ist aber nicht getestet.
 
 ## Kategorien und Namen
 
@@ -208,6 +249,8 @@ Beim ersten Start fragt der Viewer nach einem Ort und legt dort diesen Ordner an
 ```text
 PkmViewer
 ├── Games
+│   ├── gb        Game-Boy-ROMs
+│   ├── gba       Game-Boy-Advance-ROMs
 │   ├── nds       NDS-ROMs
 │   ├── 3ds       entschlüsselte 3DS-ROMs
 │   ├── switch    entpackte Switch-Spiele, ein Ordner je Spiel
@@ -221,6 +264,7 @@ PkmViewer
   per Drag & Drop öffnen.
 - **Keyarts:** Die Bilder der Switch-Spiele stammen aus dem Spiel selbst. Für NDS- und
   3DS-Spiele lädt der Viewer das Cover einmalig von [GameTDB](https://www.gametdb.com),
+  für Game-Boy-Spiele von [libretro-thumbnails](https://github.com/libretro-thumbnails) und
   für Pokémon Masters EX das App-Icon aus dem App Store. Übertragen wird dabei nur der
   Produktcode des Spiels, etwa `IRBD`. Ohne Internet erscheint das kleine Icon aus der
   ROM. Für ein eigenes Bild die Datei in `Keyart` ersetzen. Fehlt einem entpackten
@@ -353,6 +397,81 @@ Auswahl der Variante wechselt zwischen zwei Frisuren mit passender Uniform.
 - Die Hautfarbe legt das Spiel erst zur Laufzeit fest, der Viewer nimmt einen
   festen Ton.
 
+## Spieldaten im JSON-Format
+
+Aus den Spielen für Game Boy liest der Viewer auch Werte, Karten, Texte und Skripte. Jeder
+Datensatz ist ein JSON-Objekt mit `id` und `name`. Datensätze verweisen über diese IDs
+aufeinander, zum Beispiel `"move": "move/33"`. Die IDs bleiben gleich, solange sich die ROM nicht
+ändert. Bilder und Sounds nennen ihren Pfad im Viewer (`pokemon/25/front`, `cry/25`,
+`music/2/ba`, `figure/3`, `map/24.4`). Texte stehen so da, wie sie in der ROM stehen, Pokémon haben
+zusätzlich ihren deutschen Namen in `german`. Was ein Spiel nicht kennt, fehlt oder ist `null`.
+
+Beim Export als JSON (UTF-8) entsteht dieser Ordner:
+
+| Datei | Inhalt |
+| --- | --- |
+| `index.json` | `format` (Version des Formats, zurzeit 1), `game`, `tables` mit Datei und Anzahl je Tabelle, `notes` mit allem, was nicht gelesen werden konnte |
+| `pokemon.json`, `moves.json`, … | eine Datei je Tabelle: `{"format": 1, "table": "pokemon", "records": {"pokemon/1": {…}, …}}` |
+| `maps/<Karte>.json` | eine Datei je Karte, das Objekt der Karte selbst |
+| `assets.json` | zu jedem Bild und Sound, den ein Datensatz nennt: `kind`, `group` und `name`. So heißen Ordner und Datei beim Export der Texturen und Sounds |
+
+In Godot genügt das zum Laden:
+
+```gdscript
+func load_records(file: String) -> Dictionary:
+    return JSON.parse_string(FileAccess.get_file_as_string(file))["records"]
+
+var pokemon := load_records("res://daten/pokemon.json")
+var moves := load_records("res://daten/moves.json")
+print(moves[pokemon["pokemon/25"]["level_moves"][0]["move"]]["name"])  # THUNDERSHOCK
+```
+
+Felder wie `picture`, `pictures`, `sprite`, `cry` und `music` nennen immer ein Bild oder einen Sound.
+
+| Tabelle | ID | Wichtige Felder |
+| --- | --- | --- |
+| `pokemon` | `pokemon/<Pokédex-Nummer>` | `stats`, `types`, `abilities`, `evolutions`, `level_moves`, `machine_moves`, `egg_moves`, `held_items`, `dex`, `pictures`, `cry` |
+| `moves` | `move/<Nr>` | `type`, `power`, `accuracy` (Prozent), `pp`, `effect`, `effect_chance`, `description` |
+| `abilities` | `ability/<Nr>` | `description` |
+| `items` | `item/<Nr>` | `price`, `pocket`, `description`, `teaches` (Attacke einer TM/VM), `held_effect`, `parameter` |
+| `types` | `type/<Nr>` | `attack_factors`: Wirkung auf jeden Typ (0, 0.5, 1, 2) |
+| `trainers` | `trainer/<Klasse>/<Nr>` | `class`, `party` mit `pokemon`, `level`, `moves`, `item`, dazu `items`, `reward`, `picture` |
+| `encounters` | `encounters/<Karte>` | `map`, `areas` mit `method`, `time`, `rate` und `slots` (`pokemon`, `min_level`, `max_level`, `chance`) |
+| `maps` | `map/<Karte>` | siehe unten |
+| `tilesets` | `tileset/<Nr>` | `passable_tiles`, `grass_tile` |
+| `texts` | `text/<Ort>` | `text`, `used_by` mit `map` und `by` (`person/2`, `sign/0`, …) |
+| `scripts` | `script/<Ort>` | `language`, `translated`, `commands`, `used_by` |
+
+**Karten**
+
+- `width` und `height` zählen Felder von 16 × 16 Pixeln. Alle Positionen `x` und `y` sind Felder ab
+  der linken oberen Ecke.
+- `fields.rows` enthält je Reihe eine Zeichenkette mit einem Zeichen je Feld, `fields.legend`
+  erklärt die Zeichen: `.` frei, `#` blockiert, `w` Wasser, `g` hohes Gras, `v ^ < >` Kante, über die
+  man nur in diese Richtung springt, `d` Tür, `t` Baum für Zerschneider, `c` Theke, `i` Eis,
+  `f` Wasserfall, `o` Strudel.
+- `barriers`: Seiten von Feldern (`side`), über die man nicht gehen kann, etwa bei Höhenstufen.
+- `connections`: Nachbarkarten mit `direction` und `offset` in Feldern entlang der Kante.
+- `warps`: `to_map`, `to_warp`, `to_x` und `to_y`. `to_last_map` führt dorthin zurück, woher man kam.
+  Kommen mehrere Karten infrage, ist `to_map` leer und `possible_maps` nennt sie.
+  `set_by_program` heißt, dass erst das laufende Spiel das Ziel festlegt, etwa in Aufzügen.
+- `people`: `x`, `y`, `facing`, `movement`, `sprite`, `sight` (Sichtweite), `text` oder `script`, dazu
+  `trainer` oder `item`. `signs`, `hidden_items` und `triggers` sind genauso aufgebaut.
+
+**Texte:** `\n` ist ein Zeilenumbruch, eine Leerzeile ein neues Textfeld. Platzhalter stehen in
+geschweiften Klammern: `{PLAYER}`, `{RIVAL}`, `{TEXT:CD6D}` für Text und `{NUMBER:D11E}` für eine Zahl
+aus dem Arbeitsspeicher.
+
+**Skripte**
+
+- Gold, Silber und Kristall: `commands` ist eine Liste mit `command` und den Argumenten als
+  benannte Felder. `label` markiert ein Sprungziel, `to` einen Sprung dorthin. `event` und `flag`
+  sind die Nummern der Schalter im Spielstand.
+- Rot, Blau und Gelb haben keine Skriptsprache. `language` ist dort `machine_code` und
+  `translated` immer `false`. Zu erkennen sind nur `texts`, `gives_items`, `starts_battles` und die
+  Event-Flags (`sets_events`, `clears_events`, `checks_events`). Den Ablauf dazwischen nennt der
+  Viewer nicht.
+
 ## Bekannte Grenzen
 
 - Switch-Materialien sind angenähert. Spezialeffekte wie Feuer, Wasser und
@@ -387,12 +506,16 @@ git push origin 0.6.0
 
 ## Aufbau
 
+- `src/gb`: Game Boy mit Prozessor, Soundchip, Bildern und Karten
 - `src/nds`: ROM-Dateisystem, Nitro-Formate, SDAT, Namen und Kategorien je Generation
 - `src/n3ds`: CIA und RomFS, GARC, BCH, Texture Combiner, Bewegungen, Sound
 - `src/cast.rs`: Namen der Charaktere
 - `src/sorting.rs`: Kategorien nach Namen, für Sounds, Attacken und unbekannte Spiele
 - `src/switch`: TRPFS-Archive, Trinity-Formate, BNTX, Wwise
+- `src/gfpak`: Let's Go und Schwert/Schild mit GFPAK-Archiven, Modellen und Animationen
+- `src/unity`: Strahlender Diamant mit Asset-Bundles, Modellen, Animationen und Bildern
 - `src/katana`: Pokopia mit Archiv, Objektdatenbanken, Texttabellen, G1M und G1T
+- `src/gamedata.rs`: Spieldaten aller Spiele in einer gemeinsamen Form
 - `src/games.rs`: erkennt Spiele an ihren Kopfdaten, für die Startseite
 - `src/folders.rs`: Ordner für Spiele und Exporte, Einstellungen
 - `src/mcp.rs`, `src/mcp/tools.rs`: Zugang für KI-Agenten

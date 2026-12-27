@@ -1,6 +1,7 @@
 //! Common interface to the assets of an opened game.
 
 use crate::audio::Sound;
+use crate::gamedata::Dataset;
 use crate::gb::source::GbSource;
 use crate::gba::source::GbaSource;
 use crate::gfpak::source::GfpakSource;
@@ -16,6 +17,7 @@ use crate::unity::source::UnitySource;
 use crate::world::World;
 use anyhow::{Result, bail};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash, PartialOrd, Ord)]
 pub enum Kind {
@@ -55,6 +57,14 @@ pub trait Source: Send + Sync {
     fn load_model(&self, asset: usize, variant: usize) -> Result<LoadedModel>;
     fn load_textures(&self, asset: usize) -> Result<Vec<Texture>>;
     fn load_sound(&self, asset: usize) -> Result<Sound>;
+    /// Whether there is `data`, which may take a moment to read
+    fn has_data(&self) -> bool {
+        false
+    }
+    /// Values, maps, texts and scripts, for games that are read so far
+    fn data(&self) -> Option<Arc<Dataset>> {
+        None
+    }
     fn load_world(&self, _asset: usize, _variant: usize) -> Result<World> {
         bail!("Für dieses Spiel gibt es noch keine Weltansicht.")
     }

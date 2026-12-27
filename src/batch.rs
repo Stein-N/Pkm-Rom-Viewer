@@ -222,7 +222,7 @@ fn pictures(mut list: Vec<Texture>) -> Result<Files> {
 }
 
 /// Leaves no half-written file under the final name.
-fn write(path: &Path, data: &[u8]) -> Result<()> {
+pub(crate) fn write(path: &Path, data: &[u8]) -> Result<()> {
     let part = path.with_added_extension("part");
     let result = path
         .parent()
