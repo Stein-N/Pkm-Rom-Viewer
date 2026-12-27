@@ -14,9 +14,16 @@ pub struct Slot<'a> {
     pub wrap: [Wrap; 2],
 }
 
+/// `Placement::tool` of pictures that are baked for their place at rest
+pub const BAKED: u8 = 1;
+/// The same in Sword and Shield, where the base offset comes after the scale
+pub const BAKED_LATE: u8 = 2;
+
 /// A material as the file describes it
 #[derive(Default)]
 pub struct Surface<'a> {
+    /// From Sword and Shield
+    pub late: bool,
     pub name: &'a str,
     pub shader: &'a str,
     pub slots: Vec<Slot<'a>>,
@@ -124,7 +131,7 @@ pub fn needed<'a>(s: &Surface<'a>) -> Vec<&'a str> {
 }
 
 /// Scale and offset of a texture. Every family of shaders has its own names.
-pub fn placement(value: &dyn Fn(&str) -> Option<f32>, layer: usize) -> Placement {
+pub fn placement(value: &dyn Fn(&str) -> Option<f32>, layer: usize, late: bool) -> Placement {
     let names: &[[&str; 7]] = match layer {
         0 => &[
             ["ColorUVScaleU", "ColorUVScaleV", "ColorUVRotate", "ColorUVTranslateU", "ColorUVTranslateV", "ColorBaseU", "ColorBaseV"],
@@ -143,19 +150,19 @@ pub fn placement(value: &dyn Fn(&str) -> Option<f32>, layer: usize) -> Placement
     let known = names.iter().find(|n| n.iter().any(|n| !n.is_empty() && value(n).is_some()));
     let Some(n) = known else { return Placement::default() };
     let of = |i: usize, d: f32| if n[i].is_empty() { d } else { value(n[i]).unwrap_or(d) };
-    Placement {
-        tool: 0,
-        scale: [of(0, 1.0), of(1, 1.0)],
-        rotation: of(2, 0.0),
-        translation: [of(3, 0.0) + of(5, 0.0), of(4, 0.0) + of(6, 0.0)],
-    }
+    let scale = [of(0, 1.0), of(1, 1.0)];
+    let base = |i: usize| if late && scale[i].abs() > 1e-3 { of(5 + i, 0.0) / scale[i] } else { of(5 + i, 0.0) };
+    // Like in Maya, the offset moves the picture, not the coordinates.
+    Placement { tool: 0, scale, rotation: of(2, 0.0), translation: [base(0) - of(3, 0.0), base(1) - of(4, 0.0)] }
 }
 
 /// The engine counts V from the bottom of a picture, the viewer from its top.
+/// Offsets come before the scale.
 pub fn transform(p: &Placement) -> UvTransform {
     let (s, c) = p.rotation.sin_cos();
     let (a, b) = ([c * p.scale[0], -s * p.scale[1]], [s * p.scale[0], c * p.scale[1]]);
-    UvTransform { x: [a[0], -a[1], p.translation[0] + a[1]], y: [-b[0], b[1], 1.0 - p.translation[1] - b[1]] }
+    let [u, v] = [p.translation[0], 1.0 + p.translation[1]];
+    UvTransform { x: [a[0], -a[1], a[0] * u + a[1] * v], y: [-b[0], b[1], 1.0 - b[0] * u - b[1] * v] }
 }
 
 fn apply(t: &UvTransform, [u, v]: [f32; 2]) -> [f32; 2] {
@@ -233,6 +240,10 @@ fn flame(s: &Surface, slot: &Slot, all: &[Surface], found: &HashMap<&str, Textur
     let (low, high) = core.map_or(([1.0; 3], [1.0; 3]), |c| (c.color("BaseColor0"), c.color("LayerColor0")));
     let mut material = Material { name: s.name.to_owned(), alpha: Alpha::Mask, cull: Cull::None, wrap: slot.wrap, unlit: true, ..Default::default() };
     let mut textures = Vec::new();
+    if slot.texture.starts_with("dummy") {
+        // Without a mask it is an aura, a shell that shows its inner side.
+        material.cull = Cull::Back;
+    }
     if s.shader.contains("Smoke") {
         // The body has to show through the cloud around it.
         (material.alpha, material.color[3]) = (Alpha::Blend, 0.45);
@@ -276,17 +287,17 @@ fn base(s: &Surface) -> Material {
 /// iris), shading and colors chosen by the player.
 fn figure(s: &Surface, found: &HashMap<&str, Texture>) -> Layer {
     let get = |v: &str| s.values.get(v).copied();
-    let rest = placement(&get, 0);
+    let rest = placement(&get, 0, s.late);
     let mut material = base(s);
     // Animations move the baked texture relative to this placement.
-    material.placements[0] = Placement { tool: 1, ..rest };
+    material.placements[0] = Placement { tool: if s.late { BAKED_LATE } else { BAKED }, ..rest };
     let unit = |slot: Option<&Slot>, place: &Placement| {
         slot.and_then(|t| Some(Unit { image: found.get(t.texture)?, wrap: t.wrap, uv: transform(place) }))
     };
     let color = unit(s.slot(&["Col0Tex", "L0ColTex"]), &rest);
     // Eyes of people always have holes with the iris behind them.
     let eye = s.shader == "CharaEyeShader";
-    let over = unit(s.slot(&OVER).filter(|_| eye || s.on("Layer1Enable") || s.on("L1UseColTex")), &placement(&get, 1));
+    let over = unit(s.slot(&OVER).filter(|_| eye || s.on("Layer1Enable") || s.on("L1UseColTex")), &placement(&get, 1, s.late));
     let bumps = Placement { scale: [s.value("NormalMapUVScaleU", 1.0), s.value("NormalMapUVScaleV", 1.0)], ..Default::default() };
     let normal = unit(s.slot(&NORMAL).filter(|_| s.on("NormalMapEnable")), &bumps);
     let choice = unit(s.slot(&["Col0ColChangeTex"]).filter(|_| s.on("UseCol0ColorChange")), &rest);
@@ -294,6 +305,14 @@ fn figure(s: &Surface, found: &HashMap<&str, Texture>) -> Layer {
     let Some(color) = color else {
         return Layer { material, textures: Vec::new(), uv: 0, tint: Tint::default() };
     };
+    let slot = s.slot(&["Col0Tex", "L0ColTex"]);
+    // The baked picture repeats as a whole, unless it ends in the middle of a
+    // pair of mirrored pictures.
+    material.wrap = std::array::from_fn(|k| match slot.map_or(Wrap::Repeat, |s| s.wrap[k]) {
+        Wrap::Mirror if (rest.scale[k] * 0.5).fract().abs() > 0.01 => Wrap::Mirror,
+        Wrap::Clamp => Wrap::Clamp,
+        _ => Wrap::Repeat,
+    });
     // One picture for the whole range of coordinates from 0 to 1
     let side = |n: u32, k: usize| ((n as f32 * rest.scale[k].abs().max(1.0)) as u32).clamp(1, LIMIT);
     let (w, h) = (side(color.image.width, 0), side(color.image.height, 1));
@@ -449,6 +468,15 @@ fn plain(s: &Surface, found: &HashMap<&str, Texture>) -> Vec<Layer> {
         list[0].material.unlit = true;
         list[0].textures.iter_mut().take(1).for_each(|t| light(t, s.colors.get("EmissionConstant").copied()));
     }
+    if s.shader.starts_with("Fx") {
+        // Pictures of effects are gray, their colors are constants.
+        let names: &[&str] = if s.on("Tex01Enable") { &["Tex01_Multiply_Color"] } else { &["ConstantColor01", "ConstantColor02", "ConstantColor03"] };
+        let color = names.iter().find_map(|n| s.colors.get(n)).copied().unwrap_or([1.0; 3]);
+        match list[0].textures.first_mut().filter(|_| s.on("BlendMode")) {
+            Some(t) => light(t, Some(color)),
+            None => (0..3).for_each(|k| list[0].material.color[k] = encode_srgb(color[k]) as f32 / 255.0),
+        }
+    }
     if let Some((slot, uv, tint)) = above {
         material.alpha = Alpha::Blend;
         material.name += "+";
@@ -468,7 +496,7 @@ fn plain(s: &Surface, found: &HashMap<&str, Texture>) -> Vec<Layer> {
 
 /// One texture on one set of coordinates
 fn single(s: &Surface, found: &HashMap<&str, Texture>, slot: Option<&Slot>, uv: usize, layer: usize, mut material: Material, tint: Tint) -> Layer {
-    let rest = placement(&|v| s.values.get(v).copied(), layer);
+    let rest = placement(&|v| s.values.get(v).copied(), layer, s.late);
     let mut textures = Vec::new();
     if let Some(slot) = slot {
         material.wrap = slot.wrap;
@@ -569,10 +597,15 @@ mod tests {
 
     #[test]
     fn placements_count_from_the_bottom() {
-        let value = |n: &str| [("ScaleV0", 2.0), ("TranslateV0", 0.25)].iter().find(|v| v.0 == n).map(|v| v.1);
-        let t = transform(&placement(&value, 0));
-        // V 0.5 is in the middle: 0.5 * 2 + 0.25 from the bottom
-        assert_eq!(apply(&t, [0.0, 0.5]), [0.0, 1.0 - 1.25]);
+        let values = [("ScaleU0", 2.0), ("TranslateU0", 0.25), ("ScaleV0", 2.0), ("TranslateV0", 0.25)];
+        let value = |n: &str| values.iter().find(|v| v.0 == n).map(|v| v.1);
+        let t = transform(&placement(&value, 0, false));
+        // The picture moves a quarter to the right and up, so the middle shows
+        // what was a quarter to the left and below, then twice as far.
+        assert_eq!(apply(&t, [0.5, 0.5]), [0.5, 1.0 - 2.0 * 0.25]);
+        // The two games disagree about the base offset.
+        let value = |n: &str| match n { "ColorUVScaleU" => Some(2.0), "ColorBaseU" => Some(-0.5), _ => None };
+        assert_eq!([false, true].map(|late| placement(&value, 0, late).translation[0]), [-0.5, -0.25]);
     }
 
     #[test]

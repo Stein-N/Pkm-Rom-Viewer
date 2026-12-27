@@ -10,6 +10,9 @@ use glam::{EulerRot, Mat4, Quat, Vec3};
 use rayon::prelude::*;
 use std::collections::HashMap;
 
+/// First version of Sword and Shield
+const LATE: u32 = 0x1810_0000;
+
 /// Whether the start of a file looks like a model. Its first field is the date
 /// of the format, like 0x18100920.
 pub fn is_model(head: &[u8]) -> bool {
@@ -149,7 +152,7 @@ pub fn load(name: &str, data: &[u8], texture: &(dyn Fn(&str) -> Option<Texture> 
     let root = flat::root(data)?;
     let mut skel = Skeleton::read(root.vec(9))?;
     let names: Vec<&str> = root.vec(2).strs().collect();
-    let raws: Vec<Surface> = root.vec(6).tables().map(|m| surface(&m, &names)).collect();
+    let raws: Vec<Surface> = root.vec(6).tables().map(|m| Surface { late: root.u32(0, 0) >= LATE, ..surface(&m, &names) }).collect();
 
     // Several materials share their textures.
     let mut wanted: Vec<&str> = raws.iter().flat_map(paint::needed).collect();

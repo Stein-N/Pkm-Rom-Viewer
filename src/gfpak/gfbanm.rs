@@ -1,6 +1,6 @@
 //! GFBANM animations: bones, materials and visibility in one FlatBuffer.
 
-use super::paint::{placement, transform};
+use super::paint::{BAKED, BAKED_LATE, placement, transform};
 use crate::scene::*;
 use crate::switch::anim::{Track, lerp, quat, stay_in_place, track, vec3};
 use crate::switch::flat::{self, Table};
@@ -148,12 +148,11 @@ impl Clip for GfClip {
         for (i, m) in model.materials.iter().enumerate() {
             let Some(t) = self.materials.get(&m.name) else { continue };
             let rest = &m.placements[0];
-            let moved = placement(&|n| t.values.get(n)?.sample(frame, step), 0);
-            if rest.tool == 1 {
+            let moved = placement(&|n| t.values.get(n)?.sample(frame, step), 0, rest.tool == BAKED_LATE);
+            if [BAKED, BAKED_LATE].contains(&rest.tool) {
                 // The baked picture already contains the placement at rest.
-                let shift = |k: usize| (moved.translation[k] - rest.translation[k]) / rest.scale[k].abs().max(1e-3) * rest.scale[k].signum();
-                pose.uv[i].x[2] = m.uv.x[2] + shift(0);
-                pose.uv[i].y[2] = m.uv.y[2] - shift(1);
+                pose.uv[i].x[2] = m.uv.x[2] + moved.translation[0] - rest.translation[0];
+                pose.uv[i].y[2] = m.uv.y[2] - moved.translation[1] + rest.translation[1];
             } else if t.values.keys().any(|k| k.contains("ranslat")) {
                 pose.uv[i] = transform(&moved);
             }
@@ -214,11 +213,11 @@ mod tests {
             materials: vec![Material { name: "eye".into(), ..Default::default() }],
             joint_names: Vec::new(), rest: Vec::new(), rig: Rig::Tree(TreeRig::default()),
         };
-        // Half a texture is a quarter of the baked picture of twice the width.
-        model.materials[0].placements[0] = Placement { tool: 1, scale: [2.0, 1.0], ..Default::default() };
+        // The offset comes before the scale.
+        model.materials[0].placements[0] = Placement { tool: BAKED, scale: [2.0, 1.0], ..Default::default() };
         let mut pose = model.rest_pose();
         c.apply(&model, 0.0, &mut pose);
-        assert_eq!(pose.uv[0].x, [1.0, 0.0, 0.25]);
+        assert_eq!(pose.uv[0].x, [1.0, 0.0, -0.5]);
     }
 
     #[test]
