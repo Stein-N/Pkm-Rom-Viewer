@@ -5,11 +5,14 @@
 
 mod apu;
 mod cpu;
+mod data;
+mod events;
 mod maps;
 mod music;
 mod names;
 mod pics;
 pub mod rom;
+mod scripts;
 pub mod source;
 mod texts;
 mod tables;

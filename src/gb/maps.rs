@@ -8,10 +8,12 @@ use crate::scene::Texture;
 use anyhow::{Context, Result, ensure};
 use std::collections::{HashMap, HashSet, VecDeque};
 
-struct Tileset {
+pub struct Tileset {
+    /// Position of the record
+    pub record: usize,
     tiles: Vec<u8>,
     /// Position of the blocks, 16 tile numbers each
-    blocks: usize,
+    pub blocks: usize,
     /// Color sets of the tiles, two per byte
     colors: Option<usize>,
 }
@@ -21,13 +23,18 @@ pub struct Map {
     pub group: &'static str,
     /// Stable part of the path: "12" or "24.4"
     pub key: String,
-    tileset: usize,
-    w: usize,
-    h: usize,
-    blocks: usize,
+    /// Position of the header, and in the second generation of its second part
+    pub header: usize,
+    pub more: usize,
+    /// Behind the connections
+    pub behind: usize,
+    pub tileset: usize,
+    pub w: usize,
+    pub h: usize,
+    pub blocks: usize,
     colors: Colors,
     /// Neighbor and its position relative to this map, in blocks
-    links: Vec<(usize, i32, i32)>,
+    pub links: Vec<(usize, i32, i32)>,
 }
 
 #[derive(Clone)]
@@ -45,7 +52,7 @@ pub struct Region {
 
 #[derive(Default)]
 pub struct Maps {
-    tilesets: Vec<Tileset>,
+    pub tilesets: Vec<Tileset>,
     pub maps: Vec<Map>,
     pub regions: Vec<Region>,
 }
@@ -62,6 +69,11 @@ impl Maps {
         out
     }
 
+    /// Position in the list by the stable part of the path
+    pub fn index(&self, key: &str) -> Option<usize> {
+        self.maps.iter().position(|m| m.key == key)
+    }
+
     pub fn tileset_count(&self) -> usize {
         self.tilesets.len()
     }
@@ -75,7 +87,7 @@ impl Maps {
             let bank = rom.byte(at).filter(|b| (1..0x40).contains(b))? as usize;
             let [blocks, gfx] = [rom.at(bank, rom.pointer(at + 1)?), rom.at(bank, rom.pointer(at + 3)?)];
             // Some share the end of the bank with others.
-            Some(Tileset { tiles: d.get(gfx..gfx + 0x600)?.to_vec(), blocks, colors: None })
+            Some(Tileset { record: at, tiles: d.get(gfx..gfx + 0x600)?.to_vec(), blocks, colors: None })
         });
         let tilesets: Vec<Tileset> = tilesets.collect();
 
@@ -126,6 +138,9 @@ impl Maps {
                 name: outdoor.clone().unwrap_or_else(|| format!("Karte {id:03}")),
                 group: if outdoor.is_some() { "Karten · Städte & Routen" } else { "Karten · Innenräume & Höhlen" },
                 key: id.to_string(),
+                header: at,
+                more: at,
+                behind: at + 10 + 11 * (links & 15).count_ones() as usize,
                 tileset: tileset as usize,
                 w: w as usize,
                 h: h as usize,
@@ -157,7 +172,7 @@ impl Maps {
             let at = table + 15 * i;
             let place = |k: usize| Some(rom.at(rom.byte(at + k)? as usize, rom.pointer(at + k + 1)?));
             let colors = rom.pointer(at + 13).map(|p| rom.at(color_bank, p));
-            tilesets.push(Tileset { tiles: unpack(d.get(place(0)?..)?).unwrap_or_default(), blocks: place(3)?, colors });
+            tilesets.push(Tileset { record: at, tiles: unpack(d.get(place(0)?..)?).unwrap_or_default(), blocks: place(3)?, colors });
         }
         // Colors by day: eight sets for outside, and two groups further for inside
         let day = rom.find_bytes(&[0xFB, 0x6F, 0xB5, 0x56, 0xAD, 0x35, 0xE7, 0x1C]);
@@ -215,6 +230,9 @@ impl Maps {
                     name,
                     group: if outdoor { "Karten · Städte & Routen" } else { "Karten · Innenräume & Höhlen" },
                     key: format!("{}.{}", g + 1, n + 1),
+                    header: at,
+                    more,
+                    behind: more + 12 + 12 * (rom.byte(more + 11).unwrap_or(0) & 15).count_ones() as usize,
                     tileset: tileset as usize,
                     w: w as usize,
                     h: h as usize,

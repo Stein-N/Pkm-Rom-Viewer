@@ -50,19 +50,25 @@ fn letters(rom: &Rom, mut at: usize, out: &mut String) -> Option<(usize, bool)> 
 }
 
 /// A text with its commands from `at` on
-pub fn dialog(rom: &Rom, mut at: usize) -> (String, End) {
+pub fn dialog(rom: &Rom, at: usize) -> (String, End) {
+    let (text, end, _) = read(rom, at);
+    (text, end)
+}
+
+/// The same with the position at which it ended
+pub fn read(rom: &Rom, mut at: usize) -> (String, End, usize) {
     let mut out = String::new();
     for _ in 0..200 {
-        let Some(command) = rom.byte(at) else { return (out, End::Broken) };
+        let Some(command) = rom.byte(at) else { return (out, End::Broken, at) };
         let word = |k: usize| rom.data.u16_at(at + k).unwrap_or(0);
         match command {
             0x00 => match letters(rom, at + 1, &mut out) {
-                Some((_, true)) => return (out, End::Done),
+                Some((_, true)) => return (out, End::Done, at),
                 Some((next, false)) => {
                     at = next;
                     continue;
                 }
-                None => return (out, End::Broken),
+                None => return (out, End::Broken, at),
             },
             // Text and number out of the memory
             0x01 => {
@@ -84,7 +90,7 @@ pub fn dialog(rom: &Rom, mut at: usize) -> (String, End) {
                 out.push('\n');
                 at += 1;
             }
-            0x08 => return (out, End::Program),
+            0x08 => return (out, End::Program, at + 1),
             0x09 => {
                 out.push_str(&format!("{{NUMBER:{:04X}}}", word(1)));
                 at += 4;
@@ -107,33 +113,29 @@ pub fn dialog(rom: &Rom, mut at: usize) -> (String, End) {
             // Goes on in another bank
             0x16 | 0x17 => {
                 if (command == 0x16) != rom.second {
-                    return (out, End::Broken);
+                    return (out, End::Broken, at);
                 }
-                let (Some(p), Some(bank)) = (rom.pointer(at + 1), rom.byte(at + 3)) else { return (out, End::Broken) };
+                let (Some(p), Some(bank)) = (rom.pointer(at + 1), rom.byte(at + 3)) else { return (out, End::Broken, at) };
                 if bank as usize >= rom.data.len() / BANK {
-                    return (out, End::Broken);
+                    return (out, End::Broken, at);
                 }
-                let mut far = rom.at(bank as usize, p);
+                let far = rom.at(bank as usize, p);
                 let (more, end) = if rom.byte(far) == Some(0x17) { (String::new(), End::Broken) } else { dialog(rom, far) };
                 out += &more;
-                if end != End::Done {
-                    far = 0;
-                }
-                let _ = far;
                 if end == End::Broken {
-                    return (out, end);
+                    return (out, end, at);
                 }
                 at += 4;
                 // Behind it are at most a pause or the end.
                 if rom.byte(at) == Some(0x50) || end == End::Done && !matches!(rom.byte(at), Some(0x01..=0x15)) {
-                    return (out, End::Done);
+                    return (out, End::Done, at);
                 }
             }
-            0x50 => return (out, End::Done),
-            _ => return (out, End::Broken),
+            0x50 => return (out, End::Done, at),
+            _ => return (out, End::Broken, at),
         }
     }
-    (out, End::Broken)
+    (out, End::Broken, at)
 }
 
 /// A text without commands, or one that starts with a command for another bank

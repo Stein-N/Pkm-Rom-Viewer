@@ -22,17 +22,21 @@ pub struct Index {
     learned: HashMap<usize, Vec<(u8, u8)>>,
 }
 
-pub fn read(rom: &Rom) -> Dataset {
-    let mut out = Dataset::default();
-    let index = Index::read(rom);
-    types(rom, &mut out);
-    moves(rom, &index, &mut out);
-    items(rom, &index, &mut out);
-    let mut index = index;
-    if rom.second { pokemon_second(rom, &mut index, &mut out) } else { pokemon_first(rom, &mut index, &mut out) }
-    if rom.second { trainers_second(rom, &index, &mut out) } else { trainers_first(rom, &index, &mut out) }
-    if rom.second { wild_second(rom, &mut out) } else { wild_first(rom, &index, &mut out) }
-    out
+pub fn read(rom: &Rom, out: &mut Dataset) -> Index {
+    let mut index = Index::read(rom);
+    types(rom, out);
+    moves(rom, &index, out);
+    items(rom, &index, out);
+    if rom.second {
+        pokemon_second(rom, &mut index, out);
+        trainers_second(rom, &index, out);
+        wild_second(rom, out);
+    } else {
+        pokemon_first(rom, &mut index, out);
+        trainers_first(rom, &index, out);
+        wild_first(rom, &index, out);
+    }
+    index
 }
 
 /// First machine and the numbers in between that are other items

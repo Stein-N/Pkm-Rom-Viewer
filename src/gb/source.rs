@@ -1,10 +1,10 @@
 //! Asset catalog of a Game Boy game.
 
+use super::data;
 use super::maps::Maps;
 use super::music::{Kind as Tone, Player, Track};
 use super::names;
 use super::pics::{self, Pic};
-use super::tables;
 use super::rom::{BANK, Canvas, GRAY, Palette, Rom, best_list, capitalized, cut_out, titles};
 use crate::audio::Sound;
 use crate::gamedata::Dataset;
@@ -330,7 +330,7 @@ impl Source for GbSource {
         &self.assets
     }
     fn data(&self) -> Option<Arc<Dataset>> {
-        Some(self.data.get_or_init(|| Arc::new(tables::read(&self.rom))).clone())
+        Some(self.data.get_or_init(|| Arc::new(data::read(&self.rom, &self.maps))).clone())
     }
     fn load_model(&self, _asset: usize, _variant: usize) -> Result<LoadedModel> {
         bail!("Game-Boy-Spiele enthalten keine 3D-Modelle.")

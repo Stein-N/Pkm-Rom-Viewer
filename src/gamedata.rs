@@ -77,7 +77,7 @@ pub mod field {
 
 /// Fields that hold text of the game, in which something like an id is no
 /// reference
-const TEXT_FIELDS: [&str; 8] = ["name", "german", "text", "description", "category", "class", "line", "source"];
+const TEXT_FIELDS: [&str; 7] = ["name", "german", "description", "category", "class", "by", "plain_text"];
 
 impl Dataset {
     /// Adds a record. `value` is an object without `id` and `name`. A second
@@ -182,7 +182,7 @@ mod tests {
     fn data() -> Dataset {
         let mut d = Dataset::default();
         d.add("pokemon", "pokemon/1", "BULBASAUR", json!({"german": "Bisasam", "evolutions": [{"to": "pokemon/2"}]}));
-        d.add("moves", "move/1", "POUND", json!({"text": "move/99 is no reference", "power": 40}));
+        d.add("moves", "move/1", "POUND", json!({"by": "move/99", "text": "Two words/with a slash", "power": 40}));
         d
     }
 

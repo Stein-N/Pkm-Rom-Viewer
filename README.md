@@ -393,6 +393,59 @@ Auswahl der Variante wechselt zwischen zwei Frisuren mit passender Uniform.
 - Die Hautfarbe legt das Spiel erst zur Laufzeit fest, der Viewer nimmt einen
   festen Ton.
 
+## Spieldaten im JSON-Format
+
+Aus den Spielen für Game Boy liest der Viewer auch Werte, Karten, Texte und Skripte. Jeder
+Datensatz ist ein JSON-Objekt mit `id` und `name`. Datensätze verweisen über diese IDs
+aufeinander, zum Beispiel `"move": "move/33"`. Die IDs bleiben gleich, solange sich die ROM nicht
+ändert. Bilder und Sounds nennen ihren Pfad im Viewer (`pokemon/25/front`, `cry/25`,
+`music/2/ba`, `figure/3`, `map/24.4`). Texte stehen so da, wie sie in der ROM stehen, Pokémon haben
+zusätzlich ihren deutschen Namen in `german`. Was ein Spiel nicht kennt, fehlt oder ist `null`.
+
+| Tabelle | ID | Wichtige Felder |
+| --- | --- | --- |
+| `pokemon` | `pokemon/<Pokédex-Nummer>` | `stats`, `types`, `abilities`, `evolutions`, `level_moves`, `machine_moves`, `egg_moves`, `held_items`, `dex`, `pictures`, `cry` |
+| `moves` | `move/<Nr>` | `type`, `power`, `accuracy` (Prozent), `pp`, `effect`, `effect_chance`, `description` |
+| `abilities` | `ability/<Nr>` | `description` |
+| `items` | `item/<Nr>` | `price`, `pocket`, `description`, `teaches` (Attacke einer TM/VM), `held_effect`, `parameter` |
+| `types` | `type/<Nr>` | `attack_factors`: Wirkung auf jeden Typ (0, 0.5, 1, 2) |
+| `trainers` | `trainer/<Klasse>/<Nr>` | `class`, `party` mit `pokemon`, `level`, `moves`, `item`, dazu `items`, `reward`, `picture` |
+| `encounters` | `encounters/<Karte>` | `map`, `areas` mit `method`, `time`, `rate` und `slots` (`pokemon`, `min_level`, `max_level`, `chance`) |
+| `maps` | `map/<Karte>` | siehe unten |
+| `tilesets` | `tileset/<Nr>` | `passable_tiles`, `grass_tile` |
+| `texts` | `text/<Ort>` | `text`, `used_by` mit `map` und `by` (`person/2`, `sign/0`, …) |
+| `scripts` | `script/<Ort>` | `language`, `translated`, `commands`, `used_by` |
+
+**Karten**
+
+- `width` und `height` zählen Felder von 16 × 16 Pixeln. Alle Positionen `x` und `y` sind Felder ab
+  der linken oberen Ecke.
+- `fields.rows` enthält je Reihe eine Zeichenkette mit einem Zeichen je Feld, `fields.legend`
+  erklärt die Zeichen: `.` frei, `#` blockiert, `w` Wasser, `g` hohes Gras, `v ^ < >` Kante, über die
+  man nur in diese Richtung springt, `d` Tür, `t` Baum für Zerschneider, `c` Theke, `i` Eis,
+  `f` Wasserfall, `o` Strudel.
+- `barriers`: Seiten von Feldern (`side`), über die man nicht gehen kann, etwa bei Höhenstufen.
+- `connections`: Nachbarkarten mit `direction` und `offset` in Feldern entlang der Kante.
+- `warps`: `to_map`, `to_warp`, `to_x` und `to_y`. `to_last_map` führt dorthin zurück, woher man kam.
+  Kommen mehrere Karten infrage, ist `to_map` leer und `possible_maps` nennt sie.
+  `set_by_program` heißt, dass erst das laufende Spiel das Ziel festlegt, etwa in Aufzügen.
+- `people`: `x`, `y`, `facing`, `movement`, `sprite`, `sight` (Sichtweite), `text` oder `script`, dazu
+  `trainer` oder `item`. `signs`, `hidden_items` und `triggers` sind genauso aufgebaut.
+
+**Texte:** `\n` ist ein Zeilenumbruch, eine Leerzeile ein neues Textfeld. Platzhalter stehen in
+geschweiften Klammern: `{PLAYER}`, `{RIVAL}`, `{TEXT:CD6D}` für Text und `{NUMBER:D11E}` für eine Zahl
+aus dem Arbeitsspeicher.
+
+**Skripte**
+
+- Gold, Silber und Kristall: `commands` ist eine Liste mit `command` und den Argumenten als
+  benannte Felder. `label` markiert ein Sprungziel, `to` einen Sprung dorthin. `event` und `flag`
+  sind die Nummern der Schalter im Spielstand.
+- Rot, Blau und Gelb haben keine Skriptsprache. `language` ist dort `machine_code` und
+  `translated` immer `false`. Zu erkennen sind nur `texts`, `gives_items`, `starts_battles` und die
+  Event-Flags (`sets_events`, `clears_events`, `checks_events`). Den Ablauf dazwischen nennt der
+  Viewer nicht.
+
 ## Bekannte Grenzen
 
 - Switch-Materialien sind angenähert. Spezialeffekte wie Feuer, Wasser und
@@ -436,6 +489,7 @@ git push origin 0.6.0
 - `src/gfpak`: Let's Go und Schwert/Schild mit GFPAK-Archiven, Modellen und Animationen
 - `src/unity`: Strahlender Diamant mit Asset-Bundles, Modellen, Animationen und Bildern
 - `src/katana`: Pokopia mit Archiv, Objektdatenbanken, Texttabellen, G1M und G1T
+- `src/gamedata.rs`: Spieldaten aller Spiele in einer gemeinsamen Form
 - `src/games.rs`: erkennt Spiele an ihren Kopfdaten, für die Startseite
 - `src/folders.rs`: Ordner für Spiele und Exporte, Einstellungen
 - `src/mcp.rs`, `src/mcp/tools.rs`: Zugang für KI-Agenten
