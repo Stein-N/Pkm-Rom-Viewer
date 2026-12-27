@@ -319,6 +319,10 @@ fn main() -> Result<()> {
                 if g.1.len() < 4 || std::env::var("ALL").is_ok() { g.1.push(a.name.clone()); }
             }
             for ((k, g), (n, ex)) in groups { println!("{k:?} {g}: {n} {ex:?}"); }
+            // Paths address assets, so they have to be unique.
+            let mut seen = std::collections::HashSet::new();
+            let twice: Vec<_> = lib.assets().iter().filter(|a| !seen.insert((a.kind, &a.path))).map(|a| &a.path).collect();
+            if !twice.is_empty() { println!("{} paths are not unique: {:?}", twice.len(), &twice[..twice.len().min(5)]); }
         }
         // view <game> <model name part> <out> [clip name part] [frame] [variant]
         "view" => {

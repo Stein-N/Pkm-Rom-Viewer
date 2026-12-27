@@ -125,7 +125,7 @@ fn cut(v: &Value, data: &Value, sheet: &Texture) -> Result<Texture> {
 }
 
 /// Folders of interface pictures by a part of their path
-const FOLDERS: [(&str, &str); 31] = [
+const FOLDERS: [(&str, &str); 32] = [
     ("textures_mass/pokemon_l/", "Pokémon · Porträts"),
     ("textures_mass/pokemon_dp/", "Pokémon-Sprites"),
     ("textures_mass/pokemon/", "Pokémon-Icons"),
@@ -139,6 +139,7 @@ const FOLDERS: [(&str, &str); 31] = [
     ("textures_mass/playericon_zukan/", "Overlay · Pokédex"),
     ("textures_mass/playericon_map/", "Overlay · Karte"),
     ("texture/trainer/", "Trainer-Porträts"),
+    ("texture/player/", "Trainer-Porträts"),
     ("effect/", "Attacken & Effekte"),
     ("textures/box/", "Overlay · Boxen"),
     ("textures/map/", "Overlay · Karte"),
@@ -213,11 +214,11 @@ pub fn describe(names: &Names, p: &Picture) -> (String, String) {
         "item" => first.and_then(|n| names.item(n)),
         "ugitem" => first.and_then(|n| Some(format!("Untergrund {n:03} {}", names.text(&format!("UNDERGROUND_NAME_{n:03}"))?))),
         "img" if path.contains("/berry/") => first.and_then(|n| names.berry(n)),
-        n if n.starts_with("tr") => names.character(p.name.get(..9).unwrap_or(&p.name)).map(|c| format!("{c} · {}", p.name)),
+        n if n.starts_with("tr") || n.starts_with("pc") => names.character(p.name.get(..9).unwrap_or(&p.name)).map(|c| format!("{c} · {}", p.name)),
         _ => None,
     };
     let name = match german {
-        Some(g) if numbers.len() > 1 && !p.name.starts_with("pm") && !p.name.starts_with("tr") || p.name.ends_with("_L") => format!("{g} · {}", p.name),
+        Some(g) if numbers.len() > 1 && !["pm", "tr", "pc"].iter().any(|s| p.name.starts_with(s)) || p.name.ends_with("_L") => format!("{g} · {}", p.name),
         Some(g) => g,
         None => p.name.clone(),
     };
