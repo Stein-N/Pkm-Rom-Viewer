@@ -3,6 +3,8 @@
 pub mod archive;
 pub mod g1m;
 pub mod g1t;
+pub mod g2a;
+pub mod motions;
 pub mod objects;
 pub mod source;
 pub mod tables;

@@ -3,7 +3,8 @@
 use super::archive::{Archive, OBJECTS};
 use super::g1m::{self, Group, Look};
 use super::tables::{Tables, plain};
-use super::{g1t, hash, objects};
+use super::g2a::G2aClip;
+use super::{g1t, hash, motions, objects};
 use crate::audio::Sound;
 use crate::bytes::Bytes;
 use crate::library::{Asset, Kind, LoadedModel, Source};
@@ -13,6 +14,7 @@ use anyhow::{Context, Result, bail};
 use rayon::prelude::*;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::Path;
+use std::sync::Arc;
 
 /// Types of objects and the names of their properties
 const DISPLAYSET: u32 = 0xD40B_3C8F;
@@ -23,6 +25,8 @@ const TEXTURE_LIST: u32 = 0x3059_B9C3;
 const LIST_FILE: u32 = 0x7A1E_1EF8;
 const STATIC_TEXTURE: u32 = 0xFF7D_BFD4;
 const TEXTURE_FILE: u32 = 0x6C73_21D2;
+const MOTION: u32 = 0x34F2_EC8B;
+const MOTION_FILE: u32 = 0x1927_F731;
 const PICTURE: u32 = 0x7999_1E79;
 const PICTURE_FILE: u32 = 0xC8BB_66DA;
 const PICTURE_INFO: u32 = 0x2276_FC56;
@@ -115,6 +119,8 @@ pub struct KatanaSource {
     assets: Vec<Asset>,
     /// Names of the parts of models by hash
     parts: HashMap<u32, String>,
+    /// Files of the animations by object
+    motions: HashMap<u32, u32>,
 }
 
 impl KatanaSource {
@@ -127,7 +133,7 @@ impl KatanaSource {
         let names = Names::read(tables.as_ref(), &links);
         let folder = || dir.file_name().map_or("Switch-Spiel".into(), |n| n.to_string_lossy().into_owned());
         let title = std::fs::read_to_string(dir.join("game.ini")).ok().and_then(|t| title(&t)).unwrap_or_else(folder);
-        let mut out = Self { title, archive, tables, sets: Vec::new(), places: Vec::new(), assets: Vec::new(), parts: names.parts.clone() };
+        let mut out = Self { title, archive, tables, sets: Vec::new(), places: Vec::new(), assets: Vec::new(), parts: names.parts.clone(), motions: links.motions.clone() };
 
         let present = links.models.par_iter().filter(|(_, m)| out.archive.contains(m.geometry));
         let present: Vec<_> = present.map(|(id, m)| (*id, m, links.textures(&out.archive, m.list))).collect();
@@ -200,6 +206,22 @@ impl KatanaSource {
         Ok(t)
     }
 
+    /// Animations of a model by its internal name
+    fn clips(&self, path: &str, l: &g1m::Loaded) -> Vec<NamedClip> {
+        let object = ["BP", "BI", "AP"].iter().any(|k| path.starts_with(k));
+        let list = if object { motions::of_objects() } else { motions::of_model(path) };
+        let (mut ids, mut names) = (HashSet::new(), HashSet::new());
+        let list: Vec<_> = list.into_iter().filter(|m| self.motions.contains_key(&m.id) && ids.insert(m.id)).collect();
+        let load = |m: motions::Motion| {
+            let clip = G2aClip::load(&self.archive.read(self.motions[&m.id]).ok()?, &l.bones).ok()?;
+            let fits = if object { clip.fits_exactly(&l.model.rest) } else { clip.fits(&l.model.rest) };
+            fits.then(|| NamedClip { name: m.name, kind: m.kind, clip: Arc::new(clip) })
+        };
+        let clips: Vec<_> = list.into_par_iter().filter_map(load).collect();
+        // The form of a species comes first, what all of them share later.
+        clips.into_iter().filter(|c| names.insert((c.kind, c.name.clone()))).collect()
+    }
+
     /// Adds the textures the visible materials need.
     fn add_textures(&self, model: &mut Model, looks: &[Look], set: &Set) {
         let used: BTreeSet<usize> = model.meshes.iter().map(|m| m.material).collect();
@@ -266,7 +288,8 @@ impl Source for KatanaSource {
             g1m::keep(&mut l.model, &meshes);
         }
         self.add_textures(&mut l.model, &l.looks, set);
-        Ok(LoadedModel { model: l.model, clips: Vec::new(), variants: choice.labels() })
+        let clips = self.clips(&self.assets[asset].path, &l);
+        Ok(LoadedModel { model: l.model, clips, variants: choice.labels() })
     }
 
     fn load_textures(&self, asset: usize) -> Result<Vec<Texture>> {
@@ -334,6 +357,8 @@ struct Links {
     textures: HashMap<u32, u32>,
     /// File of a picture and the one with its name
     pictures: HashSet<(u32, u32)>,
+    /// File of an animation
+    motions: HashMap<u32, u32>,
 }
 
 impl Links {
@@ -350,6 +375,7 @@ impl Links {
                 TEXTURE_LIST => out.lists.extend(o.link(LIST_FILE).map(|f| (o.id, f))),
                 STATIC_TEXTURE => out.textures.extend(o.link(TEXTURE_FILE).map(|f| (o.id, f))),
                 PICTURE => out.pictures.extend(o.link(PICTURE_FILE).zip(o.link(PICTURE_INFO))),
+                MOTION => out.motions.extend(o.link(MOTION_FILE).map(|f| (o.id, f))),
                 _ => {}
             });
             out
@@ -359,6 +385,7 @@ impl Links {
             a.lists.extend(b.lists);
             a.textures.extend(b.textures);
             a.pictures.extend(b.pictures);
+            a.motions.extend(b.motions);
             a
         };
         archive.of_kind(OBJECTS).into_par_iter().map(read).reduce(Self::default, join)

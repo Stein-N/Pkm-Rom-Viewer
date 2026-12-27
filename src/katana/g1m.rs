@@ -32,6 +32,8 @@ pub struct Loaded {
     /// Textures of every material
     pub looks: Vec<Look>,
     pub groups: Vec<Group>,
+    /// Joints by the numbers animations use for them
+    pub bones: HashMap<u16, usize>,
 }
 
 /// Reads a model. `groups` is the content of the file with its groups.
@@ -50,7 +52,7 @@ pub fn load(d: &[u8], groups: Option<&[u8]>, name: &str) -> Result<Loaded> {
         }
         at += part.len();
     }
-    let (rest, parents) = skeleton.context("Modell ohne Skelett")?;
+    let (rest, parents, bones) = skeleton.context("Modell ohne Skelett")?;
     let mut rig = TreeRig { scale_compensate: vec![false; rest.len()], parents, skin: Vec::new() };
     let mut model = Model {
         name: name.to_owned(),
@@ -68,7 +70,7 @@ pub fn load(d: &[u8], groups: Option<&[u8]>, name: &str) -> Result<Loaded> {
     let numbers = read_meshes(&s, &matrices, &mut model, &mut rig, &mut looks)?;
     model.rig = Rig::Tree(rig);
     let groups = groups.map_or(Ok(Vec::new()), |g| read_groups(g, &numbers))?;
-    Ok(Loaded { model, looks, groups })
+    Ok(Loaded { model, looks, groups, bones })
 }
 
 /// Leaves only some meshes and the vertices they need.
@@ -87,11 +89,14 @@ pub fn keep(model: &mut Model, meshes: &HashSet<usize>) {
     }
 }
 
-type Skeleton = (Vec<Joint>, Vec<Option<usize>>);
+type Skeleton = (Vec<Joint>, Vec<Option<usize>>, HashMap<u16, usize>);
 
 fn read_skeleton(d: &[u8]) -> Result<Skeleton> {
     let (start, count) = (d.u32_at(12)? as usize, d.u16_at(20)? as usize);
-    let mut out = (Vec::with_capacity(count), Vec::with_capacity(count));
+    // The joint of every number, where a part of the numbers is not used.
+    let numbers = d.sub(28, 2 * d.u16_at(22)? as usize)?.as_chunks::<2>().0;
+    let bones = numbers.iter().enumerate().map(|(i, b)| (i as u16, u16::from_le_bytes(*b) as usize)).filter(|b| b.1 < count).collect();
+    let mut out = (Vec::with_capacity(count), Vec::with_capacity(count), bones);
     for i in 0..count {
         let o = start + 48 * i;
         let f = |k: usize| d.f32_at(o + 4 * k);
