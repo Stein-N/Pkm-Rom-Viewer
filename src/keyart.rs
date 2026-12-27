@@ -26,7 +26,9 @@ pub fn load(game: &Path, store: Option<&Path>, size: u32) -> Option<RgbaImage> {
         return stored(store, "Masters EX", masters_icon).ok().map(|i| square(&i, 0.0, 1.0, size));
     }
     if game.is_dir() {
-        return switch_icon(game).map(|i| square(&i, 0.0, 1.0, size));
+        // Not every dump has the icon, but the user may have put a picture there.
+        let own = || stored(store, &games::identify(game).code, || anyhow::bail!("no picture")).ok();
+        return switch_icon(game).or_else(own).map(|i| square(&i, 0.0, 1.0, size));
     }
     // The boxes have a strip with the name of the console at one side.
     let (system, code, icon, left, right) = match ext.to_str()? {

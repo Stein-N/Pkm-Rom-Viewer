@@ -223,7 +223,9 @@ PkmViewer
   3DS-Spiele lädt der Viewer das Cover einmalig von [GameTDB](https://www.gametdb.com),
   für Pokémon Masters EX das App-Icon aus dem App Store. Übertragen wird dabei nur der
   Produktcode des Spiels, etwa `IRBD`. Ohne Internet erscheint das kleine Icon aus der
-  ROM. Für ein eigenes Bild die Datei in `Keyart` ersetzen.
+  ROM. Für ein eigenes Bild die Datei in `Keyart` ersetzen. Fehlt einem entpackten
+  Switch-Spiel der Ordner `control` und damit sein Bild, nimmt der Viewer von dort eine Datei
+  mit der Titel-ID als Namen, für Legenden: Z-A etwa `0100F43008C44000.jpg`.
 - Exporte landen ohne Rückfrage in `Export/<Spielname>`. Danach führt „Ordner öffnen“
   dorthin.
 - Der Export mehrerer Modelle, Texturen, Sounds oder Karten nutzt vorhandene Ordner weiter:
