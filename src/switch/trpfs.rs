@@ -17,12 +17,31 @@ use std::sync::{Arc, Mutex};
 /// FNV-1a with the (non-standard) offset basis used by the engine.
 const BASIS: u64 = 0xCBF2_9CE4_8422_2645;
 const PRIME: u64 = 0x0000_0100_0000_01B3;
+/// `PRIME * INVERSE == 1`
+const INVERSE: u64 = 0xCE96_5057_AFF6_957B;
 
 fn fnv_step(h: u64, b: u8) -> u64 {
     (h ^ b as u64).wrapping_mul(PRIME)
 }
+/// The state before a byte was added. Multiplying with an odd number can be
+/// undone, so hashes can also be followed from their end.
+fn fnv_back(h: u64, b: u8) -> u64 {
+    h.wrapping_mul(INVERSE) ^ b as u64
+}
 pub fn hash_path(s: &str) -> u64 {
     s.bytes().fold(BASIS, fnv_step)
+}
+
+/// Legends: Z-A puts this in front of the names of most top folders. Paths go
+/// without it everywhere else.
+const MARK: &str = "ik_";
+
+fn plain(path: String) -> String {
+    match path.strip_prefix(MARK) {
+        Some(p) => p.to_owned(),
+        None if path.starts_with("world/ik_") => path.replacen(MARK, "", 1),
+        None => path,
+    }
 }
 
 pub struct Pack {
@@ -40,6 +59,8 @@ pub struct Trpfs {
     pub pack_files: Vec<Vec<u64>>,
     /// Recently opened packs; neighbouring files usually share one.
     cache: Mutex<Vec<(u32, Arc<UnpackedPack>)>>,
+    /// Folders carry the mark of Legends: Z-A.
+    marked: bool,
 }
 
 type UnpackedPack = HashMap<u64, Arc<Vec<u8>>>;
@@ -81,7 +102,8 @@ impl Trpfs {
                 pack_files[p].push(h);
             }
         }
-        Ok(Self { blob, packs, files, pack_files, cache: Mutex::default() })
+        let marked = packs.iter().any(|p| p.name.starts_with("arc/ik_"));
+        Ok(Self { blob, packs, files, pack_files, cache: Mutex::default(), marked })
     }
 
     pub fn missing_packs(&self) -> usize {
@@ -91,14 +113,27 @@ impl Trpfs {
         self.files.len()
     }
     pub fn contains(&self, path: &str) -> bool {
-        self.files.contains_key(&hash_path(path))
+        self.files.contains_key(&self.hash_of(path))
     }
     pub fn pack_of(&self, path: &str) -> Option<u32> {
-        self.files.get(&hash_path(path)).copied()
+        self.files.get(&self.hash_of(path)).copied()
+    }
+
+    /// Hash of a file by its plain path, whatever its folder is called here.
+    pub fn hash_of(&self, path: &str) -> u64 {
+        let hash = hash_path(path);
+        if !self.marked || self.files.contains_key(&hash) {
+            return hash;
+        }
+        let marked = match path.strip_prefix("world/") {
+            Some(rest) => hash_path(&format!("world/{MARK}{rest}")),
+            None => hash_path(&format!("{MARK}{path}")),
+        };
+        if self.files.contains_key(&marked) { marked } else { hash }
     }
 
     pub fn read(&self, path: &str) -> Result<Arc<Vec<u8>>> {
-        self.read_hash(hash_path(path)).with_context(|| path.to_owned())
+        self.read_hash(self.hash_of(path)).with_context(|| path.to_owned())
     }
 
     pub fn read_hash(&self, hash: u64) -> Result<Arc<Vec<u8>>> {
@@ -141,10 +176,10 @@ impl Trpfs {
     /// Recovers the real path of every pack's namesake file. Text packs are
     /// skipped because the viewer has no use for them.
     pub fn solve_paths(&self) -> Vec<(u32, String)> {
-        let mut solver = Solver::default();
+        let mut solver = Solver { deep: self.marked, ..Solver::default() };
         let mut open: Vec<(u32, &str)> = (self.packs.iter().enumerate())
             .filter_map(|(i, p)| Some((i as u32, p.name.strip_prefix("arc/")?.strip_suffix(".trpak")?)))
-            .filter(|(_, n)| USEFUL.iter().any(|e| n.ends_with(e)))
+            .filter(|(_, n)| USEFUL.iter().any(|e| n.ends_with(e)) || self.marked && n.ends_with(".trslp"))
             .collect();
         let mut found: Vec<(u32, String)> = Vec::new();
         // Directories learned from easy names unlock the harder ones.
@@ -163,7 +198,7 @@ impl Trpfs {
                 found.extend(solved);
             }
         }
-        found
+        found.into_iter().map(|(i, p)| (i, plain(p))).collect()
     }
 }
 
@@ -193,6 +228,8 @@ fn decompress(kind: u8, data: &[u8], size: usize) -> Result<Vec<u8>> {
 
 #[derive(Default)]
 struct Solver {
+    /// Folders are nested deeper than in Scarlet, so guess more separators.
+    deep: bool,
     /// Separator-free prefix -> real directories (ending in '/').
     dirs: HashMap<String, HashSet<String>>,
 }
@@ -209,14 +246,15 @@ impl Solver {
         if !flat.is_ascii() {
             return None;
         }
+        let ends = Ends::new(flat.as_bytes(), targets);
         for len in (0..flat.len()).rev() {
             let known = self.dirs.get(&flat[..len]);
             let root = (len == 0).then(String::new);
             for dir in known.into_iter().flatten().chain(root.iter()) {
                 // Unknown roots need more separators than known directories.
-                let d = if len == 0 { depth } else { (depth - 1).min(2) };
+                let d = if len == 0 { depth } else { (depth - 1).min(if self.deep { 3 } else { 2 }) };
                 let mut cuts = Vec::new();
-                if search(flat.as_bytes(), len, hash_path(dir), d, targets, &mut cuts) {
+                if ends.search(flat.as_bytes(), len, hash_path(dir), d, if self.deep { 2 } else { 0 }, &mut cuts) {
                     let mut out = dir.clone();
                     let mut at = len;
                     for &c in &cuts {
@@ -233,22 +271,90 @@ impl Solver {
     }
 }
 
-/// Tries every placement of up to `depth` separators after `start`.
-fn search(s: &[u8], start: usize, h: u64, depth: usize, targets: &[u64], cuts: &mut Vec<usize>) -> bool {
-    if targets.contains(&s[start..].iter().fold(h, |h, &b| fnv_step(h, b))) {
-        return true;
-    }
-    if depth == 0 {
-        return false;
-    }
-    let mut h = h;
-    for i in start..s.len().saturating_sub(1) {
-        h = fnv_step(h, s[i]);
-        cuts.push(i + 1);
-        if search(s, i + 1, fnv_step(h, b'/'), depth - 1, targets, cuts) {
-            return true;
+/// Hash states from which the rest of a name leads to one of the files, by
+/// position and state. The value holds the separators that are still missing.
+struct Ends(HashMap<(usize, u64), [usize; 2]>);
+
+impl Ends {
+    fn new(s: &[u8], targets: &[u64]) -> Self {
+        // Most files lie in a folder with the name of the file or its start.
+        let twins: Vec<(usize, usize)> = (1..s.len())
+            .flat_map(|c| (3..=c.min(s.len() - c)).filter(move |n| s[c - n..c] == s[c..c + n]).map(move |n| (c - n, c)))
+            .collect();
+        let mut out = HashMap::new();
+        for &target in targets {
+            let mut h = target;
+            let mut after = vec![target; s.len() + 1];
+            for i in (0..s.len()).rev() {
+                h = fnv_back(h, s[i]);
+                after[i] = h;
+                out.insert((i, h), [0; 2]);
+            }
+            for &(folder, file) in &twins {
+                let mut h = fnv_back(after[file], b'/');
+                for i in (folder..file).rev() {
+                    h = fnv_back(h, s[i]);
+                }
+                out.insert((folder, h), [file, 0]);
+                h = fnv_back(h, b'/');
+                for i in (0..folder).rev() {
+                    h = fnv_back(h, s[i]);
+                    out.insert((i, h), [folder, file]);
+                }
+            }
         }
-        cuts.pop();
+        Self(out)
     }
-    false
+
+    /// Tries every placement of up to `depth` more separators after `start`.
+    /// Those of known rests count only from `free` on.
+    fn search(&self, s: &[u8], start: usize, h: u64, depth: usize, free: usize, cuts: &mut Vec<usize>) -> bool {
+        if let Some(rest) = self.0.get(&(start, h)) {
+            let rest = rest.iter().filter(|c| **c > 0);
+            if rest.clone().count() <= depth + free {
+                cuts.extend(rest);
+                return true;
+            }
+        }
+        if depth == 0 {
+            return false;
+        }
+        let mut h = h;
+        for i in start..s.len().saturating_sub(1) {
+            h = fnv_step(h, s[i]);
+            cuts.push(i + 1);
+            if self.search(s, i + 1, fnv_step(h, b'/'), depth - 1, free, cuts) {
+                return true;
+            }
+            cuts.pop();
+        }
+        false
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn separators_are_found_again() {
+        assert_eq!(fnv_back(fnv_step(BASIS, b'x'), b'x'), BASIS);
+        let mut solver = Solver { deep: true, ..Solver::default() };
+        let solve = |s: &Solver, path: &str| s.solve(&path.replace('/', ""), &[1, hash_path(path), 2], 2);
+        // The folder of the file is found by its name, two others by trying.
+        let deep = "field/model/t1/t1_ar024/t1_ar024.trmdl";
+        assert_eq!(solve(&Solver::default(), deep), None);
+        assert_eq!(solve(&solver, deep), None);
+        let file = "field/model/t1_ar024/t1_ar024.trmdl";
+        assert_eq!(solve(&solver, file).as_deref(), Some(file));
+        solver.learn(file);
+        assert_eq!(solve(&solver, deep).as_deref(), Some(deep));
+    }
+
+    #[test]
+    fn marks_are_left_out() {
+        assert_eq!(plain("ik_chara/a.trmdl".into()), "chara/a.trmdl");
+        assert_eq!(plain("world/ik_scene/a.trscn".into()), "world/scene/a.trscn");
+        assert_eq!(plain("field/ik_a.trmdl".into()), "field/ik_a.trmdl");
+    }
 }

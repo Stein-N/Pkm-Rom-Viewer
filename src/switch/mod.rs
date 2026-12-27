@@ -1,8 +1,10 @@
 pub mod anim;
 pub mod arceus;
 pub mod bntx;
+pub mod files;
 pub mod flat;
 pub mod gallery;
+pub mod look;
 pub mod model;
 pub mod source;
 pub mod trpfs;

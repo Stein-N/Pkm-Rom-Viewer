@@ -2,7 +2,8 @@
 
 use super::bntx::{self, decode_srgb, encode_srgb, half};
 use super::flat::{self, Table};
-use super::trpfs::Trpfs;
+use super::files::Files;
+use super::look::Look;
 use crate::bytes::Bytes;
 use crate::scene::*;
 use anyhow::{Context, Result, bail};
@@ -37,7 +38,12 @@ pub fn dir_of(path: &str) -> &str {
 }
 
 /// Loads a model. `materials` overrides the material file, e.g. for shinies.
-pub fn load(fs: &Trpfs, path: &str, materials: Option<&str>) -> Result<Model> {
+pub fn load(fs: &dyn Files, path: &str, materials: Option<&str>) -> Result<Model> {
+    load_as(fs, path, &Look { file: materials.map(str::to_owned), ..Look::default() })
+}
+
+/// Loads a model with one of its looks.
+pub fn load_as(fs: &dyn Files, path: &str, look: &Look) -> Result<Model> {
     let dir = dir_of(path);
     let data = fs.read(path)?;
     let mdl = flat::root(&data)?;
@@ -48,21 +54,21 @@ pub fn load(fs: &Trpfs, path: &str, materials: Option<&str>) -> Result<Model> {
         let own = fs.read(&join(dir, name)).context("skeleton")?;
         // Clothes and hair continue the bone numbering of the player's body.
         if flat::root(&own)?.i32(4, 0) > 0
-            && let Ok(base) = fs.read(PLAYER_SKELETON) {
+            && let Ok(base) = fs.read(fs.body_of(path).as_deref().unwrap_or(PLAYER_SKELETON)) {
                 skel.append(&base)?;
             }
         skel.append(&own)?;
-    } else if dir.starts_with(PLAYER_PARTS) {
-        // Clothes without extra bones hang on the player's body alone.
-        skel.append(&fs.read(PLAYER_SKELETON)?)?;
+    } else if let Some(body) = fs.body_of(path) {
+        // Clothes without extra bones hang on the body alone.
+        skel.append(&fs.read(&body)?)?;
     }
 
-    let mtr_path = match materials {
-        Some(p) => p.to_owned(),
+    let mtr_path = match &look.file {
+        Some(p) => p.clone(),
         None => join(dir, mdl.vec(3).str(0).context("model has no material")?),
     };
     let skin = dir.starts_with(PLAYER_PARTS).then_some(PLAYER_SKIN);
-    let (materials, textures) = load_materials_sized(fs, &mtr_path, None, skin)?;
+    let (materials, textures) = load_materials_sized(fs, &mtr_path, None, skin, look)?;
 
     let mut model = Model {
         name: path[dir.len()..].trim_end_matches(".trmdl").to_owned(),
@@ -77,6 +83,7 @@ pub fn load(fs: &Trpfs, path: &str, materials: Option<&str>) -> Result<Model> {
     };
     let msh_path = join(dir, mesh_file);
     load_meshes(fs, &msh_path, &mut model, &mut skel)?;
+    model.meshes.retain(|m| !look.hidden.contains(&m.name));
     // Vertex colors only control how materials mix.
     model.vertices.iter_mut().for_each(|v| v.color = [1.0; 4]);
     model.joint_names = skel.names;
@@ -150,7 +157,7 @@ const WORLD_TEXTURE: u32 = 256;
 
 /// A model for the open world: small textures and all levels of detail, as
 /// models that share the materials of the first one.
-pub fn load_levels(fs: &Trpfs, path: &str) -> Result<Vec<Model>> {
+pub fn load_levels(fs: &dyn Files, path: &str) -> Result<Vec<Model>> {
     let dir = dir_of(path);
     let data = fs.read(path)?;
     let mdl = flat::root(&data)?;
@@ -159,7 +166,7 @@ pub fn load_levels(fs: &Trpfs, path: &str) -> Result<Vec<Model>> {
         skeleton.append(&fs.read(&join(dir, name))?)?;
     }
     let mtr = join(dir, mdl.vec(3).str(0).context("model has no material")?);
-    let (mut materials, mut textures) = load_materials_sized(fs, &mtr, Some(WORLD_TEXTURE), None)?;
+    let (mut materials, mut textures) = load_materials_sized(fs, &mtr, Some(WORLD_TEXTURE), None, &Look::default())?;
     materials.iter_mut().filter(|m| is_water(&m.name)).for_each(|m| {
         // The game computes water from waves and depth, not from a color.
         (m.texture, m.second, m.alpha) = (None, None, Alpha::Blend);
@@ -338,7 +345,7 @@ impl Skeleton {
     }
 }
 
-fn load_meshes(fs: &Trpfs, path: &str, model: &mut Model, skel: &mut Skeleton) -> Result<()> {
+fn load_meshes(fs: &dyn Files, path: &str, model: &mut Model, skel: &mut Skeleton) -> Result<()> {
     let data = fs.read(path)?;
     let msh = flat::root(&data)?;
     let buf_data = fs.read(&join(dir_of(path), msh.str(2).context("mesh has no buffer file")?))?;
@@ -495,14 +502,30 @@ struct RawMaterial {
     layers: [([f32; 3], f32); 4],
     layered: bool,
     base: [f32; 3],
+    /// Texture with a row of colors, how many there are and which one, counted
+    /// from 1, each layer takes instead of its own.
+    palette: Option<(String, u32, [i32; 4])>,
+}
+
+impl RawMaterial {
+    fn recolor(&mut self, colors: &Texture, count: u32, places: [i32; 4]) {
+        for (layer, place) in self.layers.iter_mut().zip(places) {
+            // A palette has the same colors in all of its rows.
+            let x = (place - 1).max(0) as u32 * colors.width / count + colors.width / count / 2;
+            let at = x.min(colors.width.saturating_sub(1)) as usize * 4;
+            if let Some(c) = colors.rgba.get(at..at + 3).filter(|_| place > 0) {
+                layer.0 = std::array::from_fn(|k| decode_srgb(c[k]));
+            }
+        }
+    }
 }
 
 /// With a size limit, normal maps are left out as well. `skin` replaces the
 /// color of human skin.
-fn load_materials_sized(fs: &Trpfs, path: &str, limit: Option<u32>, skin: Option<[f32; 3]>) -> Result<(Vec<Material>, Vec<Texture>)> {
+fn load_materials_sized(fs: &dyn Files, path: &str, limit: Option<u32>, skin: Option<[f32; 3]>, look: &Look) -> Result<(Vec<Material>, Vec<Texture>)> {
     let dir = dir_of(path).to_owned();
     let data = fs.read(path)?;
-    let mut raws: Vec<RawMaterial> = flat::root(&data)?.vec(1).tables().map(|m| parse_material(&m)).collect();
+    let mut raws: Vec<RawMaterial> = flat::root(&data)?.vec(1).tables().map(|m| parse_material(&m, look)).collect();
     if let Some(skin) = skin {
         for r in raws.iter_mut().filter(|r| r.mat.name.ends_with("_skin")) {
             let own = r.layers[0].0;
@@ -512,7 +535,7 @@ fn load_materials_sized(fs: &Trpfs, path: &str, limit: Option<u32>, skin: Option
 
     let baked: Vec<(Material, Vec<Texture>)> = raws
         .into_par_iter()
-        .map(|r| {
+        .map(|mut r| {
             let get = |n: &Option<String>| {
                 let data = fs.read(&join(&dir, n.as_ref()?)).ok()?;
                 match limit {
@@ -520,6 +543,11 @@ fn load_materials_sized(fs: &Trpfs, path: &str, limit: Option<u32>, skin: Option
                     None => bntx::load(&data).ok()?.into_iter().next(),
                 }
             };
+            if let Some((name, count, places)) = r.palette.take()
+                && let Some(colors) = get(&Some(name))
+            {
+                r.recolor(&colors, count, places);
+            }
             let mut textures = Vec::new();
             let mut mat = r.mat.clone();
             if let Some(t) = bake(&r, get(&r.albedo), get(&r.mask), get(&r.ao)) {
@@ -557,7 +585,7 @@ fn load_materials_sized(fs: &Trpfs, path: &str, limit: Option<u32>, skin: Option
     Ok((materials, textures))
 }
 
-fn parse_material(m: &Table) -> RawMaterial {
+fn parse_material(m: &Table, look: &Look) -> RawMaterial {
     let tex = |name: &str| {
         m.vec(2).tables().find(|t| t.str(0) == Some(name)).and_then(|t| t.str(1)).map(str::to_owned)
     };
@@ -615,6 +643,14 @@ fn parse_material(m: &Table) -> RawMaterial {
         layered,
         layers,
         base: [base[0], base[1], base[2]],
+        palette: tex("ColorTableMap").filter(|_| option("EnableColorTableMap") == Some("True")).map(|t| {
+            let own = |name: &str| look.numbers.get(&(m.str(0).unwrap_or_default().to_owned(), name.to_owned())).copied();
+            let number = |name: &str| own(name).unwrap_or_else(|| {
+                m.vec(9).tables().find(|t| t.str(0) == Some(name)).map_or(0, |t| t.i32(1, 0))
+            });
+            let places = std::array::from_fn(|i| number(&format!("BaseColorIndex{}", i + 1)));
+            (t, number("ColorTableDivideNumber").max(1) as u32, places)
+        }),
     }
 }
 

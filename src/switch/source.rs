@@ -2,7 +2,7 @@
 
 use super::anim::TrinityClip;
 use super::model::{dir_of, join};
-use super::trpfs::{Trpfs, hash_path};
+use super::trpfs::Trpfs;
 use super::gallery::{self, Names};
 use super::{bntx, flat, model, world, wwise};
 use crate::audio::Sound;
@@ -195,7 +195,7 @@ impl SwitchSource {
         // Files whose name stays unknown go by their hash.
         let mut nameless: Vec<NamedClip> = Vec::new();
         if motions == 0 || prefix.starts_with('d') {
-            let known: HashSet<u64> = names.iter().map(|n| hash_path(&format!("{}{n}.tranm", dirs[0]))).collect();
+            let known: HashSet<u64> = names.iter().map(|n| self.fs.hash_of(&format!("{}{n}.tranm", dirs[0]))).collect();
             let body: BTreeSet<u32> = self.motions.get(&dirs[0]).into_iter().flatten().filter_map(|p| self.fs.pack_of(p)).collect();
             for pack in body {
                 for (hash, data) in self.fs.unpack(pack)?.iter().filter(|(h, _)| !known.contains(h)) {
@@ -213,7 +213,7 @@ impl SwitchSource {
             .filter_map(|name| {
                 let mut whole: Option<TrinityClip> = None;
                 for dir in &dirs {
-                    let get = |ext: &str| self.fs.read_hash(hash_path(&format!("{dir}{name}.{ext}"))).ok();
+                    let get = |ext: &str| self.fs.read(&format!("{dir}{name}.{ext}")).ok();
                     let (bones, mats) = (get("tranm"), get("tracm"));
                     let Ok(clip) = TrinityClip::load(bones.as_ref().map(|d| &d[..]), mats.as_ref().map(|d| &d[..])) else { continue };
                     match &mut whole {
@@ -384,7 +384,7 @@ impl Source for SwitchSource {
         let clips = paths
             .par_iter()
             .filter_map(|(base, name)| {
-                let get = |ext: &str| self.fs.read_hash(hash_path(&format!("{base}.{ext}"))).ok();
+                let get = |ext: &str| self.fs.read(&format!("{base}.{ext}")).ok();
                 let (bones, mats) = (get("tranm"), get("tracm"));
                 let clip = TrinityClip::load(bones.as_ref().map(|d| &d[..]), mats.as_ref().map(|d| &d[..])).ok()?;
                 (clip.matches(&model) > 0).then(|| NamedClip {
