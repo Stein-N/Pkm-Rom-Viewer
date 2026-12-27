@@ -2,4 +2,8 @@
 //! Let's Go, Pikachu!/Eevee! and Sword/Shield.
 
 pub mod archive;
+pub mod files;
+pub mod gfbanm;
+pub mod gfbmdl;
+pub mod paint;
 pub mod source;
