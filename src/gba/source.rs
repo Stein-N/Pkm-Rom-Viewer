@@ -3,7 +3,7 @@
 use super::gallery::{self, Order, Picture};
 use super::maps::Atlas;
 use super::rom::Rom;
-use super::{figures, names, sappy, screens};
+use super::{backdrops, figures, objects, names, sappy, screens};
 use crate::audio::Sound;
 use crate::library::{Asset, Kind, LoadedModel, Source};
 use crate::scene::Texture;
@@ -58,7 +58,11 @@ impl GbaSource {
         list.extend(figures::list(&rom));
         eprintln!("fig {:?}", t.elapsed());
         list.extend(atlas.iter().flat_map(Atlas::list));
-        list.extend(screens::list(&rom));
+        list.extend(backdrops::list(&rom));
+        let known: HashSet<usize> = list.iter().flat_map(|e| e.picture.data()).collect();
+        list.extend(objects::list(&rom, &known));
+        let known: HashSet<usize> = list.iter().flat_map(|e| e.picture.data()).collect();
+        list.extend(screens::list(&rom, &known));
         eprintln!("scr {:?}", t.elapsed());
         let mut source = Self { rom, atlas, assets, locs };
         for e in list {
@@ -131,6 +135,7 @@ impl Source for GbaSource {
             Picture::Map(i) => atlas()?.draw(&self.rom, *i),
             Picture::Tileset(i) => atlas()?.draw_set(&self.rom, *i),
             Picture::Screen(s) => s.draw(&self.rom),
+            Picture::Frame(s) => s.draw_frame(&self.rom),
         }
     }
     fn load_sound(&self, asset: usize) -> Result<Sound> {

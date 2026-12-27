@@ -235,7 +235,10 @@ impl Atlas {
         }
         out.sort_by_key(|e| ["Karten", "Karten · Höhlen"].iter().position(|g| e.asset.group == *g).unwrap_or(2));
         for (i, _) in self.layouts.iter().enumerate().filter(|(i, l)| l.is_some() && !uses.contains_key(&(i + 1))) {
-            out.push(texture("Karten · Unbenutzt", format!("map/{}", i + 1), format!("Karte {:04}", i + 1), Picture::Map(i)));
+            // The program exchanges some maps for these.
+            let place = self.layouts[i].as_ref().and_then(|l| looks.get(&l.sets[1]));
+            let name = format!("Karte {:04}{}", i + 1, place.map_or(String::new(), |p| format!(" · Kacheln wie {p}")));
+            out.push(texture("Karten · Weitere", format!("map/{}", i + 1), name, Picture::Map(i)));
         }
         for (i, set) in self.sets.iter().enumerate() {
             let what = if set[1].second { "Zusatz" } else { "Grundlage" };

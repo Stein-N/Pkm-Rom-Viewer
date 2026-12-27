@@ -23,7 +23,7 @@ const LONGEST_SECONDS: usize = 600;
 /// Volume the games choose for samples, and that of the other channels
 const SAMPLE_GAIN: f32 = 13.0 / 16.0 / 256.0;
 const CHANNEL_GAIN: f32 = 0.23 / 15.0;
-const LOUDNESS: f32 = 0.8;
+const LOUDNESS: f32 = 1.2;
 
 /// Lengths of notes and pauses in steps
 const LENGTHS: [u8; 49] = [

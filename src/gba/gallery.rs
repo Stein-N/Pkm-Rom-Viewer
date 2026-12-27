@@ -3,11 +3,11 @@
 use super::rom::{Rom, Tagged};
 use super::source::{Entry, texture};
 use super::text::{self, capitalized};
-use super::tiles::{Canvas, Color, are_colors, colors, frames};
+use super::tiles::{Canvas, Color, colors, frames};
 use crate::bytes::Bytes;
 use crate::scene::Texture;
 use crate::species;
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
 use std::collections::BTreeMap;
 
 /// Colors of a sprite: name, place of the palette and group of 16 colors in it
@@ -351,12 +351,17 @@ pub enum Picture {
     /// Number of the tileset
     Tileset(usize),
     Screen(super::screens::Screen),
+    /// Frame of a window, not packed
+    Frame(super::screens::Screen),
 }
 
-pub fn palette_at(rom: &Rom, at: usize) -> Result<Vec<Color>> {
-    let d = rom.load(at, 32)?;
-    if !are_colors(&d) {
-        bail!("no colors at {at:#x}");
+impl Picture {
+    /// Places of the graphics it uses
+    pub fn data(&self) -> Vec<usize> {
+        match self {
+            Self::Sheet(s) => vec![s.at],
+            Self::Screen(s) => [Some(s.tiles), s.map].into_iter().flatten().collect(),
+            _ => Vec::new(),
+        }
     }
-    Ok(colors(&d))
 }
