@@ -274,3 +274,63 @@ fn surface<'a>(m: &Table<'a>, textures: &[&'a str]) -> Surface<'a> {
     }
     out
 }
+
+#[cfg(test)]
+mod tests {
+    use super::super::build::{Field::*, file};
+    use super::*;
+
+    /// One triangle that hangs on the bone "B" as a whole
+    fn model() -> Vec<u8> {
+        let bone = |name, parent: i32, x: f32| {
+            vec![Text(name), Int(1), Int(parent as u32), None, Byte(1), Floats(vec![1.0; 3]), Floats(vec![0.0; 3]), Floats(vec![x, 0.0, 0.0])]
+        };
+        let mut vertices = Vec::new();
+        for (x, v) in [(0.0f32, 0.0f32), (1.0, 0.0), (0.0, 0.25)] {
+            [x, 0.0, 0.0, 0.5, v].iter().for_each(|f| vertices.extend(f.to_le_bytes()));
+        }
+        let mut material: Vec<_> = vec![Text("skin"), Text("CharaDefaultShader")];
+        material.extend((2..11).map(|_| None));
+        material.push(Tables(vec![vec![Text("Col0Tex"), Int(0), Table(vec![None, Int(2)])]]));
+        file(vec![
+            Int(0x1810_0920), None, Texts(vec!["color"]), None, None, None,
+            Tables(vec![material]),
+            Tables(vec![vec![Int(1), Int(0)]]),
+            Tables(vec![vec![
+                Tables(vec![vec![Int(0), Shorts(vec![0, 1, 2])]]),
+                Tables(vec![vec![Int(0), Int(0), Int(3)], vec![Int(3), Int(0), Int(2)]]),
+                Bytes(vertices),
+            ]]),
+            Tables(vec![bone("A", -1, 5.0), bone("B", 0, 2.0)]),
+        ])
+    }
+
+    #[test]
+    fn a_rigid_mesh_follows_its_bone() {
+        let d = model();
+        assert!(is_model(&d) && !is_empty(&d) && !is_model(b"BNTX"));
+        assert_eq!(root_name(&d).as_deref(), Some("A"));
+        let white = Texture { name: "color".into(), width: 1, height: 1, rgba: vec![255; 4], format: String::new() };
+        let m = load("x", &d, &|n| (n == "color").then(|| white.clone())).unwrap();
+        assert_eq!((m.meshes[0].name.as_str(), m.indices.len(), m.textures.len()), ("B", 3, 1));
+        // The engine counts V from the bottom.
+        assert_eq!(m.vertices[2].uv, [0.5, 0.75]);
+        let (lo, hi) = m.bounds(&m.rest_pose());
+        assert_eq!((lo.x, hi.x), (7.0, 8.0));
+    }
+
+    #[test]
+    fn damaged_models_do_not_panic() {
+        let d = model();
+        for end in 0..d.len() {
+            let _ = load("x", &d[..end], &|_| Option::None);
+        }
+        for i in 0..d.len() {
+            for v in [0, 1, 0x7F, 0xFF] {
+                let mut broken = d.clone();
+                broken[i] = v;
+                let _ = (load("x", &broken, &|_| Option::None), is_model(&broken), root_name(&broken));
+            }
+        }
+    }
+}

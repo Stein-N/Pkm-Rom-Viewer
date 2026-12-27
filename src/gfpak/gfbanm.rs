@@ -180,3 +180,69 @@ pub fn listed(config: &[u8]) -> Result<Vec<(String, String)>> {
     let row = |t: Table| Some((t.str(0)?.to_owned(), t.str(1)?.to_owned()));
     Ok(flat::root(config)?.table(6).map(|t| t.vec(0).tables().filter_map(row).collect()).unwrap_or_default())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::super::build::{Field::*, file};
+    use super::*;
+
+    fn clip() -> Vec<u8> {
+        // Two keys for the position, a fixed value for the material
+        let mut path = Vec::new();
+        [0.0f32, 0.0, 0.0, 4.0, 2.0, 0.0].iter().for_each(|v| path.extend(v.to_le_bytes()));
+        let values: Vec<_> = vec![vec![Text("ColorUVTranslateU"), Byte(1), Table(vec![Floats(vec![0.5])])], vec![Text("ColorUVScaleU"), Byte(1), Table(vec![Floats(vec![2.0])])]];
+        file(vec![
+            Table(vec![None, Int(11), Int(60)]),
+            Table(vec![Tables(vec![vec![Text("Waist"), None, None, None, None, Byte(4), Table(vec![Bytes(vec![0, 10]), Bytes(path)])]])]),
+            Table(vec![Tables(vec![vec![Text("eye"), None, Tables(values)]])]),
+            Table(vec![Tables(vec![vec![Text("tail"), Byte(4), Table(vec![Bytes(vec![0, 5]), Bytes(vec![0b10])])]])]),
+        ])
+    }
+
+    #[test]
+    fn tracks_move_bones_textures_and_visibility() {
+        let c = GfClip::load(&clip()).unwrap();
+        assert_eq!((c.frames(), c.fps(), c.root()), (11.0, 60.0, Some("Waist")));
+        // The list of positions counts bytes here, only its first two are read.
+        let at = |f: f32| c.bones["Waist"].trans.as_ref().and_then(|t| t.sample(f, |a, b, t| a.lerp(b, t)));
+        assert_eq!((at(5.0), at(20.0)), (Some(Vec3::new(2.0, 1.0, 0.0)), Some(Vec3::new(4.0, 2.0, 0.0))));
+        let seen = |f: f32| c.visible["tail"].sample(f, |a, _, _| a);
+        assert_eq!([seen(0.0), seen(4.0), seen(5.0)], [Some(false), Some(false), Some(true)]);
+
+        let mut model = Model {
+            name: String::new(), vertices: Vec::new(), indices: Vec::new(), meshes: Vec::new(), textures: Vec::new(),
+            materials: vec![Material { name: "eye".into(), ..Default::default() }],
+            joint_names: Vec::new(), rest: Vec::new(), rig: Rig::Tree(TreeRig::default()),
+        };
+        // Half a texture is a quarter of the baked picture of twice the width.
+        model.materials[0].placements[0] = Placement { tool: 1, scale: [2.0, 1.0], ..Default::default() };
+        let mut pose = model.rest_pose();
+        c.apply(&model, 0.0, &mut pose);
+        assert_eq!(pose.uv[0].x, [1.0, 0.0, 0.25]);
+    }
+
+    #[test]
+    fn pictures_of_a_face_do_not_mix() {
+        assert_eq!((step(0.0, 0.5, 0.5), step(0.0, 0.02, 0.5)), (0.0, 0.01));
+    }
+
+    #[test]
+    fn damaged_animations_do_not_panic() {
+        let d = clip();
+        for end in 0..d.len() {
+            let _ = GfClip::load(&d[..end]);
+        }
+        for i in 0..d.len() {
+            let mut broken = d.clone();
+            broken[i] = 0xFF;
+            let _ = (GfClip::load(&broken), listed(&broken));
+        }
+    }
+
+    #[test]
+    fn configurations_name_their_files() {
+        let mut fields: Vec<_> = (0..6).map(|_| None).collect();
+        fields.push(Table(vec![Tables(vec![vec![Text("wait01"), Text("pm0001_00_wait01.gfbanm")]])]));
+        assert_eq!(listed(&file(fields)).unwrap(), [("wait01".to_owned(), "pm0001_00_wait01.gfbanm".to_owned())]);
+    }
+}

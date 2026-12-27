@@ -510,3 +510,78 @@ fn hide(t: &mut Texture, mask: &Texture) {
         p[3] = (p[3] as u32 * mask.rgba.get(at).copied().unwrap_or(0) as u32 / 255) as u8;
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn picture(width: u32, rgba: &[u8]) -> Texture {
+        Texture { name: "x".into(), width, height: rgba.len() as u32 / 4 / width, rgba: rgba.to_vec(), format: String::new() }
+    }
+
+    fn surface<'a>(shader: &'a str, slots: &[(&'a str, &'a str)], values: &[(&'a str, f32)]) -> Surface<'a> {
+        Surface {
+            shader,
+            slots: slots.iter().map(|(slot, texture)| Slot { slot, texture, wrap: [Wrap::Mirror, Wrap::Repeat] }).collect(),
+            values: values.iter().copied().collect(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn the_iris_shows_through_the_eyelids() {
+        // The left half of the eye is a hole.
+        let found = [("eye", picture(2, &[9, 9, 9, 0, 255, 0, 0, 255])), ("iris", picture(1, &[0, 0, 255, 255]))].into();
+        let slots = [("Col0Tex", "eye"), ("LyCol0Tex", "iris")];
+        let s = surface("PokeDefaultShader", &slots, &[("Layer1Enable", 1.0), ("SwitchPriority", 1.0), ("ColorUVScaleU", 2.0), ("BlendMode", 5.0)]);
+        let l = &layers(&s, &[], &found)[0];
+        // Twice the width, the second half mirrored
+        assert_eq!((l.textures[0].width, l.material.alpha), (4, Alpha::Opaque));
+        assert_eq!(l.textures[0].rgba[..4], [0, 0, 255, 255]);
+        assert_eq!(l.textures[0].rgba[4..8], [255, 0, 0, 255]);
+        assert_eq!(l.textures[0].rgba[12..], [0, 0, 255, 255]);
+    }
+
+    #[test]
+    fn the_player_chooses_colors() {
+        let found = [("a", picture(1, &[255; 4])), ("m", picture(1, &[0, 255, 0, 255]))].into();
+        let mut s = surface("CharaDefaultShader", &[("Col0Tex", "a"), ("Col0ColChangeTex", "m")], &[("UseCol0ColorChange", 1.0)]);
+        s.colors = [("Col0SkinColor", [0.0; 3]), ("Col0PrimaryColor", [1.0, 0.0, 0.0])].into();
+        assert_eq!(layers(&s, &[], &found)[0].textures[0].rgba, [255, 0, 0, 255]);
+    }
+
+    #[test]
+    fn ground_has_a_second_layer() {
+        let found = [("a", picture(1, &[255; 4])), ("b", picture(1, &[255; 4]))].into();
+        let s = surface("FieldDefaultShader", &[("BaseColor0", "a"), ("BaseColor1", "b")], &[("BlendBaseColorEnable", 1.0), ("LayerMaskSource", 2.0), ("Layer1UvIndex", 1.0)]);
+        let list = layers(&s, &[], &found);
+        assert_eq!((list.len(), list[1].uv, list[1].material.alpha), (2, 1, Alpha::Blend));
+        let alpha = |a| list[1].tint.apply([1.0, 1.0, 1.0, a], |_| [0.0; 2])[3];
+        assert_eq!((alpha(1.0), alpha(0.25)), (0.0, 0.75));
+    }
+
+    #[test]
+    fn light_becomes_transparency() {
+        let mut t = picture(2, &[0, 0, 0, 255, 0, 188, 0, 255]);
+        light(&mut t, None);
+        assert_eq!(t.rgba, [0, 0, 0, 0, 0, 255, 0, 188]);
+    }
+
+    #[test]
+    fn placements_count_from_the_bottom() {
+        let value = |n: &str| [("ScaleV0", 2.0), ("TranslateV0", 0.25)].iter().find(|v| v.0 == n).map(|v| v.1);
+        let t = transform(&placement(&value, 0));
+        // V 0.5 is in the middle: 0.5 * 2 + 0.25 from the bottom
+        assert_eq!(apply(&t, [0.0, 0.5]), [0.0, 1.0 - 1.25]);
+    }
+
+    #[test]
+    fn shadows_and_the_inside_of_flames_are_hidden() {
+        let none = HashMap::new();
+        for shader in ["FieldShadowOnlyShader", "PokeFireCoreShader1", "LocalLightShader"] {
+            assert!(layers(&surface(shader, &[], &[]), &[], &none)[0].material.hidden);
+        }
+        let mask = surface("PokeFireMaskShader1", &[("Mask0Texture", "m")], &[("SkipMainRendering", 1.0)]);
+        assert!(!layers(&mask, &[], &none)[0].material.hidden);
+    }
+}

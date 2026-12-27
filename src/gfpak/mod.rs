@@ -2,6 +2,8 @@
 //! Let's Go, Pikachu!/Eevee! and Sword/Shield.
 
 pub mod archive;
+#[cfg(test)]
+mod build;
 pub mod events;
 pub mod files;
 pub mod gfbanm;
