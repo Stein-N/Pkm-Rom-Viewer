@@ -237,7 +237,7 @@ impl Names {
         };
         let (group, name) = match parts[..] {
             ["appli", "tex", "waza_thum", ..] => ("Overlay · Attacken", of_move()),
-            ["appli", "tex", folder, ..] => {
+            ["appli" | "ui", "tex", folder, ..] => {
                 let has = |words: &[&str]| words.iter().any(|w| folder.contains(w));
                 let group = match () {
                     _ if has(&["chara"]) => "Trainer-Porträts",
@@ -256,7 +256,7 @@ impl Names {
             ["demo", "appli", "pokedex", ..] => ("Overlay · Pokédex", photo()),
             ["demo", ..] => ("Zwischensequenzen", None),
             ["effect", ..] | ["system_resource", ..] => ("Effekte", None),
-            ["env", ..] => ("Licht & Spiegelungen", None),
+            ["env" | "light", ..] => ("Licht & Spiegelungen", None),
             ["pokemon", _, _, _, "icon", ..] => ("Pokémon-Icons", self.pokemon(stem)),
             _ => {
                 let area = match parts[..] {
@@ -265,7 +265,7 @@ impl Names {
                     ["chara", "model_ob", ..] => "Gegenstände",
                     ["chara", ..] => "Trainer & Figuren",
                     ["field_graphic", "common_model", ..] => "Feldobjekte",
-                    ["field_graphic", ..] => "Umgebung",
+                    ["field_graphic", ..] | ["field", ..] => "Umgebung",
                     _ => "Weitere",
                 };
                 let name = self.pokemon(stem).filter(|_| area == "Pokémon");

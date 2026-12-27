@@ -762,6 +762,30 @@ fn main() -> Result<()> {
                 std::fs::write(Path::new(arg(2)?).join(format!("{n}.txt")), index)?;
             }
         }
+        // clip-sheet <game> <out.png> <cell size> <model>;<clip>[;<clip>...]...: models at the middle of
+        // clips, one row each
+        "clip-sheet" => {
+            let lib = library::open(Path::new(arg(1)?))?;
+            let cell: u32 = arg(3)?.parse()?;
+            let rows: Vec<Vec<&str>> = args[4..].iter().map(|s| s.split(';').collect()).collect();
+            let columns = rows.iter().map(|r| r.len() - 1).max().unwrap_or(1).max(1) as u32;
+            let mut out = image::RgbaImage::new(cell * columns, cell * rows.len() as u32);
+            let mut r = render::headless()?;
+            for (y, row) in rows.iter().enumerate() {
+                let Some(i) = lib.assets().iter().position(|a| a.kind == Kind::Model && (a.path.contains(row[0]) || a.name.contains(row[0]))) else { println!("no model {}", row[0]); continue };
+                let m = lib.load_model(i, 0)?;
+                r.set_model(Some(&m.model));
+                for (x, name) in row[1..].iter().enumerate() {
+                    let Some(c) = m.clips.iter().find(|c| c.name.contains(name)) else { println!("{}: no clip {name}", row[0]); continue };
+                    let mut pose = m.model.rest_pose();
+                    c.clip.apply(&m.model, c.clip.frames() / 2.0, &mut pose);
+                    let opts = ViewOptions { background: [0.2, 0.22, 0.26], ..Default::default() };
+                    r.render(&m.model, &pose, &Camera::frame(m.model.bounds(&pose), 1.0), &opts, [cell - 2; 2]);
+                    image::imageops::replace(&mut out, &r.read_back()?, (x as u32 * cell).into(), (y as u32 * cell).into());
+                }
+            }
+            out.save(arg(2)?)?;
+        }
         // textures <game> <every nth>: decodes textures, prints failures and formats
         "textures" => {
             use rayon::prelude::*;

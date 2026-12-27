@@ -4,7 +4,8 @@ use super::anim::TrinityClip;
 use super::model::{dir_of, join};
 use super::trpfs::Trpfs;
 use super::gallery::{self, Names};
-use super::{bntx, flat, model, world, wwise};
+use super::people::{self, Person};
+use super::{bntx, flat, lumiose, model, world, wwise};
 use crate::audio::Sound;
 use crate::cast::{Cast, readable};
 use crate::library::{Asset, Kind, LoadedModel, Source};
@@ -80,6 +81,8 @@ pub struct SwitchSource {
     /// Paths of pack namesakes below `chara/motion_*` and `chara/demo_*`, by
     /// directory.
     motions: HashMap<String, Vec<String>>,
+    /// People put together from parts, by the path of their asset
+    people: HashMap<String, Person>,
 }
 
 impl SwitchSource {
@@ -119,6 +122,9 @@ impl SwitchSource {
             let ends = stem.match_indices('_').map(|(i, _)| i).chain([stem.len()]);
             models.extend(ends.map(|e| format!("{dir}{}.trmdl", &stem[..e])).filter(|m| fs.contains(m)));
         }
+        if fs.is_legends() {
+            models.extend(lumiose::hidden_models(&fs, &solved));
+        }
         let names = species_names(&fs);
         if let Ok(d) = fs.read("pokemon/catalog/catalog/poke_resource_table.trpmcatalog") {
             for e in flat::root(&d)?.vec(1).tables() {
@@ -126,10 +132,23 @@ impl SwitchSource {
             }
         }
 
+        let mut everyone = Vec::new();
+        if fs.is_legends() {
+            everyone = lumiose::everyone(&fs);
+            let whole = lumiose::whole_models(&fs, &everyone);
+            models.retain(|m| !whole.contains(m));
+            if let Ok(player) = lumiose::player(&fs) {
+                everyone.push(("Spielfigur".into(), player));
+            }
+            let used: Vec<String> = models.par_iter().flat_map_iter(|m| lumiose::textures_of(&fs, m)).collect();
+            textures.extend(used.into_iter().filter(|t| fs.contains(t)));
+            textures.sort();
+            textures.dedup();
+        }
         let (cast, classes) = trainers(&fs).unwrap_or_default();
         let mut assets: Vec<Asset> = Vec::new();
         // The shared body skeletons have a model file but no geometry.
-        let mut models: Vec<String> = models.into_iter().filter(|m| !m.contains("c_base/model/")).collect();
+        let mut models: Vec<String> = models.into_iter().filter(|m| !m.contains("c_base/") && !m.ends_with("_base.trmdl")).collect();
         models.sort();
         let mut textures = gallery::with_siblings(&fs, &textures);
         let names = Names::read(&fs, names);
@@ -143,6 +162,10 @@ impl SwitchSource {
                 }
                 assets.push(Asset { kind, group, name, path });
             }
+        }
+        for (name, person) in &everyone {
+            let group = if person.path.contains("_pc/") { "Spielfigur & Kleidung" } else { "Charaktere" };
+            assets.push(Asset { kind: Kind::Model, group: group.into(), name: name.clone(), path: person.path.clone() });
         }
         // Their files are not in the order of the Pokédex.
         assets.sort_by_cached_key(|a| if a.group.starts_with("Pokémon") { (a.kind, a.name.clone()) } else { (a.kind, String::new()) });
@@ -164,7 +187,8 @@ impl SwitchSource {
         for (i, r) in world::REGIONS.iter().enumerate().filter(|(_, r)| r.exists(&fs)) {
             assets.push(Asset { kind: Kind::World, group: "Overworld".into(), name: r.name.into(), path: format!("region#{i}") });
         }
-        Ok(Self { title, fs, assets, audio, motions })
+        let people = everyone.into_iter().map(|(_, p)| (p.path.clone(), p)).collect();
+        Ok(Self { title, fs, assets, audio, motions, people })
     }
 
     /// The complete player with the animations of one of `PLAYER_MOTIONS`.
@@ -230,6 +254,20 @@ impl SwitchSource {
         clips.append(&mut nameless);
         let variants = PLAYER_LOOKS.iter().map(|(n, _)| (*n).to_owned()).collect();
         Ok(LoadedModel { model, clips, variants })
+    }
+
+    /// Names of the animations in the pack of an animation table.
+    fn motions_with(&self, table: &str) -> Vec<String> {
+        let dir = dir_of(table);
+        let Some(files) = self.fs.pack_of(table).and_then(|p| self.fs.unpack(p).ok()) else { return Vec::new() };
+        let mut found = BTreeSet::new();
+        for s in files.values().filter(|d| !d.starts_with(b"BNTX")).flat_map(|d| strings(d)) {
+            let Some((stem, "tranm" | "tracm")) = s.rsplit_once('.') else { continue };
+            if !found.contains(stem) && ["tranm", "tracm"].iter().any(|e| self.fs.contains(&format!("{dir}{stem}.{e}"))) {
+                found.insert(stem.to_owned());
+            }
+        }
+        found.into_iter().collect()
     }
 
     /// Animation files that belong to a model.
@@ -334,7 +372,9 @@ fn describe(path: &str, names: &Names) -> (String, String) {
         ["pokemon", ..] => "Pokémon",
         ["chara", "model_pc" | "model_pc_base", ..] => "Spielfigur & Kleidung",
         ["chara", "model_ob", ..] => "Gegenstände",
+        ["chara", "model_cc_vr", ..] => "Charaktere · Einzelteile",
         ["chara", ..] => "Charaktere",
+        ["field", "model", ..] => lumiose::place(path),
         ["effect", "battle_ew", ..] => {
             let label = sorting::move_label(&names.moves, stem);
             return ("Attacken".into(), label.unwrap_or_else(|| stem.to_owned()));
@@ -374,6 +414,9 @@ impl Source for SwitchSource {
         let path = &self.assets.get(asset).context("asset")?.path;
         if let Some(motions) = path.strip_prefix("player#") {
             return self.load_player(motions.parse()?, variant);
+        }
+        if let Some(person) = self.people.get(path) {
+            return people::load(&self.fs, person, variant, &|table| self.motions_with(table), "");
         }
         let stem = path.trim_end_matches(".trmdl");
         let rare = format!("{stem}_rare.trmtr");

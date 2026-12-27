@@ -142,6 +142,39 @@ impl Trpfs {
         data.get(&hash).cloned().ok_or_else(|| anyhow!("file missing from its pack"))
     }
 
+    /// Whether this is Legends: Z-A or a game built like it.
+    pub fn is_legends(&self) -> bool {
+        self.marked
+    }
+
+    /// Unpacks only the files of a pack that `wanted` accepts by hash and size.
+    fn unpack_some(&self, idx: u32, wanted: impl Fn(u64, usize) -> bool) -> Result<Vec<(u64, Vec<u8>)>> {
+        let pack = self.packs.get(idx as usize).context("pack index")?;
+        let (off, size) = pack.span.ok_or_else(|| anyhow!("{} has no data", pack.name))?;
+        let t = flat::root(self.blob.sub(off as usize, size as usize)?)?;
+        let (hashes, entries) = (t.vec(0), t.vec(1));
+        let mut out = Vec::new();
+        for i in 0..hashes.len {
+            let e = entries.table(i).context("pack entry")?;
+            let (hash, size) = (hashes.u64(i), e.u64(3, 0) as usize);
+            if wanted(hash, size) {
+                out.push((hash, decompress(e.u8(1, 0), e.vec(4).bytes(), size)?));
+            }
+        }
+        Ok(out)
+    }
+
+    pub fn small_files(&self, pack: u32, limit: usize) -> Result<Vec<(u64, Vec<u8>)>> {
+        self.unpack_some(pack, |_, size| size <= limit)
+    }
+
+    /// One file without its neighbors, for looking into many packs.
+    pub fn read_alone(&self, path: &str) -> Result<Vec<u8>> {
+        let hash = self.hash_of(path);
+        let pack = *self.files.get(&hash).ok_or_else(|| anyhow!("file not in archive"))?;
+        self.unpack_some(pack, |h, _| h == hash)?.pop().map(|f| f.1).context("file missing from its pack")
+    }
+
     pub fn unpack(&self, idx: u32) -> Result<Arc<UnpackedPack>> {
         {
             let mut cache = self.cache.lock().unwrap();
