@@ -13,6 +13,7 @@ use crate::ui::texture_view::TextureView;
 use crate::ui::theme;
 use crate::ui::update::Update;
 use crate::ui::world_view::{self, WorldView};
+use eframe::egui::containers::menu::{MenuButton, MenuConfig};
 use eframe::egui::{self, Ui};
 use pkm_rom_viewer::audio::Sound;
 use pkm_rom_viewer::batch::{self, Progress, Summary};
@@ -117,6 +118,8 @@ struct Batch {
     result: Option<Result<Summary, String>>,
 }
 
+const TEXT_SIZES: [(f32, &str); 4] = [(0.9, "Klein"), (1.0, "Normal"), (1.15, "Groß"), (1.3, "Sehr groß")];
+
 #[derive(Clone, Copy, PartialEq)]
 enum View {
     Empty,
@@ -165,6 +168,9 @@ pub struct App {
 impl App {
     pub fn new(cc: &eframe::CreationContext<'_>, args: Args) -> Self {
         theme::apply(&cc.egui_ctx);
+        if let Some(z) = folders::read(&folders::settings(), "text").as_f64() {
+            cc.egui_ctx.set_zoom_factor((z as f32).clamp(0.5, 3.0));
+        }
         let state = cc.wgpu_render_state.as_ref().expect("the wgpu renderer is always enabled");
         let (tx, rx) = channel();
         let logo = egui::ColorImage::from_rgba_unmultiplied([96, 96], &pokeball(96));
@@ -615,22 +621,37 @@ impl App {
 
     /// Everything that is not about a single game
     fn menu(&mut self, ui: &mut Ui) {
-        ui.menu_button("Einstellungen", |ui| {
-            ui.set_min_width(300.0);
+        let config = MenuConfig::new().close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
+        MenuButton::new("Einstellungen").config(config).ui(ui, |ui| {
+            ui.set_width(330.0);
             if let Some(f) = &self.folders {
                 if ui.button("Ordner PkmViewer öffnen").on_hover_text(f.root.display().to_string()).clicked() {
                     open_folder(&f.root);
+                    ui.close();
                 }
                 if ui.add_enabled(!self.download.is_running(), egui::Button::new("Speicherort ändern …")).clicked() {
                     self.setup = Some(Setup::change(f.clone()));
+                    ui.close();
                 }
                 ui.separator();
             }
+            ui.label(theme::heading("SCHRIFTGRÖSSE"));
+            let mut size = ui.ctx().zoom_factor();
+            // Everything grows with the letters, or they would not fit any more.
+            if theme::segmented(ui, &mut size, &TEXT_SIZES.map(|(z, l)| (z, l.to_owned()))) {
+                ui.ctx().set_zoom_factor(size);
+                if let Err(e) = folders::write(&folders::settings(), "text", ((size as f64 * 100.0).round() / 100.0).into()) {
+                    self.fail(format!("{e:#}"));
+                }
+            }
+            ui.separator();
             if ui.add_enabled(!self.download.is_running(), egui::Button::new(self.download.label())).clicked() {
                 self.download.ask();
+                ui.close();
             }
             if ui.button("KI-Agenten verbinden (MCP) …").clicked() {
                 self.agents.ask();
+                ui.close();
             }
             ui.separator();
             ui.label(theme::muted(format!("Version {}", env!("CARGO_PKG_VERSION"))));

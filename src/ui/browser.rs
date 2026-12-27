@@ -42,15 +42,8 @@ pub struct Browser {
 impl Browser {
     pub fn new(assets: &[Asset]) -> Self {
         let counts = KINDS.map(|k| assets.iter().filter(|a| a.kind == k).count());
-        let mut open = HashSet::new();
-        for k in KINDS {
-            // Start with the most interesting group unfolded.
-            let mut groups = assets.iter().filter(|a| a.kind == k).map(|a| &a.group);
-            let first = groups.clone().find(|g| g.starts_with("Pokémon") || matches!(g.as_str(), "Musik" | "Overworld")).or(groups.next());
-            open.extend(first.map(|g| (k, g.clone())));
-        }
         Self {
-            kind: Kind::Model, search: String::new(), selected: None, open, counts,
+            kind: Kind::Model, search: String::new(), selected: None, open: HashSet::new(), counts,
             rows: Vec::new(), dirty: true, reveal: false,
             marked: BTreeSet::new(), anchor: None, export: None,
         }
@@ -277,6 +270,23 @@ mod tests {
         ]
     }
 
+    /// With the group of the Pokémon and the music unfolded
+    fn unfolded(assets: &[Asset]) -> Browser {
+        let mut b = Browser::new(assets);
+        b.open.extend([(Kind::Model, "Pokémon".into()), (Kind::Sound, "Musik".into()), (Kind::World, "Overworld".into())]);
+        b
+    }
+
+    #[test]
+    fn everything_is_folded_at_first() {
+        let assets = assets();
+        let mut b = Browser::new(&assets);
+        Driver::new().frame(vec![], &mut |ui| {
+            b.show(ui, &assets);
+        });
+        assert_eq!(names(&b, &assets), ["Pokémon", "Karten"]);
+    }
+
     fn names(b: &Browser, assets: &[Asset]) -> Vec<String> {
         b.rows
             .iter()
@@ -290,7 +300,7 @@ mod tests {
     #[test]
     fn click_keys_and_groups() {
         let assets = assets();
-        let mut b = Browser::new(&assets);
+        let mut b = unfolded(&assets);
         let mut d = Driver::new();
         let mut picked = Vec::new();
         macro_rules! ui {
@@ -317,7 +327,7 @@ mod tests {
     #[test]
     fn arrow_keys_stop_at_the_ends() {
         let assets = assets();
-        let mut b = Browser::new(&assets);
+        let mut b = unfolded(&assets);
         let mut d = Driver::new();
         let mut key = |b: &mut Browser, k| {
             let mut picked = None;
@@ -348,7 +358,7 @@ mod tests {
     #[test]
     fn ticking_models_and_groups() {
         let assets = assets();
-        let mut b = Browser::new(&assets);
+        let mut b = unfolded(&assets);
         let mut d = Driver::new();
         let mut picked = Vec::new();
         macro_rules! click {
@@ -377,7 +387,7 @@ mod tests {
     fn models_and_textures_are_exported_apart() {
         let mut assets = assets();
         assets.push(Asset { kind: Kind::Texture, group: "Items".into(), name: "Ball".into(), path: "t".into() });
-        let mut b = Browser::new(&assets);
+        let mut b = unfolded(&assets);
         b.marked.insert(0);
         b.kind = Kind::Texture;
         let mut d = Driver::new();
@@ -395,7 +405,7 @@ mod tests {
     fn maps_can_be_ticked_and_exported() {
         let mut assets = assets();
         assets.push(Asset { kind: Kind::World, group: "Overworld".into(), name: "Karte".into(), path: "w".into() });
-        let mut b = Browser::new(&assets);
+        let mut b = unfolded(&assets);
         b.kind = Kind::World;
         let mut d = Driver::new();
         let mut ui = |ui: &mut Ui| _ = b.show(ui, &assets);
@@ -407,7 +417,7 @@ mod tests {
     #[test]
     fn ranges_follow_the_list() {
         let assets = assets();
-        let mut b = Browser::new(&assets);
+        let mut b = unfolded(&assets);
         b.open.insert((Kind::Model, "Karten".into()));
         b.rebuild(&assets);
         b.anchor = Some(2);
@@ -418,7 +428,7 @@ mod tests {
     #[test]
     fn search_unfolds_matches() {
         let assets = assets();
-        let mut b = Browser::new(&assets);
+        let mut b = unfolded(&assets);
         b.search = "MAP".into();
         Driver::new().frame(vec![], &mut |ui| {
             b.show(ui, &assets);
@@ -429,7 +439,7 @@ mod tests {
     #[test]
     fn switching_the_kind_changes_the_list() {
         let assets = assets();
-        let mut b = Browser::new(&assets);
+        let mut b = unfolded(&assets);
         let mut d = Driver::new();
         d.click(pos2(340.0, 20.0), &mut |ui| {
             b.show(ui, &assets);
