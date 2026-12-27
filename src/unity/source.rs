@@ -313,11 +313,12 @@ fn areas(library: &Library) -> Vec<Spot> {
                 for (name, at) in inner {
                     // Woods and meadows consist of thousands of equal parts.
                     let crowd = ["Grass", "Flower", "Tree", "Seam", "Collision"].iter().any(|w| name.contains(w));
-                    let mut things = vec![(name.clone(), at)];
-                    if !model::is_drawn(&mut files, at) && !name.starts_with("P_T_") {
-                        let below = model::children(&mut files, at)?;
-                        things.extend(below.into_iter().take(if crowd { 1 } else { usize::MAX }));
-                    }
+                    let below = model::children(&mut files, at)?;
+                    let group = !model::is_drawn(&mut files, at) && below.iter().any(|b| b.0.starts_with("P_"));
+                    let things = match group {
+                        true => below.into_iter().take(if crowd { 1 } else { usize::MAX }).collect(),
+                        false => vec![(name.clone(), at)],
+                    };
                     let spot = |(thing, at): (String, At)| Spot { bundle: path.to_owned(), id: at.id, names: vec![place.clone(), name.clone(), thing] };
                     out.extend(things.into_iter().map(spot));
                 }
