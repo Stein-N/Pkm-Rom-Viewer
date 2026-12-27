@@ -29,6 +29,7 @@ pub struct Summary {
     /// More than `written` if textures consist of several pictures or maps of
     /// several tiles
     pub files: usize,
+    pub paths: Vec<PathBuf>,
     /// What could not be exported, with the reason
     pub failed: Vec<(String, String)>,
     /// Hints of the exporter and the number of models they apply to
@@ -101,6 +102,7 @@ pub fn export(source: &dyn Source, list: &[usize], variant: usize, parent: &Path
             fatal.lock().unwrap().get_or_insert(e);
             bail!("abgebrochen");
         }
+        summary.lock().unwrap().paths.push(full.into());
         progress.files.fetch_add(1, Relaxed);
         progress.bytes.fetch_add(data.len() as u64, Relaxed);
         Ok(())
@@ -189,6 +191,7 @@ pub fn export(source: &dyn Source, list: &[usize], variant: usize, parent: &Path
         })));
     }
     summary.failed.sort();
+    summary.paths.sort();
     summary.cancelled = summary.written + summary.failed.len() < list.len();
     Ok(summary)
 }
@@ -415,6 +418,7 @@ mod tests {
         source.0.iter_mut().for_each(|a| a.kind = Kind::Sound);
         let s = export(&source, &[0, 1], 0, &dir, &Progress::default()).unwrap();
         assert_eq!((s.written, &s.dir), (2, &dir.join("Sounds")));
+        assert_eq!(s.paths, ["Musik/Titel.wav", "Rufe/Pikachu.wav"].map(|p| s.dir.join(p)));
         assert!(std::fs::read(s.dir.join("Musik/Titel.wav")).unwrap().starts_with(b"RIFF"));
         std::fs::remove_dir_all(dir).unwrap();
     }

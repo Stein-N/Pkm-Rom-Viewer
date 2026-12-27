@@ -12,6 +12,7 @@ pub mod keyart;
 pub mod library;
 pub mod lz4;
 pub mod masters;
+pub mod mcp;
 pub mod n3ds;
 pub mod nds;
 pub mod net;

@@ -1,6 +1,7 @@
 //! Application state, background loading and window layout.
 
 use crate::ui::{Output, amount};
+use crate::ui::agents::Agents;
 use crate::ui::browser::Browser;
 use crate::ui::download::Download;
 use crate::ui::home::{self, Home};
@@ -29,7 +30,8 @@ use std::sync::atomic::Ordering::Relaxed;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::Instant;
 
-/// `pkm-rom-viewer [game] [--select <name>] [--clip <name>] [--place <name>] [--export <group>] [--download] [--folder <folder>] [--screenshot <png>]`
+/// `pkm-rom-viewer --mcp [--folder <folder>]` or
+/// `pkm-rom-viewer [game] [--select <name>] [--clip <name>] [--place <name>] [--export <group>] [--download] [--agents] [--folder <folder>] [--screenshot <png>]`
 #[derive(Default)]
 #[cfg_attr(test, derive(Debug, PartialEq))]
 pub struct Args {
@@ -40,8 +42,12 @@ pub struct Args {
     export: Option<String>,
     /// Shows the question about the model pack
     download: bool,
+    /// Shows how to connect AI agents
+    agents: bool,
     /// Used for this start instead of the chosen place
-    folder: Option<PathBuf>,
+    pub folder: Option<PathBuf>,
+    /// Serves AI agents instead of opening a window
+    pub mcp: bool,
     screenshot: Option<PathBuf>,
 }
 
@@ -55,6 +61,8 @@ impl Args {
                 "--place" => a.place = it.next(),
                 "--export" => a.export = it.next(),
                 "--download" => a.download = true,
+                "--agents" => a.agents = true,
+                "--mcp" => a.mcp = true,
                 "--folder" => a.folder = it.next().map(Into::into),
                 "--screenshot" => a.screenshot = it.next().map(Into::into),
                 _ => a.game = Some(s.into()),
@@ -149,6 +157,7 @@ pub struct App {
     download: Download,
     keyarts: Keyarts,
     update: Update,
+    agents: Agents,
     args: Args,
     frames_idle: u32,
 }
@@ -186,6 +195,7 @@ impl App {
             download: Download::new(PathBuf::new()),
             keyarts: Keyarts::new(),
             update: Update::search(&cc.egui_ctx),
+            agents: Agents::default(),
             args,
             frames_idle: 0,
         };
@@ -209,6 +219,9 @@ impl App {
         }
         if app.args.download {
             app.download.ask();
+        }
+        if app.args.agents {
+            app.agents.ask();
         }
         app
     }
@@ -616,6 +629,9 @@ impl App {
             if ui.add_enabled(!self.download.is_running(), egui::Button::new(self.download.label())).clicked() {
                 self.download.ask();
             }
+            if ui.button("KI-Agenten verbinden (MCP) …").clicked() {
+                self.agents.ask();
+            }
             ui.separator();
             ui.label(theme::muted(format!("Version {}", env!("CARGO_PKG_VERSION"))));
         });
@@ -806,6 +822,7 @@ impl eframe::App for App {
             self.update.restart(&ctx, &self.args.again());
         }
         self.update.window(ui);
+        self.agents.window(ui);
         self.show_setup(&ctx);
 
         if self.at_home {
