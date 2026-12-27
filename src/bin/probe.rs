@@ -251,6 +251,24 @@ fn main() -> Result<()> {
             println!("{} models, {} looks, {} with transparency", list.len(), notes.iter().map(|n| n.0).sum::<usize>(), notes.iter().map(|n| n.1).sum::<usize>());
             notes.iter().flat_map(|n| &n.2).for_each(|n| println!("{n}"));
         }
+        // icon <out.png>: the icon in several sizes
+        "icon" => {
+            let mut sheet = image::RgbaImage::from_pixel(560, 260, image::Rgba([70, 74, 84, 255]));
+            let mut x = 4;
+            for s in [256, 128, 64, 32, 24, 16] {
+                let i = image::RgbaImage::from_raw(s, s, pkm_rom_viewer::icon::pokeball(s)).context("size")?;
+                image::imageops::overlay(&mut sheet, &i, x, 2);
+                x += s as i64 + 4;
+            }
+            sheet.save(arg(1)?)?;
+        }
+        // games <folder>: what the start page knows about each game
+        "games" => {
+            for g in library::discover(Path::new(arg(1)?)) {
+                let i = pkm_rom_viewer::games::identify(&g);
+                println!("{:?} {} | {} | {} | {:?} | export {}", i.system, i.title, i.code, i.year.unwrap_or(0), i.state, pkm_rom_viewer::games::display_name(&g));
+            }
+        }
         // list <game>: catalog summary
         "list" => {
             let t = Instant::now();
