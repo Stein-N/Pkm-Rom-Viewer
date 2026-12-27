@@ -1,4 +1,4 @@
-//! Exports many models, textures or maps of a game at once.
+//! Exports many models, textures, sounds or maps of a game at once.
 
 use crate::export;
 use crate::library::{Kind, Source};
@@ -40,10 +40,10 @@ pub struct Summary {
 /// string stands for the path itself.
 type Files = Vec<(String, Vec<u8>)>;
 
-/// Writes models and maps as GLB and textures as PNG files into a folder below
+/// Writes models and maps as GLB, textures as PNG and sounds as WAV files into a folder below
 /// `parent`. Files of an earlier export are replaced, all others stay. The
 /// assets are of one kind; those from several groups get a folder per group.
-/// Only maps are exported in the given `variant`.
+/// Models and maps are exported in the given `variant`.
 pub fn export(source: &dyn Source, list: &[usize], variant: usize, parent: &Path, progress: &Progress) -> Result<Summary> {
     let assets = source.assets();
     let Some(&first) = list.first() else { bail!("Nichts ausgewählt") };
@@ -54,7 +54,8 @@ pub fn export(source: &dyn Source, list: &[usize], variant: usize, parent: &Path
         _ => match kind {
             Kind::Texture => "Texturen".into(),
             Kind::World => "Karten".into(),
-            _ => "Modelle".into(),
+            Kind::Sound => "Sounds".into(),
+            Kind::Model => "Modelle".into(),
         },
     };
     let dir = parent.join(name);
@@ -80,7 +81,7 @@ pub fn export(source: &dyn Source, list: &[usize], variant: usize, parent: &Path
     let half = std::thread::available_parallelism().map_or(1, |n| n.get() / 2);
     let threads = match kind {
         Kind::World => half.max(1),
-        Kind::Texture => half.clamp(1, 8),
+        Kind::Texture | Kind::Sound => half.clamp(1, 8),
         _ => half.clamp(1, 4),
     };
     let save = |path: &Path, end: &str, data: &[u8]| -> Result<()> {
@@ -136,9 +137,17 @@ pub fn export(source: &dyn Source, list: &[usize], variant: usize, parent: &Path
                         notes.dedup();
                         Ok((files, notes))
                     }
-                    _ => {
-                        let out = export::glb(&source.load_model(*i, 0)?, &node, source.unit())?;
-                        save(path, ".glb", &out.glb)?;
+                    Kind::Sound => {
+                        save(path, ".wav", &source.load_sound(*i)?.to_wav())?;
+                        Ok((1, Vec::new()))
+                    }
+                    Kind::Model => {
+                        let model = source.load_model(*i, variant)?;
+                        // Looks other than the first one are part of the name.
+                        let look = model.variants.get(variant).filter(|_| variant > 0);
+                        let look = look.map_or(String::new(), |v| format!(" – {}", file_name(v)));
+                        let out = export::glb(&model, &format!("{node}{look}"), source.unit())?;
+                        save(path, &format!("{look}.glb"), &out.glb)?;
                         Ok((1, out.notes))
                     }
                 }
@@ -175,7 +184,8 @@ pub fn export(source: &dyn Source, list: &[usize], variant: usize, parent: &Path
         return Err(e.context(format!("Export nach {} {} abgebrochen", summary.written, match kind {
             Kind::Texture => "Texturen",
             Kind::World => "Karten",
-            _ => "Modellen",
+            Kind::Sound => "Sounds",
+            Kind::Model => "Modellen",
         })));
     }
     summary.failed.sort();
@@ -287,7 +297,7 @@ mod tests {
             Ok(self.0[i].name.split_whitespace().skip(1).map(picture).collect())
         }
         fn load_sound(&self, _: usize) -> Result<Sound> {
-            bail!("")
+            Ok(Sound { rate: 8000, channels: 1, samples: vec![0.0; 4], format: String::new() })
         }
         fn load_world(&self, _: usize, _: usize) -> Result<World> {
             let look = |x: f32| (UvTransform { x: [1.0, 0.0, x], ..Default::default() }, Some(0));
@@ -395,6 +405,17 @@ mod tests {
         assert_eq!(files(&s.dir.join("Menü a A c_d")), ["A (2).png", "a.png", "c_d.png"]);
         // Pictures without any opaque pixel would look empty.
         assert_eq!(image::open(s.dir.join("Ball a.png")).unwrap().to_rgba8().into_raw(), [1, 2, 3, 255]);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn sounds_become_wav_files() {
+        let dir = folder("sounds");
+        let mut source = fake(&[("Musik", "Titel"), ("Rufe", "Pikachu")]);
+        source.0.iter_mut().for_each(|a| a.kind = Kind::Sound);
+        let s = export(&source, &[0, 1], 0, &dir, &Progress::default()).unwrap();
+        assert_eq!((s.written, &s.dir), (2, &dir.join("Sounds")));
+        assert!(std::fs::read(s.dir.join("Musik/Titel.wav")).unwrap().starts_with(b"RIFF"));
         std::fs::remove_dir_all(dir).unwrap();
     }
 
