@@ -115,7 +115,11 @@ impl UnitySource {
         let mut files = Files::new(&self.library);
         let file = files.open(path)?;
         let root = part.map_or_else(|| prefab(&files, file), |id| Ok(At { file, id }))?;
-        let built = model::load(&mut files, root, name, variant, &[])?;
+        // The players' outfits share the movements of the first one.
+        let dress = ["fc0001_", "fc0002_", "pc0001_", "pc0002_"].iter().find_map(|d| Some(&path[..path.find(d)? + d.len()]));
+        let base = dress.map(|d| format!("{d}00")).filter(|b| b != path).and_then(|b| files.open(&b).ok());
+        let more = base.and_then(|f| prefab(&files, f).ok()).map(|r| model::clips(&mut files, r)).unwrap_or_default();
+        let built = model::load(&mut files, root, name, variant, &more)?;
         let variants = if built.colorings > 1 { (1..=built.colorings).map(|i| format!("Farbe {i}")).collect() } else { Vec::new() };
         Ok(LoadedModel { model: built.model, clips: built.clips, variants })
     }
@@ -129,8 +133,8 @@ fn prefab(files: &Files, file: usize) -> Result<At> {
 }
 
 /// Bundles of models without anything to see, and ones without textures
-const EMPTY: [&str; 4] = ["g996", "g998", "s037", "cmn_locator"];
-const PLAIN: [&str; 3] = ["ob2000_00", "fc1008_01", "obj0026_01"];
+const EMPTY: [&str; 7] = ["g996", "g998", "s037", "cmn_locator", "obj0014_01", "obj0026_01", "ew280_tail"];
+const PLAIN: [&str; 2] = ["ob2000_00", "fc1008_01"];
 
 /// What the bundles hold, as far as the catalog has to know. Opening all of
 /// them would take long, so names tell as much as possible.
@@ -440,6 +444,20 @@ impl Source for UnitySource {
     }
 
     fn load_textures(&self, asset: usize) -> Result<Vec<Texture>> {
+        let mut list = self.textures(asset)?;
+        // Some keep other values in the alpha channel.
+        list.iter_mut().filter(|t| t.is_invisible()).for_each(Texture::make_opaque);
+        Ok(list)
+    }
+
+    fn load_sound(&self, asset: usize) -> Result<Sound> {
+        let Place::Sound(i) = self.place(asset)? else { bail!("Kein Ton") };
+        self.sounds.load(*i)
+    }
+}
+
+impl UnitySource {
+    fn textures(&self, asset: usize) -> Result<Vec<Texture>> {
         let mut files = Files::new(&self.library);
         match self.place(asset)? {
             Place::Set(paths) => {
@@ -458,10 +476,5 @@ impl Source for UnitySource {
             Place::Picture(bundle, id) => Ok(vec![gallery::load(&self.library, &self.sheets, bundle, *id)?]),
             _ => bail!("Keine Textur"),
         }
-    }
-
-    fn load_sound(&self, asset: usize) -> Result<Sound> {
-        let Place::Sound(i) = self.place(asset)? else { bail!("Kein Ton") };
-        self.sounds.load(*i)
     }
 }

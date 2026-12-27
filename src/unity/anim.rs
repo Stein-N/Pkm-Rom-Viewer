@@ -126,6 +126,13 @@ pub fn parse(v: &Value) -> Result<RawClip> {
     })
 }
 
+impl RawClip {
+    /// Checksums of the paths of the joints it moves
+    pub fn paths(&self) -> Vec<u32> {
+        self.bindings.iter().filter(|b| b.class == 4).map(|b| b.path).collect()
+    }
+}
+
 /// Values the artists tied to the place of a joint, a hundredth each
 const TIED: f32 = 100.0;
 
@@ -303,6 +310,24 @@ impl Clip for UnityClip {
     }
     fn matches(&self, _: &Model) -> usize {
         self.tracks.len() + self.uvs.len()
+    }
+}
+
+/// The same clip on several objects of a model
+pub struct Together(pub Vec<UnityClip>);
+
+impl Clip for Together {
+    fn frames(&self) -> f32 {
+        self.0.iter().map(Clip::frames).fold(1.0, f32::max)
+    }
+    fn fps(&self) -> f32 {
+        self.0.first().map_or(30.0, Clip::fps)
+    }
+    fn apply(&self, model: &Model, frame: f32, pose: &mut Pose) {
+        self.0.iter().for_each(|c| c.apply(model, frame, pose));
+    }
+    fn matches(&self, model: &Model) -> usize {
+        self.0.iter().map(|c| c.matches(model)).sum()
     }
 }
 

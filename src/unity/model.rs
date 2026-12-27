@@ -160,7 +160,37 @@ impl Scene {
             let mut seen = HashSet::new();
             list.retain(|c| files.class(*c) == class::CLIP && seen.insert(*c));
         }
-        out.into_iter().filter(|(_, l)| !l.is_empty()).collect()
+        out.retain(|_, l| !l.is_empty());
+        self.stray(files, &mut out);
+        out.into_iter().collect()
+    }
+
+    /// The game starts some clips by itself, such as the ones of ships and
+    /// doors. They belong to animated objects that have what the clip moves.
+    fn stray(&self, files: &Files, known: &mut BTreeMap<usize, Vec<At>>) {
+        let Some(file) = self.numbers.keys().next().map(|k| k.file) else { return };
+        let used: HashSet<At> = known.values().flatten().copied().collect();
+        let Ok(content) = files.content(file) else { return };
+        let list = content.of_class(class::CLIP).map(|o| At { file, id: o.id }).filter(|c| !used.contains(c));
+        let list: Vec<(At, Vec<u32>)> = list.filter_map(|c| Some((c, anim::parse(&files.read(c).ok()?).ok()?.paths()))).collect();
+        if list.is_empty() {
+            return;
+        }
+        let fits = |own: &[u32], paths: &HashSet<u32>| own.iter().filter(|p| paths.contains(p)).count() * 2 > own.len();
+        let animated = |n: &&Node| n.parts.iter().any(|p| files.class(*p) == class::ANIMATOR);
+        let mut tops: Vec<usize> = (0..self.nodes.len()).filter(|n| animated(&&self.nodes[*n]) && !known.contains_key(n)).collect();
+        if tops.is_empty() && !known.contains_key(&0) {
+            tops.push(0);
+        }
+        for top in tops {
+            // Objects follow the one they belong to.
+            let below = (top..self.nodes.len()).take_while(|n| self.below(*n, top));
+            let paths: HashSet<u32> = below.map(|n| checksum(&self.path(n, top))).collect();
+            let fitting: Vec<At> = list.iter().filter(|(_, l)| fits(l, &paths)).map(|c| c.0).collect();
+            if !fitting.is_empty() {
+                known.insert(top, fitting);
+            }
+        }
     }
 }
 
@@ -332,21 +362,39 @@ pub fn load(files: &mut Files, root: At, name: &str, coloring: usize, more: &[At
         rig: Rig::Tree(rig),
     };
     rest_at_origin(&mut model);
-    let mut bound = Vec::new();
     settle(&mut model, &extras);
+    // Equal objects on a map move together.
+    let mut raw: HashMap<At, Option<Arc<anim::RawClip>>> = HashMap::new();
+    let mut parts: BTreeMap<(String, At), Vec<UnityClip>> = BTreeMap::new();
     for (top, list) in clips {
         let below = (0..joints.kept.len()).filter(|j| scene.below(joints.kept[*j], top));
         let paths: HashMap<u32, usize> = below.map(|j| (checksum(&scene.path(joints.kept[j], top)), j)).collect();
-        let raw: Vec<_> = list.par_iter().filter_map(|c| anim::parse(&files.read(*c).ok()?).ok()).collect();
-        for raw in raw {
-            let label = if top == 0 { raw.name.clone() } else { format!("{} · {}", scene.nodes[top].name, raw.name) };
-            let clip = UnityClip::new(Arc::new(raw), &paths, extras.clone());
+        let new: Vec<At> = list.iter().filter(|c| !raw.contains_key(c)).copied().collect();
+        let read = |c: &At| (*c, files.read(*c).and_then(|v| anim::parse(&v)).ok().map(Arc::new));
+        raw.extend(new.par_iter().map(read).collect::<Vec<_>>());
+        for at in list {
+            let Some(Some(clip)) = raw.get(&at) else { continue };
+            // Outfits for cycling lend their clips to all others, which have no
+            // bicycle. Borrowed clips only fill gaps.
+            let borrowed = at.file != root.file;
+            let twice = || more.contains(&at) && parts.keys().any(|(name, a)| *a != at && *name == clip.name);
+            if borrowed && (clip.name.starts_with("bike_") || twice()) {
+                continue;
+            }
+            let object = scene.nodes[top].name.split(" (").next().unwrap_or_default();
+            let label = if top == 0 { clip.name.clone() } else { format!("{object} · {}", clip.name) };
+            let clip = UnityClip::new(clip.clone(), &paths, extras.clone());
             if !clip.is_empty() {
-                bound.push(NamedClip { name: label, kind: "Skelett", clip: Arc::new(clip) });
+                parts.entry((label, at)).or_default().push(clip);
             }
         }
     }
-    bound.sort_by(|a, b| a.name.cmp(&b.name));
+    let mut bound: Vec<NamedClip> = Vec::new();
+    for ((name, _), list) in parts {
+        let same = bound.iter().filter(|b| b.name.split(" #").next() == Some(&name)).count();
+        let name = if same > 0 { format!("{name} #{}", same + 1) } else { name };
+        bound.push(NamedClip { name, kind: "Skelett", clip: Arc::new(anim::Together(list)) });
+    }
     Ok(Built { model, clips: bound, colorings })
 }
 
