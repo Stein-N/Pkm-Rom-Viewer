@@ -229,6 +229,11 @@ impl Format {
         let astc = |name, bw, bh| Format { name, bw, bh, bpb: 16, kind: Kind::Astc };
         Some(match id {
             0x02 => raw("R8", 1, |p| [p[0], 0, 0, 255]),
+            0x05 => raw("RGB5A1", 2, |p| {
+                let v = u16::from_le_bytes([p[0], p[1]]) as u32;
+                let e = |v: u32| ((v & 31) * 255 / 31) as u8;
+                [e(v), e(v >> 5), e(v >> 10), if v >> 15 != 0 { 255 } else { 0 }]
+            }),
             0x07 => raw("R5G6B5", 2, |p| {
                 let v = u16::from_le_bytes([p[0], p[1]]) as u32;
                 let e = |v: u32, m: u32| (v * 255 / m) as u8;

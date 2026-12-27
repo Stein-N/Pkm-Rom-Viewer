@@ -236,19 +236,37 @@ fn vorbis(d: &[u8]) -> Result<Vec<f32>> {
         .or_else(|_| attempt(CodebookLibrary::default_codebooks()?))
 }
 
+/// Packets that one thread decodes at a time
+const OPUS_PART: usize = 64;
+/// Packets a decoder needs until its state no longer depends on where it began
+const OPUS_LEAD: usize = 16;
+
 fn opus(data: &[u8], seek_table: usize, channels: usize) -> Result<Vec<f32>> {
-    let mut dec = opus_decoder::OpusDecoder::new(48000, channels).map_err(|e| anyhow!("opus: {e:?}"))?;
-    let mut out = Vec::new();
-    let mut pcm = vec![0f32; 5760 * channels];
+    let mut packets = Vec::new();
     let mut p = seek_table;
     // Each packet is prefixed with its big-endian size and a checksum.
     while p + 8 <= data.len() {
         let n = u32::from_be_bytes(data.sub(p, 4)?.try_into()?) as usize;
         let Ok(packet) = data.sub(p + 8, n) else { break };
-        let got = dec.decode_float(packet, &mut pcm, false).map_err(|e| anyhow!("opus: {e:?}"))?;
-        out.extend_from_slice(&pcm[..got * channels]);
+        packets.push(packet);
         p += 8 + n;
     }
+    // The decoder needs about as long as the sound lasts, so parts of long
+    // ones are decoded side by side.
+    let part = |i: usize| -> Result<Vec<f32>> {
+        let mut dec = opus_decoder::OpusDecoder::new(48000, channels).map_err(|e| anyhow!("opus: {e:?}"))?;
+        let mut pcm = vec![0f32; 5760 * channels];
+        let mut out = Vec::new();
+        let start = i * OPUS_PART;
+        for k in start.saturating_sub(OPUS_LEAD)..(start + OPUS_PART).min(packets.len()) {
+            let got = dec.decode_float(packets[k], &mut pcm, false).map_err(|e| anyhow!("opus: {e:?}"))?;
+            if k >= start {
+                out.extend_from_slice(pcm.get(..got * channels).context("opus: frame size")?);
+            }
+        }
+        Ok(out)
+    };
+    let mut out = (0..packets.len().div_ceil(OPUS_PART)).into_par_iter().map(part).collect::<Result<Vec<_>>>()?.concat();
     // Encoder delay.
     out.drain(..(120 * channels).min(out.len()));
     Ok(out)

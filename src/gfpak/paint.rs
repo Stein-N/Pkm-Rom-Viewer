@@ -205,11 +205,11 @@ impl Unit<'_> {
 }
 
 pub fn layers(s: &Surface, all: &[Surface], found: &HashMap<&str, Texture>) -> Vec<Layer> {
-    if let Some(l) = hidden(s) {
-        return vec![l];
-    }
     if let Some(slot) = s.slot(&["Mask0Texture"]) {
         return vec![flame(s, slot, all, found)];
+    }
+    if let Some(l) = hidden(s) {
+        return vec![l];
     }
     if s.slot(&["Col0Tex", "L0ColTex"]).is_some() { vec![figure(s, found)] } else { plain(s, found) }
 }
@@ -233,6 +233,10 @@ fn flame(s: &Surface, slot: &Slot, all: &[Surface], found: &HashMap<&str, Textur
     let (low, high) = core.map_or(([1.0; 3], [1.0; 3]), |c| (c.color("BaseColor0"), c.color("LayerColor0")));
     let mut material = Material { name: s.name.to_owned(), alpha: Alpha::Mask, cull: Cull::None, wrap: slot.wrap, unlit: true, ..Default::default() };
     let mut textures = Vec::new();
+    if s.shader.contains("Smoke") {
+        // The body has to show through the cloud around it.
+        (material.alpha, material.color[3]) = (Alpha::Blend, 0.45);
+    }
     if let Some(mask) = found.get(slot.texture) {
         let mut t = mask.clone();
         let rows = t.height.max(1) as usize;
@@ -280,7 +284,9 @@ fn figure(s: &Surface, found: &HashMap<&str, Texture>) -> Layer {
         slot.and_then(|t| Some(Unit { image: found.get(t.texture)?, wrap: t.wrap, uv: transform(place) }))
     };
     let color = unit(s.slot(&["Col0Tex", "L0ColTex"]), &rest);
-    let over = unit(s.slot(&OVER).filter(|_| s.on("Layer1Enable") || s.on("L1UseColTex")), &placement(&get, 1));
+    // Eyes of people always have holes with the iris behind them.
+    let eye = s.shader == "CharaEyeShader";
+    let over = unit(s.slot(&OVER).filter(|_| eye || s.on("Layer1Enable") || s.on("L1UseColTex")), &placement(&get, 1));
     let bumps = Placement { scale: [s.value("NormalMapUVScaleU", 1.0), s.value("NormalMapUVScaleV", 1.0)], ..Default::default() };
     let normal = unit(s.slot(&NORMAL).filter(|_| s.on("NormalMapEnable")), &bumps);
     let choice = unit(s.slot(&["Col0ColChangeTex"]).filter(|_| s.on("UseCol0ColorChange")), &rest);
@@ -320,7 +326,7 @@ fn figure(s: &Surface, found: &HashMap<&str, Texture>) -> Layer {
             if let Some(o) = &over {
                 let o = o.color(uv);
                 // Holes in the first picture show the iris behind the eyelids.
-                let behind = s.on("SwitchPriority");
+                let behind = eye || s.on("SwitchPriority");
                 let t = strength * if behind { 1.0 - c[3] } else { o[3] };
                 alpha = if behind { 1.0 } else { alpha };
                 let multiply = s.on("LayerCalcMulti");

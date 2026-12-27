@@ -50,6 +50,8 @@ struct Motions {
 struct Item {
     /// Another model for the shiny look
     shiny: Option<String>,
+    /// Numbers and names of textures for other clothes
+    outfits: Vec<(usize, String)>,
     motions: Motions,
 }
 
@@ -103,7 +105,7 @@ impl GfpakSource {
             .flat_map(|d| names::catalog(&d))
             .collect();
         for (model, _, species) in &pokemon {
-            names.models.entry(file_stem(model).trim_end_matches("_rare").to_owned()).or_insert(*species);
+            names.add_model(file_stem(model).trim_end_matches("_rare"), *species);
         }
 
         let (found, audio) = rayon::join(|| scan(&files), || {
@@ -127,7 +129,7 @@ impl GfpakSource {
             let item = self.items.entry(normal.clone()).or_insert_with(|| {
                 list.push(normal.clone());
                 let motions = Motions { paks: vec![pak.clone()], folders: vec![format!("{folder}/anm/")], ..Default::default() };
-                Item { shiny: None, motions }
+                Item { motions, ..Default::default() }
             });
             if *path != normal && self.files.contains(path) {
                 item.shiny = Some(path.clone());
@@ -148,7 +150,9 @@ impl GfpakSource {
         let paks: Vec<&str> = self.files.paks().iter().map(|p| p.path.as_str()).collect();
         let motions: Vec<Motions> = others.par_iter().map(|p| motions(p, &paks, &animations)).collect();
         for (path, motions) in others.iter().zip(motions) {
-            self.items.insert(path.clone(), Item { shiny: None, motions });
+            let clothes = |n: &usize| self.files.contains(&format!("{}_tops_col_{n:02}.bntx", path.trim_end_matches(".gfbmdl")));
+            let outfits = if path.contains("/tr/") { (1..30).filter(clothes).map(|n| (n, names.outfit(n))).collect() } else { Vec::new() };
+            self.items.insert(path.clone(), Item { shiny: None, outfits, motions });
         }
         list.extend(others);
 
@@ -241,14 +245,16 @@ impl GfpakSource {
         self.assets.extend(list.into_iter().map(|(group, name, path)| Asset { kind: Kind::Sound, group: group.into(), name, path }));
     }
 
-    fn texture(&self, dir: &str, name: &str) -> Option<Texture> {
-        let data = self.files.read(&format!("{dir}{name}.bntx")).ok()?;
+    /// `outfit` replaces the number of textures that depend on the clothes.
+    fn texture(&self, dir: &str, name: &str, outfit: Option<usize>) -> Option<Texture> {
+        let own = outfit.and_then(|n| Some(format!("{dir}{}_{n:02}.bntx", name.strip_suffix("_99")?))).filter(|p| self.files.contains(p));
+        let data = self.files.read(&own.unwrap_or_else(|| format!("{dir}{name}.bntx"))).ok()?;
         bntx::load(&data).ok()?.into_iter().next()
     }
 
-    fn model(&self, path: &str) -> Result<Model> {
+    fn model(&self, path: &str, outfit: Option<usize>) -> Result<Model> {
         let dir = dir_of(path);
-        gfbmdl::load(file_stem(path), &self.files.read(path)?, &|n| self.texture(dir, n))
+        gfbmdl::load(file_stem(path), &self.files.read(path)?, &|n| self.texture(dir, n, outfit))
     }
 
     /// Animations in archives and beside them, by name
@@ -293,7 +299,7 @@ impl GfpakSource {
     /// with the same names.
     fn player(&self, id: &str) -> Result<LoadedModel> {
         let (_, name, parts) = PLAYERS.iter().find(|p| p.0 == id).context("player")?;
-        let loaded: Vec<Model> = parts.par_iter().map(|p| self.model(&part_path(id, p))).collect::<Result<_>>()?;
+        let loaded: Vec<Model> = parts.par_iter().map(|p| self.model(&part_path(id, p), None)).collect::<Result<_>>()?;
         let model = join_parts(name, loaded);
         let mut clips: BTreeMap<String, GfClip> = BTreeMap::new();
         for set in ["field01", "battle01", "app01", "license01"] {
@@ -488,9 +494,14 @@ impl Source for GfpakSource {
         }
         let item = self.items.get(path).context("model")?;
         let look = item.shiny.as_ref().filter(|_| variant == 1).unwrap_or(path);
-        let model = self.model(look)?;
+        let outfit = variant.checked_sub(1).and_then(|v| item.outfits.get(v)).map(|o| o.0);
+        let model = self.model(look, outfit)?;
         let clips = usable(self.clips(&item.motions), &model, item.motions.shared);
-        let variants = if item.shiny.is_some() { vec!["Normal".into(), "Schillernd".into()] } else { Vec::new() };
+        let variants = match item.outfits.is_empty() {
+            false => std::iter::once("Standard".to_owned()).chain(item.outfits.iter().map(|o| o.1.clone())).collect(),
+            true if item.shiny.is_some() => vec!["Normal".into(), "Schillernd".into()],
+            true => Vec::new(),
+        };
         Ok(LoadedModel { model, clips, variants })
     }
 

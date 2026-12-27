@@ -128,7 +128,9 @@ pub struct Names {
     places: HashMap<String, String>,
     clothes: HashMap<String, String>,
     /// Name of a model like "pm0917_11_00"
-    pub models: HashMap<String, Species>,
+    models: HashMap<String, Species>,
+    /// Number of a model -> species
+    numbers: HashMap<usize, usize>,
     /// Sword and Shield instead of Let's Go
     pub galar: bool,
 }
@@ -155,10 +157,19 @@ impl Names {
             items: lines("itemname"),
             classes: labeled("trtype").into_iter().filter_map(class).collect(),
             places: labeled(if galar { "place_name_indirect" } else { "place_name" }),
-            clothes: labeled("dressup_item_name"),
+            clothes: labeled(if galar { "dressup_item_name" } else { "kisekae_item" }),
             models: HashMap::new(),
+            numbers: HashMap::new(),
             galar,
         }
+    }
+
+    /// Remembers what the model "pm0917_11_00" shows.
+    pub fn add_model(&mut self, model: &str, species: Species) {
+        if let Some(n) = model.strip_prefix("pm").and_then(|m| m.get(..4)).and_then(|n| n.parse().ok()) {
+            self.numbers.entry(n).or_insert(species.number);
+        }
+        self.models.entry(model.to_owned()).or_insert(species);
     }
 
     pub fn species_count(&self) -> usize {
@@ -209,6 +220,12 @@ impl Names {
             (n, "") | ("", n) => Some(n.to_owned()),
             (n, c) => Some(format!("{n}, {c}")),
         }
+    }
+
+    /// Clothes of the player in Let's Go: "Rocket-Oberteil" -> "Rocket"
+    pub fn outfit(&self, number: usize) -> String {
+        let name = self.clothes.get(&format!("kisekae_item_h_tops_col_{number:02}"));
+        name.map_or_else(|| format!("Kleidung {number}"), |n| n.replace("-Oberteil", "").replace("es Oberteil", ""))
     }
 
     /// Name of a place by the code in the names of its files
@@ -358,13 +375,15 @@ impl Names {
         self.items.get(id).filter(|n| readable(n) && !n.starts_with('?')).map(|n| format!("{id:04} {n}"))
     }
 
-    /// "poke_icon_0025_01m_n_g": number, form, sex and size
+    /// "poke_icon_0025_01m_n_g": number of the model, form, sex and size
     fn icon(&self, stem: &str) -> Option<String> {
         let mut parts = stem.strip_prefix("poke_icon_")?.split('_');
-        let number = parts.next()?.parse().ok()?;
+        let own: usize = parts.next()?.parse().ok()?;
         let look = parts.next()?;
         let form = look.get(..2)?.parse().ok()?;
-        self.label(Species { number, form, female: look.ends_with('f') }, stem.ends_with("_g"))
+        // The numbers of the models stop following the species at 650.
+        let label = |number| self.label(Species { number, form, female: look.ends_with('f') }, stem.ends_with("_g"));
+        self.numbers.get(&own).and_then(|n| label(*n)).or_else(|| label(own))
     }
 
     /// Category and name of a sound by the name of its event and its bank
@@ -503,6 +522,7 @@ mod tests {
                 ("pm0001_00", species(1, 0, false)), ("pm0001_01", species(1, 0, true)), ("pm0002_00_31", species(2, 1, false)),
                 ("pm0002_81_00", species(2, 0, false)),
             ].map(|(a, b)| (a.to_owned(), b)).into(),
+            numbers: [(702, 1)].into(),
             galar,
         }
     }
@@ -531,6 +551,7 @@ mod tests {
         assert_eq!(of("bin/chara/data/tr/tr0099_00_x/mdl/tr0099_00_tops_col_03.bntx"), "Charaktere · Farbe: tr0099_00_tops_col_03");
         assert_eq!(of("bin/appli/icon_item/item_0001.bntx"), "Items: 0001 Meisterball");
         assert_eq!(of("bin/appli/icon_pokemon/poke_icon_0002_01m_n.bntx"), "Pokémon-Icons: 0002 Bisaknosp · Galar-Form");
+        assert_eq!(of("bin/appli/icon_pokemon/poke_icon_0702_00f_n.bntx"), "Pokémon-Icons: 0001 Bisasam · Weiblich");
         assert_eq!(of("bin/field/model/a_0101/a_0101_rock_rgn.bntx"), "Umgebung · Oberfläche: a_0101_rock_rgn");
     }
 
