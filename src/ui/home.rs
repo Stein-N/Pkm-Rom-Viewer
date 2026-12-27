@@ -106,7 +106,7 @@ impl Home {
                 let open = egui::containers::menu::MenuButton::from_button(theme::primary("Spiel öffnen").min_size(vec2(120.0, 32.0)));
                 open.ui(ui, |ui| {
                     ui.set_min_width(230.0);
-                    if ui.button("ROM-Datei (NDS, 3DS) …").clicked() {
+                    if ui.button("ROM-Datei (Game Boy, NDS, 3DS) …").clicked() {
                         *action = Some(Action::Choose { folder: false });
                     }
                     if ui.button("Ordner (Switch) …").clicked() {
@@ -193,6 +193,18 @@ fn console(p: &egui::Painter, system: System, area: Rect) {
         p.rect_stroke(Rect::from_center_size(c + vec2(x, y), vec2(w, h)), CornerRadius::same(r), line, egui::StrokeKind::Middle);
     };
     match system {
+        System::Gb => {
+            shape(0.0, 0.0, 13.0, 21.0, 2);
+            p.rect_filled(Rect::from_center_size(c - vec2(0.0, 4.5), vec2(8.0, 7.0)), 0.5, theme::MUTED);
+            p.circle_filled(c + vec2(-2.5, 4.5), 1.4, theme::MUTED);
+            p.circle_filled(c + vec2(2.5, 3.5), 1.1, theme::MUTED);
+        }
+        System::Gba => {
+            shape(0.0, 0.0, 23.0, 13.0, 5);
+            p.rect_filled(Rect::from_center_size(c, vec2(10.0, 7.0)), 0.5, theme::MUTED);
+            p.circle_filled(c - vec2(8.0, 0.0), 1.3, theme::MUTED);
+            p.circle_filled(c + vec2(8.0, 0.0), 1.3, theme::MUTED);
+        }
         System::Ds | System::N3ds => {
             shape(0.0, -5.0, 18.0, 9.0, 2);
             shape(0.0, 5.0, 18.0, 9.0, 2);
@@ -282,7 +294,7 @@ fn nothing(ui: &mut Ui, first: bool) {
     ui.vertical_centered(|ui| {
         if first {
             ui.label(theme::title("Noch keine Spiele"));
-            ui.label(theme::muted("Lege NDS-ROMs, entschlüsselte 3DS-ROMs oder entpackte Switch-Spiele in den Ordner „Games“ oder ziehe sie in dieses Fenster.").size(13.0));
+            ui.label(theme::muted("Lege Game-Boy- und NDS-ROMs, entschlüsselte 3DS-ROMs oder entpackte Switch-Spiele in den Ordner „Games“ oder ziehe sie in dieses Fenster.").size(13.0));
         } else {
             ui.label(theme::muted("Kein Spiel passt zu dieser Suche.").size(13.0));
         }

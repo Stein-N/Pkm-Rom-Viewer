@@ -8,7 +8,7 @@ use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 
 pub const NAME: &str = "PkmViewer";
-pub const SYSTEMS: [&str; 4] = ["nds", "3ds", "switch", "mobile"];
+pub const SYSTEMS: [&str; 6] = ["gb", "gba", "nds", "3ds", "switch", "mobile"];
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Folders {
@@ -166,7 +166,7 @@ mod tests {
         let f = Folders::at(&dir);
         f.create().unwrap();
         fs::write(f.games().join("nds/a.nds"), "rom").unwrap();
-        for d in ["Games/nds", "Games/3ds", "Games/switch", "Games/mobile", "Export"] {
+        for d in ["Games/gb", "Games/gba", "Games/nds", "Games/3ds", "Games/switch", "Games/mobile", "Export"] {
             assert!(dir.join("PkmViewer").join(d).is_dir(), "{d}");
         }
         f.remember(&settings).unwrap();

@@ -817,6 +817,13 @@ fn main() -> Result<()> {
             }
             out.save(arg(3)?)?;
         }
+        // species <rom> <count>: German names of the first Pokémon as source code
+        "species" => {
+            let rom = Rom::open(Path::new(arg(1)?))?;
+            let (names, _) = pkm_rom_viewer::nds::gallery::Guide::read(&rom).context("names")?.names();
+            let list: Vec<String> = names.iter().skip(1).take(arg(2)?.parse()?).map(|n| format!("{n:?}")).collect();
+            for l in list.chunks(8) { println!("    {},", l.join(", ")); }
+        }
         // nds-match <rom> <other>: which archives of the first are most like which of the
         // other, by equal members
         "nds-match" => {

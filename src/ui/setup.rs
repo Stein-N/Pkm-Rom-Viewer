@@ -79,7 +79,7 @@ impl Setup {
         ui.label(theme::heading("DARAUS ENTSTEHT"));
         egui::Grid::new("structure").num_columns(2).spacing(vec2(16.0, 4.0)).show(ui, |ui| {
             for (dir, use_) in [
-                (target.games(), "ROMs in nds, 3ds und switch, Pokémon Masters EX in mobile"),
+                (target.games(), "ROMs in gb, gba, nds, 3ds und switch, Masters EX in mobile"),
                 (target.exports(), "Exporte, ein Ordner je Spiel"),
             ] {
                 let name = dir.strip_prefix(target.root.parent().unwrap_or(&target.root)).unwrap_or(&dir);

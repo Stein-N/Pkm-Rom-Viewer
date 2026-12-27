@@ -1,6 +1,8 @@
 //! Common interface to the assets of an opened game.
 
 use crate::audio::Sound;
+use crate::gb::source::GbSource;
+use crate::gba::source::GbaSource;
 use crate::gfpak::source::GfpakSource;
 use crate::katana::archive::Archive;
 use crate::katana::source::KatanaSource;
@@ -79,6 +81,8 @@ pub fn open(path: &Path) -> Result<Box<dyn Source>> {
         return Ok(Box::new(SwitchSource::open(path)?));
     }
     match path.extension().and_then(|e| e.to_str()).map(str::to_lowercase).as_deref() {
+        Some("gb" | "gbc" | "sgb") => Ok(Box::new(GbSource::open(path)?)),
+        Some("gba") => Ok(Box::new(GbaSource::open(path)?)),
         Some("nds" | "srl") => Ok(Box::new(NdsSource::open(path)?)),
         Some("cia" | "3ds" | "cci" | "cxi" | "app") => Ok(Box::new(N3dsSource::open(path)?)),
         Some("trpfd" | "trpfs") => {
@@ -93,7 +97,7 @@ pub fn open(path: &Path) -> Result<Box<dyn Source>> {
 }
 
 /// Extensions recognized when looking for games.
-const ROMS: [&str; 5] = ["nds", "cia", "3ds", "cci", "cxi"];
+const ROMS: [&str; 9] = ["gb", "gbc", "sgb", "gba", "nds", "cia", "3ds", "cci", "cxi"];
 
 /// Platform of a game that is not open yet, judged by its file name.
 pub fn platform_of(path: &Path) -> &'static str {

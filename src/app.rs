@@ -530,7 +530,7 @@ impl App {
                     self.view = View::Model;
                 }
                 Loaded::Textures(t) => {
-                    self.textures.set(ctx, a.name.clone(), t, g.source.platform() == "Nintendo DS");
+                    self.textures.set(ctx, a.name.clone(), t, is_pixel_art(g.source.platform()));
                     self.view = View::Texture;
                 }
                 Loaded::Sound(s) => {
@@ -915,7 +915,7 @@ impl eframe::App for App {
             }
             Some(Action::OpenTexture(i)) => {
                 if let Some(t) = self.models.texture(i) {
-                    let pixels = self.game.as_ref().is_some_and(|g| g.source.platform() == "Nintendo DS");
+                    let pixels = self.game.as_ref().is_some_and(|g| is_pixel_art(g.source.platform()));
                     let model = self.game.as_ref().and_then(|g| Some(&g.source.assets()[g.browser.selected?].name));
                     let name = model.map_or_else(|| t.name.clone(), |m| format!("{m} – {}", t.name));
                     self.textures.set(&ctx, name, vec![t], pixels);
@@ -957,7 +957,12 @@ fn choose(folder: bool) -> Option<PathBuf> {
     if folder {
         return rfd::FileDialog::new().set_title("Entpacktes Switch-Spiel").pick_folder();
     }
-    rfd::FileDialog::new().add_filter("NDS- und 3DS-ROMs", &["nds", "srl", "cia", "3ds", "cci", "cxi", "app"]).pick_file()
+    rfd::FileDialog::new().add_filter("Game-Boy-, NDS- und 3DS-ROMs", &["gb", "gbc", "sgb", "gba", "nds", "srl", "cia", "3ds", "cci", "cxi", "app"]).pick_file()
+}
+
+/// Consoles whose pictures are made of visible pixels
+fn is_pixel_art(platform: &str) -> bool {
+    ["Game Boy", "Game Boy Advance", "Nintendo DS"].contains(&platform)
 }
 
 /// "12.345"
