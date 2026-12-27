@@ -217,8 +217,8 @@ impl Paint {
         };
         let cover = match self.number("_Cascade", 0.0) as i32 {
             2 => Cover::Corners,
-            3 => picture(0)?,
-            4 => picture(1)?,
+            3 => picture(0).unwrap_or(Cover::Corners),
+            4 => picture(1).unwrap_or(Cover::Corners),
             _ => return None,
         };
         let mut m = Material { alpha: Alpha::Blend, ..self.base() };

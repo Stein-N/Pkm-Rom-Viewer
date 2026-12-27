@@ -1,29 +1,65 @@
 //! Asset catalog of Brilliant Diamond and Shining Pearl.
 
+use super::bundle::Bundle;
 use super::files::{At, Files, Library};
+use super::gallery::{self, Picture, Sheets};
 use super::names::Names;
-use super::serialized::class;
-use super::{model, texture};
+use super::serialized::{Serialized, class};
+use super::sounds::{Recording, Sounds};
+use super::{labels, model, texture};
 use crate::audio::Sound;
 use crate::library::{Asset, Kind, LoadedModel, Source};
 use crate::scene::Texture;
+use crate::sorting;
 use anyhow::{Context, Result, bail};
+use rayon::prelude::*;
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 const POKEMON: &str = "Pokemon Database/pokemons";
 
+/// Folders with one model per bundle and their categories
+const MODELS: [(&str, &str); 11] = [
+    ("persons/field", "Charaktere"),
+    ("persons/battle", "Trainer (Kampf)"),
+    ("objects", "Gegenstände"),
+    ("pokemons/statue", "Pokémon-Statuen"),
+    ("gimmick", GIMMICKS),
+    ("fields", "Karten"),
+    ("prefab_map", "Karten · Innenräume"),
+    ("underground", "Karten · Untergrund"),
+    ("bg/arenas/ground", "Kampfhintergründe"),
+    ("bg/arenas/sky", "Kampfhintergründe"),
+    ("effmodel", "Attacken & Effekte"),
+];
+const GIMMICKS: &str = "Gebäude & Objekte";
+/// Order of the categories of models; others follow
+const ORDER: [&str; 12] = [
+    "Pokémon", "Charaktere", "Trainer (Kampf)", "Karten", "Karten · Orte", "Karten · Innenräume", "Karten · Untergrund", GIMMICKS, "Gegenstände",
+    "Pokémon-Statuen", "Kampfhintergründe", "Attacken & Effekte",
+];
+
 enum Place {
     /// Name of a model like "pm0025_00"
     Pokemon(String),
-    /// Bundle and the end of the name of a prefab in it
-    Prefab(String, String),
+    /// Bundle with a prefab
+    Prefab(String),
+    /// Bundle and number of an object in it
+    Part(String, i64),
     /// All textures of some bundles
     Set(Vec<String>),
+    /// Bundle and number of a picture
+    Picture(String, i64),
+    Sound(usize),
 }
+
+type Entry = (Asset, Place);
 
 pub struct UnitySource {
     title: String,
     library: Library,
+    sheets: Sheets,
+    sounds: Sounds,
     places: Vec<Place>,
     assets: Vec<Asset>,
 }
@@ -36,54 +72,25 @@ impl UnitySource {
     }
 
     pub fn open(dir: &Path) -> Result<Self> {
-        let romfs = Self::find(dir).context("romfs fehlt")?;
-        let library = Library::open(&romfs.join("Data/StreamingAssets/AssetAssistant"))?;
-        let names = Names::read(&library);
+        let data = Self::find(dir).context("romfs fehlt")?.join("Data/StreamingAssets");
+        let library = Library::open(&data.join("AssetAssistant"))?;
         let title = dir.file_name().map_or("Switch-Spiel".into(), |n| n.to_string_lossy().into_owned());
-        let mut out = Self { title, library, places: Vec::new(), assets: Vec::new() };
-        out.list(&names);
+        let ((names, content), (areas, sounds)) = rayon::join(
+            || rayon::join(|| Names::read(&library), || Content::read(&library)),
+            || rayon::join(|| areas(&library), || Sounds::open(&data.join("Audio/GeneratedSoundBanks/Switch"))),
+        );
+        let mut list = models(&library, &names);
+        list.extend(places(&areas, &names));
+        list.sort_by_cached_key(|(a, _)| (ORDER.iter().position(|g| *g == a.group), a.name.to_lowercase(), a.path.clone()));
+        let mut pictures = pictures(&names, &content.pictures);
+        pictures.extend(sets(&library, &names, &content));
+        let last = |g: &str| (g.starts_with("Weitere"), g.ends_with("Andere Sprachen"), g.starts_with("Modell · "));
+        pictures.sort_by_cached_key(|(a, _)| (last(&a.group), a.group.clone(), a.name.to_lowercase(), a.path.clone()));
+        list.extend(pictures);
+        list.extend(recordings(&sounds.list, &names));
+        let mut out = Self { title, library, sheets: Sheets::default(), sounds, places: Vec::new(), assets: Vec::new() };
+        (out.assets, out.places) = list.into_iter().unzip();
         Ok(out)
-    }
-
-    fn list(&mut self, names: &Names) {
-        let list: Vec<(String, String)> = self.library.folder("pokemons/battle").filter_map(|(n, p)| Some((n.strip_suffix("_00")?.to_owned(), p.to_owned()))).collect();
-        for (model, path) in list {
-            let name = names.being(&model).unwrap_or_else(|| model.clone());
-            self.add(Kind::Model, "Pokémon", name, path, Place::Pokemon(model));
-        }
-        let mut sets: std::collections::BTreeMap<String, Vec<String>> = Default::default();
-        for (n, p) in self.library.folder("pokemons/common") {
-            // The pictures of a form are split into shared ones and one set per color.
-            sets.entry(n.get(..9).unwrap_or(n).to_owned()).or_default().push(p.to_owned());
-        }
-        for (model, paths) in sets {
-            let name = names.being(&model).unwrap_or_else(|| model.clone());
-            self.add(Kind::Texture, "Modell · Pokémon", name, format!("{POKEMON}/common/{model}"), Place::Set(paths));
-        }
-        for (folder, group) in [
-            ("persons/field", "Charaktere"),
-            ("persons/battle", "Trainer (Kampf)"),
-            ("objects", "Gegenstände"),
-            ("gimmick", "Gebäude & Objekte"),
-            ("prefab_map", "Karten · Innenräume"),
-            ("fields", "Karten"),
-            ("underground", "Karten · Untergrund"),
-            ("bg/arenas/ground", "Kampfhintergründe"),
-            ("bg/arenas/sky", "Kampfhintergründe"),
-            ("effmodel", "Attacken & Effekte"),
-            ("pokemons/statue", "Pokémon-Statuen"),
-        ] {
-            let list: Vec<(String, String)> = self.library.folder(folder).map(|(n, p)| (n.to_owned(), p.to_owned())).collect();
-            for (model, path) in list {
-                let name = names.character(&model).map_or(model.clone(), |n| format!("{n} · {model}"));
-                self.add(Kind::Model, group, name, path.clone(), Place::Prefab(path, ".prefab".into()));
-            }
-        }
-    }
-
-    fn add(&mut self, kind: Kind, group: &str, name: String, path: String, place: Place) {
-        self.assets.push(Asset { kind, group: group.into(), name, path });
-        self.places.push(place);
     }
 
     fn place(&self, asset: usize) -> Result<&Place> {
@@ -92,25 +99,320 @@ impl UnitySource {
 
     fn pokemon(&self, model: &str, name: &str, variant: usize) -> Result<LoadedModel> {
         let mut files = Files::new(&self.library);
-        let shiny = format!("{POKEMON}/battle/{model}_01");
         let has_shiny = self.library.contains(&format!("pokemons/battle/{model}_01"));
-        let path = if variant == 1 && has_shiny { shiny } else { format!("{POKEMON}/battle/{model}_00") };
-        let file = files.open(&path)?;
-        let root = prefab(&files, file, ".prefab")?;
+        let colors = if variant == 1 && has_shiny { "01" } else { "00" };
+        let file = files.open(&format!("{POKEMON}/battle/{model}_{colors}"))?;
+        let root = prefab(&files, file)?;
         // Walking and playing belong to the version for the field.
         let field = files.open(&format!("{POKEMON}/field/{model}_00")).ok();
-        let more = field.and_then(|f| prefab(&files, f, ".prefab").ok()).map(|r| model::clips(&mut files, r)).unwrap_or_default();
+        let more = field.and_then(|f| prefab(&files, f).ok()).map(|r| model::clips(&mut files, r)).unwrap_or_default();
         let built = model::load(&mut files, root, name, 0, &more)?;
         let variants = if has_shiny { vec!["Normal".into(), "Schillernd".into()] } else { Vec::new() };
         Ok(LoadedModel { model: built.model, clips: built.clips, variants })
     }
+
+    fn built(&self, path: &str, part: Option<i64>, name: &str, variant: usize) -> Result<LoadedModel> {
+        let mut files = Files::new(&self.library);
+        let file = files.open(path)?;
+        let root = part.map_or_else(|| prefab(&files, file), |id| Ok(At { file, id }))?;
+        let built = model::load(&mut files, root, name, variant, &[])?;
+        let variants = if built.colorings > 1 { (1..=built.colorings).map(|i| format!("Farbe {i}")).collect() } else { Vec::new() };
+        Ok(LoadedModel { model: built.model, clips: built.clips, variants })
+    }
 }
 
-/// The object a bundle offers under a name that ends like this
-fn prefab(files: &Files, file: usize, end: &str) -> Result<At> {
+/// The object a bundle is there for
+fn prefab(files: &Files, file: usize) -> Result<At> {
     let list = files.contained(file)?;
-    let found = list.into_iter().find(|(name, at)| name.ends_with(end) && files.class(*at) == class::GAME_OBJECT);
+    let found = list.into_iter().find(|(name, at)| name.ends_with(".prefab") && files.class(*at) == class::GAME_OBJECT);
     Ok(found.context("Das Archiv enthält kein Modell")?.1)
+}
+
+/// Bundles of models without anything to see, and ones without textures
+const EMPTY: [&str; 4] = ["g996", "g998", "s037", "cmn_locator"];
+const PLAIN: [&str; 3] = ["ob2000_00", "fc1008_01", "obj0026_01"];
+
+/// What the bundles hold, as far as the catalog has to know. Opening all of
+/// them would take long, so names tell as much as possible.
+struct Content {
+    /// Bundles of effects with textures, by the move they belong to
+    effects: BTreeMap<String, Vec<String>>,
+    pictures: Vec<Picture>,
+}
+
+/// Folders of bundles with single pictures, and ones in them without any
+const GALLERY: [&str; 9] = ["UIs/", "Effects/", "Contest/", "Dpr/", "DigFossil/", "FureaiHiroba/", "GMS/", "StatuePlacementEdit/", "UnderGround/"];
+const NO_GALLERY: [&str; 6] = ["Effects/effect/", "Contest/waza_sequence/", "Contest/music/", "Contest/sequence/", "Dpr/scenes/", "Dpr/shaders"];
+const EFFECTS: [&str; 5] = ["battle", "field", "menu", "seal", "subcontent"];
+
+fn has_textures(library: &Library, path: &str) -> bool {
+    Bundle::open(&library.path(path)).and_then(|b| Serialized::classes(&b)).is_ok_and(|c| c.contains(&class::TEXTURE))
+}
+
+/// Effects of a move share its number, others the start of their name:
+/// "ew053_hit" -> "ew053", "ef_b_ball_open" -> "ef_b_ball"
+fn effect(bundle: &str) -> String {
+    let words: Vec<&str> = bundle.split('_').collect();
+    let first = words[0];
+    let end = first.find(|c: char| c.is_ascii_digit());
+    match end {
+        Some(at) if first.starts_with('e') => first[..(at + 3).min(first.len())].to_owned(),
+        _ => words[..words.len().min(3)].join("_"),
+    }
+}
+
+impl Content {
+    fn read(library: &Library) -> Self {
+        let models: BTreeSet<&str> = MODELS.iter().flat_map(|(dir, _)| library.folder(dir)).map(|(_, path)| path).collect();
+        let shown = |p: &&str| GALLERY.iter().any(|g| p.starts_with(g)) && !NO_GALLERY.iter().any(|g| p.starts_with(g)) && !models.contains(p);
+        let galleries: Vec<&str> = library.paths().filter(shown).collect();
+        let mut effects: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        for dir in EFFECTS {
+            for (bundle, path) in library.folder(&format!("effect/prefab/{dir}")) {
+                effects.entry(effect(bundle)).or_default().push(path.to_owned());
+            }
+        }
+        let list = || {
+            // A bundle that cannot be read has no pictures to offer.
+            let read = |path: &&str| single(path).map_or_else(|| gallery::list(library, path).unwrap_or_default(), |p| vec![p]);
+            let mut pictures: Vec<Picture> = galleries.par_iter().flat_map_iter(read).collect();
+            // The same file is packed into several bundles.
+            pictures.sort_by(|a, b| (&a.path, &a.bundle, a.id).cmp(&(&b.path, &b.bundle, b.id)));
+            pictures.dedup_by(|a, b| a.path == b.path);
+            let mut seen = HashSet::new();
+            pictures.retain(|p| !p.path.contains('#') || seen.insert((p.name.clone(), p.size)));
+            pictures
+        };
+        let check = || {
+            // Large bundles are the ones with textures, so few have to be opened.
+            let size = |p: &String| std::fs::metadata(library.path(p)).map_or(0, |m| m.len());
+            let filled = |(_, list): &(String, Vec<String>)| {
+                let mut list = list.clone();
+                list.sort_by_cached_key(|p| std::cmp::Reverse(size(p)));
+                list.iter().any(|p| has_textures(library, p))
+            };
+            effects.into_par_iter().filter(filled).collect()
+        };
+        let (pictures, effects) = rayon::join(list, check);
+        Self { effects, pictures }
+    }
+}
+
+/// Bundles with a single picture are named after it, so they stay closed.
+fn single(path: &str) -> Option<Picture> {
+    let (dir, name) = path.rsplit_once('/')?;
+    let end = ["pokemon_l", "pokemon_dp"].into_iter().find(|e| dir.ends_with(&format!("textures_mass/{e}")))?;
+    let path_of = format!("assets/textures_mass/{end}/{name}.png");
+    Some(Picture { bundle: path.to_owned(), id: 0, path: path_of, name: name.to_owned(), size: [0; 2] })
+}
+
+fn models(library: &Library, names: &Names) -> Vec<Entry> {
+    let asset = |group: &str, name: String, path: String| Asset { kind: Kind::Model, group: group.into(), name, path };
+    let mut out = Vec::new();
+    for (bundle, path) in library.folder("pokemons/battle") {
+        if let Some(model) = bundle.strip_suffix("_00") {
+            let name = names.being(model).unwrap_or_else(|| model.to_owned());
+            out.push((asset("Pokémon", name, path.to_owned()), Place::Pokemon(model.to_owned())));
+        }
+    }
+    for (dir, group) in MODELS {
+        for (model, path) in library.folder(dir).filter(|(n, _)| !EMPTY.contains(n)) {
+            out.push((asset(group, label(names, dir, model), path.to_owned()), Place::Prefab(path.to_owned())));
+        }
+    }
+    out
+}
+
+/// Name of a model by its folder and bundle, the technical name last
+fn label(names: &Names, dir: &str, model: &str) -> String {
+    let number = |start: &str| model.strip_prefix(start).and_then(|n| n.parse::<usize>().ok());
+    let german = match dir {
+        "persons/field" | "persons/battle" => names.character(model),
+        "objects" => labels::ball(model).and_then(|i| names.item(i)?.split_once(' ').map(|n| n.1.to_owned())).or(labels::object(model).map(str::to_owned)),
+        "pokemons/statue" => return number("").and_then(|n| names.statue(n)).map_or(model.to_owned(), |n| format!("{n} · Statue {model}")),
+        "gimmick" => number("kino").and_then(|n| names.berry(n)?.split_once(' ').map(|n| n.1.to_owned())),
+        "bg/arenas/ground" => labels::arena(model).map(str::to_owned),
+        "bg/arenas/sky" => Some("Himmel".into()),
+        "effmodel" => return sorting::move_label(&names.moves, model).unwrap_or_else(|| model.to_owned()),
+        "fields" => None,
+        _ => names.place(&format!("{dir}/{model}")).map(str::to_owned),
+    };
+    german.map_or(model.to_owned(), |g| format!("{g} · {model}"))
+}
+
+/// Textures of the models
+fn sets(library: &Library, names: &Names, content: &Content) -> Vec<Entry> {
+    let asset = |group: &str, name: String, path: String| Asset { kind: Kind::Texture, group: format!("Modell · {group}"), name, path };
+    let mut beings: BTreeMap<&str, Vec<String>> = BTreeMap::new();
+    for (bundle, path) in library.folder("pokemons/common") {
+        // Pictures of a form are split into shared ones and some per coloring.
+        beings.entry(bundle.get(..9).unwrap_or(bundle)).or_default().push(path.to_owned());
+    }
+    let name = |model: &str| names.being(model).unwrap_or_else(|| model.to_owned());
+    let mut out: Vec<Entry> =
+        beings.into_iter().map(|(model, paths)| (asset("Pokémon", name(model), format!("{POKEMON}/common/{model}")), Place::Set(paths))).collect();
+    for (dir, group) in MODELS {
+        // Statues show the textures of the Pokémon.
+        if dir == "pokemons/statue" {
+            continue;
+        }
+        let list: Vec<(&str, &str)> = library.folder(dir).filter(|(n, _)| !EMPTY.contains(n) && !PLAIN.contains(n)).collect();
+        // Few models of moves have textures.
+        let list = list.into_par_iter().filter(|(_, p)| dir != "effmodel" || has_textures(library, p));
+        let entry = |(model, path): (&str, &str)| (asset(group, label(names, dir, model), path.to_owned()), Place::Set(vec![path.to_owned()]));
+        out.par_extend(list.map(entry));
+    }
+    for (effect, paths) in &content.effects {
+        let name = sorting::move_label(&names.moves, effect).map_or(effect.clone(), |n| n.split(" · ").next().unwrap_or(&n).to_owned() + " · " + effect);
+        let asset = Asset { kind: Kind::Texture, group: "Attacken & Effekte".into(), name, path: format!("Effects/effect/prefab#{effect}") };
+        out.push((asset, Place::Set(paths.clone())));
+    }
+    out
+}
+
+fn pictures(names: &Names, list: &[Picture]) -> Vec<Entry> {
+    let labels: Vec<(String, String)> = list.iter().map(|p| gallery::describe(names, p)).collect();
+    let mut count: HashMap<&(String, String), usize> = HashMap::new();
+    labels.iter().for_each(|l| *count.entry(l).or_default() += 1);
+    let entry = |(p, l): (&Picture, &(String, String))| {
+        // The technical name tells pictures of the same thing apart.
+        let name = if count[l] > 1 && l.1 != p.name { format!("{} · {}", l.1, p.name) } else { l.1.clone() };
+        (Asset { kind: Kind::Texture, group: l.0.clone(), name, path: p.path.clone() }, Place::Picture(p.bundle.clone(), p.id))
+    };
+    list.iter().zip(&labels).map(entry).collect()
+}
+
+/// A part of the large maps
+struct Spot {
+    bundle: String,
+    id: i64,
+    /// Name of the place, of the group in it and of the object
+    names: Vec<String>,
+}
+
+/// Places of the large maps and the things standing in them
+fn areas(library: &Library) -> Vec<Spot> {
+    let read = |path: &str| -> Result<Vec<Spot>> {
+        let mut files = Files::new(library);
+        let file = files.open(path)?;
+        let top = prefab(&files, file)?;
+        let mut out = Vec::new();
+        for (_, group) in model::children(&mut files, top)? {
+            for (place, at) in model::children(&mut files, group)? {
+                // "C01", "R201", but no groups like "ComGrass"
+                let zone = place.bytes().next().is_some_and(|b| b.is_ascii_uppercase()) && place.bytes().nth(1).is_some_and(|b| b.is_ascii_digit());
+                let inner = if zone { model::children(&mut files, at)? } else { Vec::new() };
+                if inner.is_empty() {
+                    continue;
+                }
+                out.push(Spot { bundle: path.to_owned(), id: at.id, names: vec![place.clone()] });
+                for (name, at) in inner {
+                    // Woods and meadows consist of thousands of equal parts.
+                    let crowd = ["Grass", "Flower", "Tree", "Seam", "Collision"].iter().any(|w| name.contains(w));
+                    let mut things = vec![(name.clone(), at)];
+                    if !model::is_drawn(&mut files, at) && !name.starts_with("P_T_") {
+                        let below = model::children(&mut files, at)?;
+                        things.extend(below.into_iter().take(if crowd { 1 } else { usize::MAX }));
+                    }
+                    let spot = |(thing, at): (String, At)| Spot { bundle: path.to_owned(), id: at.id, names: vec![place.clone(), name.clone(), thing] };
+                    out.extend(things.into_iter().map(spot));
+                }
+            }
+        }
+        Ok(out)
+    };
+    let list: Vec<&str> = library.folder("fields").map(|(_, path)| path).collect();
+    list.par_iter().flat_map_iter(|path| read(path).unwrap_or_default()).collect()
+}
+
+fn places(spots: &[Spot], names: &Names) -> Vec<Entry> {
+    let mut out: Vec<Entry> = Vec::new();
+    let mut things: BTreeMap<String, Entry> = BTreeMap::new();
+    let mut zones: HashMap<&str, usize> = HashMap::new();
+    for s in spots {
+        let zone = s.names[0].as_str();
+        let area = s.bundle.rsplit('/').next().unwrap_or(&s.bundle);
+        let asset = |group: &str, name: String| Asset { kind: Kind::Model, group: group.into(), name, path: format!("{}#{}", s.bundle, s.names.join("/")) };
+        let Some(thing) = s.names.get(2) else {
+            let label = names.place(zone).map_or(String::new(), |p| format!("{p} · "));
+            // Large maps show parts of their neighbors, too.
+            let count = zones.entry(zone).or_default();
+            *count += 1;
+            out.push((asset("Karten · Orte", format!("{label}{zone} ({area})")), Place::Part(s.bundle.clone(), s.id)));
+            continue;
+        };
+        let Some((plain, german)) = labels::thing(thing) else { continue };
+        let entry = || {
+            // Things made for one place carry its name.
+            let place = names.place(zone).filter(|_| !plain.starts_with("C_"));
+            let parts: Vec<&str> = german.into_iter().chain(place).chain([plain.as_str()]).collect();
+            (asset(GIMMICKS, parts.join(" · ")), Place::Part(s.bundle.clone(), s.id))
+        };
+        things.entry(plain.clone()).or_insert_with(entry);
+    }
+    out.extend(things.into_values());
+    out
+}
+
+/// Category and name of a recording by the event that plays it
+fn describe(names: &Names, r: &Recording) -> (&'static str, String) {
+    let Some(name) = &r.name else { return ("Weitere Töne", format!("{}", r.id)) };
+    let plain = name.strip_prefix("PLAY_").unwrap_or(name);
+    let being = |number: &str| {
+        let n = number.parse().ok()?;
+        Some(format!("{n:04} {}", names.species(n)?))
+    };
+    if r.music {
+        let (zone, rest) = plain.split_once('_').unwrap_or((plain, ""));
+        let time = match rest {
+            "DAY" => " · Tag",
+            "NIGHT" => " · Nacht",
+            _ => "",
+        };
+        let place = names.place(&plain.to_lowercase()).or_else(|| names.place(zone));
+        return ("Musik", place.map_or(plain.to_owned(), |p| format!("{p}{time} · {plain}")));
+    }
+    if let Some(voice) = plain.strip_prefix("PV_") {
+        let voice = voice.trim_start_matches("BTL_").trim_start_matches("EV_");
+        let (number, rest) = voice.split_once('_').unwrap_or((voice, ""));
+        return ("Pokémon-Rufe", being(number).map_or(plain.to_owned(), |b| format!("{b} · {rest}")));
+    }
+    let (first, rest) = plain.split_once('_').unwrap_or((plain, ""));
+    if first.bytes().all(|b| b.is_ascii_digit()) {
+        return ("Pokémon-Geräusche", being(first).map_or(plain.to_owned(), |b| format!("{b} · {}", rest.to_lowercase())));
+    }
+    let starts = |list: &[&str]| list.iter().any(|s| plain.starts_with(s));
+    let group = match () {
+        _ if starts(&["EW"]) => {
+            return ("Effekte · Attacken", sorting::move_label(&names.moves, &plain.to_lowercase()).unwrap_or(plain.to_owned()));
+        }
+        _ if starts(&["EE", "EG", "ES", "ET", "BA_SYS"]) => "Effekte · Kampf",
+        _ if starts(&["UI_", "S_UI"]) => "Effekte · Menü",
+        _ if starts(&["PM_"]) => "Pokémon-Geräusche",
+        _ if starts(&["FOOTSTEPS", "BICYCLE", "WALK", "ENV", "AMBIENT"]) => "Effekte · Feld",
+        _ if starts(&["M_", "EV_"]) => "Jingles",
+        _ if starts(&["S_CON"]) => "Effekte · Wettbewerb",
+        _ => "Effekte · Weitere",
+    };
+    (group, plain.to_owned())
+}
+
+fn recordings(list: &[Recording], names: &Names) -> Vec<Entry> {
+    let labels: Vec<_> = list.iter().map(|r| describe(names, r)).collect();
+    let mut count: HashMap<&(&str, String), usize> = HashMap::new();
+    labels.iter().for_each(|l| *count.entry(l).or_default() += 1);
+    let mut used: HashMap<&(&str, String), usize> = HashMap::new();
+    let mut out: Vec<Entry> = Vec::new();
+    for (i, (r, l)) in list.iter().zip(&labels).enumerate() {
+        let n = used.entry(l).or_default();
+        *n += 1;
+        // Games choose one of several recordings by chance.
+        let name = if count[l] > 1 { format!("{} ({n})", l.1) } else { l.1.clone() };
+        out.push((Asset { kind: Kind::Sound, group: l.0.into(), name, path: format!("{}.wem", r.id) }, Place::Sound(i)));
+    }
+    let first = |g: &str| ["Musik", "Jingles", "Pokémon-Rufe", "Pokémon-Geräusche"].iter().position(|f| *f == g).unwrap_or(9);
+    out.sort_by_cached_key(|(a, _)| (first(&a.group), a.group.starts_with("Weitere"), a.group.clone(), a.name.clone(), a.path.clone()));
+    out
 }
 
 impl Source for UnitySource {
@@ -131,31 +433,35 @@ impl Source for UnitySource {
         let name = &self.assets.get(asset).context("Unbekannter Eintrag")?.name;
         match self.place(asset)? {
             Place::Pokemon(model) => self.pokemon(model, name, variant),
-            Place::Prefab(path, end) => {
-                let mut files = Files::new(&self.library);
-                let file = files.open(path)?;
-                let root = prefab(&files, file, end)?;
-                let built = model::load(&mut files, root, name, variant, &[])?;
-                let variants = if built.colorings > 1 { (1..=built.colorings).map(|i| format!("Farbe {i}")).collect() } else { Vec::new() };
-                Ok(LoadedModel { model: built.model, clips: built.clips, variants })
-            }
+            Place::Prefab(path) => self.built(path, None, name, variant),
+            Place::Part(path, id) => self.built(path, Some(*id), name, variant),
             _ => bail!("Kein Modell"),
         }
     }
 
     fn load_textures(&self, asset: usize) -> Result<Vec<Texture>> {
-        let Place::Set(paths) = self.place(asset)? else { bail!("Keine Textur") };
         let mut files = Files::new(&self.library);
-        let mut out = Vec::new();
-        for p in paths {
-            let file = files.open(p)?;
-            let list: Vec<At> = files.content(file)?.of_class(class::TEXTURE).map(|o| At { file, id: o.id }).collect();
-            out.extend(list.into_iter().filter_map(|at| texture::load(&files, at).ok()));
+        match self.place(asset)? {
+            Place::Set(paths) => {
+                let mut list = Vec::new();
+                for p in paths {
+                    let file = files.open(p)?;
+                    list.extend(files.content(file)?.of_class(class::TEXTURE).map(|o| At { file, id: o.id }));
+                }
+                Ok(list.par_iter().filter_map(|at| texture::load(&files, *at).ok()).collect())
+            }
+            Place::Picture(bundle, 0) => {
+                let file = files.open(bundle)?;
+                let id = files.content(file)?.of_class(class::TEXTURE).next().context("Bild fehlt")?.id;
+                Ok(vec![texture::load(&files, At { file, id })?])
+            }
+            Place::Picture(bundle, id) => Ok(vec![gallery::load(&self.library, &self.sheets, bundle, *id)?]),
+            _ => bail!("Keine Textur"),
         }
-        Ok(out)
     }
 
-    fn load_sound(&self, _asset: usize) -> Result<Sound> {
-        bail!("not implemented")
+    fn load_sound(&self, asset: usize) -> Result<Sound> {
+        let Place::Sound(i) = self.place(asset)? else { bail!("Kein Ton") };
+        self.sounds.load(*i)
     }
 }

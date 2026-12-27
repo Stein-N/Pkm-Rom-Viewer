@@ -24,7 +24,7 @@ struct Block {
 pub struct Node {
     pub name: String,
     at: usize,
-    len: usize,
+    pub len: usize,
 }
 
 pub struct Bundle {

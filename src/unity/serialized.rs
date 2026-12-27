@@ -1,9 +1,10 @@
 //! Serialized files: tables of objects together with the types they have.
 
-use super::bundle::text;
+use super::bundle::{Bundle, text};
 use super::value::{NODE, Tree, Value};
 use crate::bytes::Bytes;
 use anyhow::{Context, Result, bail, ensure};
+use std::collections::BTreeSet;
 use std::ops::Range;
 use std::sync::{Arc, OnceLock};
 
@@ -110,6 +111,22 @@ impl Reader<'_> {
 }
 
 impl Serialized {
+    /// Classes in the first file of a bundle, without unpacking the objects
+    pub fn classes(bundle: &Bundle) -> Result<BTreeSet<i32>> {
+        let node = bundle.nodes.iter().find(|n| !n.name.contains(".res")).context("empty bundle")?;
+        let head = bundle.read(node, 0, 48)?;
+        let (short, version) = (head.u32_at(0)?.swap_bytes() as usize, head.u32_at(8)?.swap_bytes());
+        ensure!((19..=22).contains(&version), "unknown version {version}");
+        let (start, size) = if version >= 22 { (48, head.u32_at(20)?.swap_bytes() as usize) } else { (20, short) };
+        let data = bundle.read(node, start, size.min(node.len.saturating_sub(start)))?;
+        let mut r = Reader { d: &data, at: 0 };
+        r.text()?;
+        r.i32()?;
+        let trees = r.u8()? != 0;
+        let n = r.count()?;
+        (0..n).map(|_| Ok(r.kind(trees, version, false)?.class)).collect()
+    }
+
     pub fn parse(data: Vec<u8>) -> Result<Self> {
         let be = |at: usize| data.u32_at(at).map(u32::swap_bytes);
         let version = be(8)?;

@@ -47,6 +47,11 @@ impl Library {
         self.names.values().flatten().map(String::as_str)
     }
 
+    /// The file of a bundle on disk
+    pub fn path(&self, bundle: &str) -> PathBuf {
+        self.root.join(bundle)
+    }
+
     pub fn contains(&self, name: &str) -> bool {
         self.names.contains_key(name)
     }
@@ -83,7 +88,7 @@ impl<'a> Files<'a> {
         if let Some(i) = self.entries.iter().position(|e| e.path == path) {
             return Ok(i);
         }
-        let bundle = Bundle::open(&self.library.root.join(path)).with_context(|| path.to_owned())?;
+        let bundle = Bundle::open(&self.library.path(path)).with_context(|| path.to_owned())?;
         self.entries.push(Entry { path: path.to_owned(), bundle, main: OnceLock::new(), others: None });
         Ok(self.entries.len() - 1)
     }

@@ -164,6 +164,29 @@ impl Scene {
     }
 }
 
+/// Names and objects directly below an object
+pub fn children(files: &mut Files, object: At) -> Result<Vec<(String, At)>> {
+    let v = files.read(object)?;
+    let mut out = Vec::new();
+    for c in v.get("m_Component").list() {
+        let Some(at) = files.follow(object.file, c.get("component")).filter(|at| files.class(*at) == class::TRANSFORM) else { continue };
+        for child in files.read(at)?.get("m_Children").list() {
+            let Some(place) = files.follow(at.file, child) else { continue };
+            let Some(owner) = files.follow(place.file, files.read(place)?.get("m_GameObject")) else { continue };
+            out.push((files.read(owner)?.get("m_Name").text().to_owned(), owner));
+        }
+    }
+    Ok(out)
+}
+
+/// Whether an object has a shape of its own
+pub fn is_drawn(files: &mut Files, object: At) -> bool {
+    let Ok(v) = files.read(object) else { return false };
+    let mut parts = v.get("m_Component").list().iter().filter_map(|c| files.follow(object.file, c.get("component")));
+    let list: Vec<At> = parts.by_ref().collect();
+    list.into_iter().any(|at| [class::MESH_RENDERER, class::SKINNED_RENDERER].contains(&files.class(at)))
+}
+
 /// Clips that belong to the topmost object of a prefab
 pub fn clips(files: &mut Files, root: At) -> Vec<At> {
     let list = Scene::read(files, root).map(|s| s.clips(files)).unwrap_or_default();

@@ -1,10 +1,11 @@
 //! What the tables and message files of the game say about its files.
 
 use super::files::{Files, Library};
+use super::labels;
 use super::value::Value;
 use crate::cast::{Cast, readable};
 use anyhow::{Context, Result};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 /// Message files with names
 const TABLES: [&str; 14] = [
@@ -18,6 +19,14 @@ pub fn table(library: &Library, bundle: &str, name: &str) -> Result<Value> {
     let file = files.open(bundle)?;
     let end = format!("/{name}.asset").to_lowercase();
     let at = files.contained(file)?.into_iter().find(|(n, _)| n.to_lowercase().ends_with(&end)).with_context(|| format!("{name} fehlt"))?.1;
+    files.read(at)
+}
+
+/// The only table of a bundle
+fn first_table(library: &Library, bundle: &str) -> Result<Value> {
+    let mut files = Files::new(library);
+    let file = files.open(bundle)?;
+    let at = files.contained(file)?.first().context("empty bundle")?.1;
     files.read(at)
 }
 
@@ -38,8 +47,11 @@ pub struct Names {
     cast: Cast,
     /// Outfits of the players by the name of the model
     outfits: HashMap<String, String>,
-    /// Places by the bundle of their map
+    /// Places by the bundle of their map or by the short name of a zone
     places: BTreeMap<String, String>,
+    pub moves: Vec<String>,
+    /// Species by the number of a statue
+    statues: HashMap<usize, usize>,
 }
 
 /// The words of a message without markup
@@ -105,7 +117,51 @@ impl Names {
                 out.cast.add(model.trim_start_matches("tr"), out.texts.get(t.get("NameLabel").text()).map_or("", |n| n), class);
             }
         }
+        out.moves = (0..1000).map_while(|i| out.texts.get(&format!("WAZANAME_{i:03}")).cloned()).collect();
+        if let Ok(v) = first_table(library, "Dpr/statueeffectdata") {
+            out.statues = v.get("table").list().iter().map(|s| (s.get("statueId").size(), s.get("monsId").size())).collect();
+        }
+        out.read_places(library);
         out
+    }
+
+    fn read_places(&mut self, library: &Library) {
+        let mut files = Files::new(library);
+        let read = |files: &mut Files| -> Result<Value> {
+            let file = files.open("Dpr/scriptableobjects/gamesettings")?;
+            let at = files.contained(file)?.first().context("no settings")?.1;
+            let settings = files.read(at)?;
+            let info = files.follow(at.file, settings.get("mapInfo")).context("no maps")?;
+            files.read(info)
+        };
+        let Ok(info) = read(&mut files) else { return };
+        let mut maps: BTreeMap<String, (HashSet<String>, String)> = BTreeMap::new();
+        for z in info.get("ZoneData").list() {
+            let (bundle, title) = (z.get("AssetBundleName").text(), z.get("Caption").text());
+            let label = [z.get("MSLabel"), z.get("PokePlaceName")].iter().find_map(|l| self.text(l.text())).unwrap_or_default().to_owned();
+            if bundle.starts_with("fields/") {
+                // The music is named like the zone: "R201_Day"
+                if let Some(Value::Text(music)) = z.get("BGM").list().first() {
+                    let zone = music.split('_').next().unwrap_or(music).to_lowercase();
+                    self.places.entry(zone).or_insert(label);
+                }
+            } else if !bundle.is_empty() {
+                let entry = maps.entry(bundle.to_lowercase()).or_insert_with(|| (HashSet::new(), title.to_owned()));
+                entry.0.insert(label);
+            }
+        }
+        for (bundle, (places, title)) in maps {
+            let shared = places.len() > 1;
+            let code = bundle.rsplit('/').next().unwrap_or(&bundle);
+            let kind = [("gym", "Arena"), ("pc", "Pokémon-Center"), ("fs", "Supermarkt"), ("secretbase", "Geheimbasis")];
+            let kind = kind.iter().find(|k| code.contains(k.0)).map(|k| k.1.to_owned());
+            // Several towns share a map.
+            let place = places.into_iter().next().filter(|p| !p.is_empty() && !shared);
+            let parts: Vec<String> = [place, kind, labels::floor(&title)].into_iter().flatten().collect();
+            if !parts.is_empty() {
+                self.places.insert(bundle, parts.join(" · "));
+            }
+        }
     }
 
     pub fn text(&self, label: &str) -> Option<&str> {
@@ -150,10 +206,50 @@ impl Names {
             let hero = if model.contains("0001_") { "Lucius" } else { "Lucia" };
             return Some(format!("{hero} · {outfit}"));
         }
-        self.cast.label(model.get(2..6)?)
+        // Only the first look of some characters is in the table.
+        let base = format!("{}_00", model.get(2..6)?);
+        let known = model.get(2..).and_then(|m| self.cast.label(m)).or_else(|| self.cast.label(&base));
+        known.or_else(|| labels::person(model).map(str::to_owned))
     }
 
-    pub fn place(&self, bundle: &str) -> Option<&str> {
-        self.places.get(bundle).map(String::as_str)
+    /// Place of a map by its bundle, or of a zone like "R201a"
+    pub fn place(&self, name: &str) -> Option<&str> {
+        let name = name.to_lowercase();
+        let zone = || self.places.get(name.trim_end_matches(['a', 'b']));
+        self.places.get(&name).or_else(zone).map(String::as_str)
+    }
+
+    pub fn statue(&self, number: usize) -> Option<String> {
+        let species = *self.statues.get(&number)?;
+        Some(format!("{species:04} {}", self.species(species)?))
+    }
+
+    /// Berries follow each other in the list of items, except for the last ones.
+    pub fn berry(&self, number: usize) -> Option<String> {
+        self.item(if number > 64 { 621 + number } else { 148 + number })
+    }
+
+    /// "0149 Amrenabeere"
+    pub fn item(&self, number: usize) -> Option<String> {
+        Some(format!("{number:04} {}", self.text(&format!("ITEMNAME_{number:03}"))?))
+    }
+
+    /// "pm0025_00_01_00" -> "0025 Pikachu · weiblich". Icons count the forms of
+    /// a species from zero and have a number for the sex.
+    pub fn icon(&self, name: &str) -> Option<String> {
+        let mut parts = name.strip_prefix("pm")?.split('_').map(|p| p.parse::<usize>());
+        let mut next = || parts.next()?.ok();
+        let (species, form, sex, colors) = (next()?, next()?, next()?, next()?);
+        let mut out = format!("{species:04} {}", if species == 0 { "Ei" } else { self.species(species)? });
+        if let Some(form) = self.form(species, form) {
+            out += &format!(" · {form}");
+        }
+        if sex == 1 {
+            out += " · weiblich";
+        }
+        if colors == 1 {
+            out += " · schillernd";
+        }
+        Some(out)
     }
 }
