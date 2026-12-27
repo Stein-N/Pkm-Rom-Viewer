@@ -9,7 +9,7 @@ use crate::scene::*;
 use anyhow::{Context, Result, bail};
 use glam::{EulerRot, Mat4, Quat, Vec3};
 use rayon::prelude::*;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// Resolves `name` relative to directory `dir` (which ends in '/').
 pub fn join(dir: &str, name: &str) -> String {
@@ -90,12 +90,28 @@ pub fn load_as(fs: &dyn Files, path: &str, look: &Look) -> Result<Model> {
     let msh_path = join(dir, mesh_file);
     load_meshes(fs, &msh_path, &mut model, &mut skel)?;
     model.meshes.retain(|m| !look.hidden.contains(&m.name));
-    // Vertex colors only control how materials mix.
-    model.vertices.iter_mut().for_each(|v| v.color = [1.0; 4]);
+    // Vertex colors only control how materials mix, except where the material
+    // asks for them, like on the roofs of Lumiose City.
+    let colored = colored(&fs.read(&mtr_path)?)?;
+    let mut keep = vec![false; model.vertices.len()];
+    for mesh in model.meshes.iter().filter(|m| colored.contains(&m.material)) {
+        for i in &model.indices[mesh.indices.start as usize..mesh.indices.end as usize] {
+            keep[*i as usize] = true;
+        }
+    }
+    for (v, keep) in model.vertices.iter_mut().zip(keep) {
+        v.color = if keep { [v.color[0], v.color[1], v.color[2], 1.0] } else { [1.0; 4] };
+    }
     model.joint_names = skel.names;
     model.rest = skel.rest;
     model.rig = Rig::Tree(skel.rig);
     Ok(model)
+}
+
+/// Materials whose color is multiplied with that of the vertices
+fn colored(materials: &[u8]) -> Result<HashSet<usize>> {
+    let wants = |m: &Table| m.vec(1).tables().flat_map(|s| s.vec(1).tables()).any(|o| o.str(0) == Some("EnableVertexBaseColor") && o.str(1) == Some("True"));
+    Ok(flat::root(materials)?.vec(1).tables().enumerate().filter(|(_, m)| wants(m)).map(|(i, _)| i).collect())
 }
 
 /// Joins parts of the player, each on top of the same body skeleton, to one

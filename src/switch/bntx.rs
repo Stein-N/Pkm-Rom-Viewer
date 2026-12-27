@@ -14,10 +14,13 @@ pub fn load(d: &[u8]) -> Result<Vec<Texture>> {
 }
 
 /// Like `load`, but turned into what people expect to see: normal maps get
-/// their blue channel, which the game computes, back.
+/// their blue channel, which the game computes, back. Masks may have nothing in
+/// the alpha channel, which is just another one of theirs.
 pub fn load_visible(d: &[u8]) -> Result<Vec<Texture>> {
     let mut list = load(d)?;
     list.iter_mut().filter(|t| t.format == "BC5" && !t.name.ends_with("_flw")).for_each(complete_normals);
+    let is_mask = |t: &&mut Texture| ["_lym", "_msk", "_rgn", "_mtl"].iter().any(|e| t.name.ends_with(e));
+    list.iter_mut().filter(is_mask).filter(|t| t.is_invisible()).for_each(Texture::make_opaque);
     Ok(list)
 }
 

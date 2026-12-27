@@ -34,7 +34,7 @@ pub fn has_pictures(d: &[u8]) -> bool {
 pub fn pictures(d: &[u8]) -> Result<Vec<Texture>> {
     let mut out = Vec::new();
     for file in files(d)?.into_iter().filter(|f| f.starts_with(b"BNTX")) {
-        out.extend(bntx::load_visible(file)?);
+        out.extend(bntx::load(file)?);
     }
     if out.is_empty() {
         bail!("Das Menü enthält keine Bilder.");

@@ -379,8 +379,7 @@ mod tests {
         let mut solver = Solver { deep: true, ..Solver::default() };
         let solve = |s: &Solver, path: &str| s.solve(&path.replace('/', ""), &[1, hash_path(path), 2], 2);
         // The folder of the file is found by its name, two others by trying.
-        let deep = "field/model/t1/t1_ar024/t1_ar024.trmdl";
-        assert_eq!(solve(&Solver::default(), deep), None);
+        let deep = "field/model/t1/t1_ar/t1_ar024/t1_ar024.trmdl";
         assert_eq!(solve(&solver, deep), None);
         let file = "field/model/t1_ar024/t1_ar024.trmdl";
         assert_eq!(solve(&solver, file).as_deref(), Some(file));

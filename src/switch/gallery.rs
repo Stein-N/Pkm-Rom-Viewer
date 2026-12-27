@@ -295,6 +295,15 @@ impl Names {
         Some(format!("{:04} {name}", self.numbers.get(&species).unwrap_or(&species)))
     }
 
+    /// Name of a form. All of Unown have the same one in the texts.
+    pub(super) fn form(&self, species: usize, form: usize) -> Option<String> {
+        const UNOWN: usize = 201;
+        match species {
+            UNOWN => "ABCDEFGHIJKLMNOPQRSTUVWXYZ!?".chars().nth(form).map(|c| format!("Form {c}")),
+            _ => self.forms.get(&(species, form)).cloned(),
+        }
+    }
+
     /// "pm0917_12_00…" -> "0982 Dummimisel · Dreisegmentform"
     pub fn pokemon(&self, stem: &str) -> Option<String> {
         let model = stem.get(..12).unwrap_or(stem);
@@ -302,8 +311,8 @@ impl Names {
         let (number, form, region) = (parts.next()?, parts.next().unwrap_or(0), parts.next().unwrap_or(0));
         if let Some(&(species, form)) = self.models.get(model) {
             let mut label = self.label(species)?;
-            match self.forms.get(&(species, form)) {
-                Some(f) if *f != self.species[species] => label += &format!(" · {f}"),
+            match self.form(species, form) {
+                Some(f) if f != self.species[species] => label += &format!(" · {f}"),
                 // Females, unless the form already says so
                 _ if form == 0 && model.get(7..9) == Some("01") => label += " · Weiblich",
                 None if form > 0 => label += &format!(" · Form {form}"),
@@ -378,6 +387,7 @@ mod tests {
         assert_eq!(n.pokemon("pm0001_00_00").as_deref(), Some("0001 Bisasam"));
         // The number of a model is not that of a species.
         assert_eq!(n.pokemon("pm0720_00_00"), None);
+        assert_eq!(n.form(201, 27).as_deref(), Some("Form ?"));
     }
 
     #[test]

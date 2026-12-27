@@ -208,7 +208,7 @@ pub fn player(fs: &Trpfs) -> Result<Person> {
     Ok(Person { path: "chara/savm_pc/player".into(), outfits })
 }
 
-/// Category of a model of the city by its folders and name.
+/// Category of a model of Lumiose City by its folders and name.
 pub fn place(path: &str) -> &'static str {
     let parts: Vec<&str> = path.split('/').collect();
     let kind = parts.get(3).and_then(|p| p.split_once('_')).map_or("", |p| p.1);
@@ -217,6 +217,9 @@ pub fn place(path: &str) -> &'static str {
         _ if kind.starts_with('i') => "Gebäude & Innenräume",
         _ if kind.starts_with("ar") || kind.starts_with("b_") || kind == "b" => "Umgebung · Bauwerke & Objekte",
         _ if kind.starts_with("pl") || kind.starts_with("sp_pl") => "Umgebung · Pflanzen",
+        // Pieces of the ground and rows of houses, some of them for far away
+        _ if ["g", "clod", "battle", "net_battle", "wildzone", "battlezone"].contains(&kind) => "Umgebung · Stadtteile",
+        _ if kind.starts_with("sp") => "Umgebung · Felsen & Höhlen",
         _ => "Umgebung · Weitere",
     }
 }

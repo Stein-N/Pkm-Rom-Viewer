@@ -362,15 +362,10 @@ fn describe_texture(path: &str, names: &Names) -> (String, String) {
     let number = |i: usize| stem.split('_').nth(i).and_then(|n| n.parse::<usize>().ok());
     match parts[..] {
         [_, "appli", "res_pokemon", folder, ..] => {
-            // "pokeicon_l_0025_000_000_n_00000000_fn_r": species, form, gender, and r for shiny
-            let label = number(2).and_then(|species| {
-                let name = names.species.get(species).filter(|n| readable(n))?;
-                let form = number(3).filter(|f| *f > 0);
-                let form = form.map(|f| names.forms.get(&(species, f)).filter(|f| *f != name).cloned().unwrap_or(format!("Form {f}")));
-                let female = if number(4) == Some(1) { " · Weiblich" } else { "" };
-                let shiny = if stem.ends_with("_r") { " · Schillernd" } else { "" };
-                Some(format!("{species:04} {name}{}{female}{shiny}", form.map(|f| format!(" · {f}")).unwrap_or_default()))
-            });
+            // "pokeicon_l_0025_001_000_n_00000000_fn_r" has the numbers of the
+            // model pm0025_01_00 and an r for shiny colors.
+            let label = (|| names.pokemon(&format!("pm{:04}_{:02}_{:02}", number(2)?, number(3)?, number(4)?)))();
+            let label = label.map(|l| if stem.ends_with("_r") { l + " · Schillernd" } else { l });
             let group = if folder.contains("_l") { "Pokémon-Icons" } else { "Pokémon-Icons · Klein" };
             (group.into(), label.unwrap_or_else(|| stem.to_owned()))
         }
