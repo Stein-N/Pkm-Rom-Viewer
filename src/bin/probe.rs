@@ -26,6 +26,33 @@ fn main() -> Result<()> {
             }
         }
         // gfpak <archive> [index [out]]: files of an archive with their first bytes
+        // gfpak-textures <archive> <out folder> <name[,name]>...: textures by name, side by side
+        "gfpak-textures" => {
+            let g = pkm_rom_viewer::gfpak::archive::Gfpak::open(Path::new(arg(1)?))?;
+            for spec in &args[3..] {
+                let mut list = Vec::new();
+                for name in spec.split(',') {
+                    let Some(i) = g.find_name(&format!("{name}.bntx")) else { println!("no {name}"); continue };
+                    list.extend(pkm_rom_viewer::switch::bntx::load(&g.read(i)?)?);
+                }
+                let mut out = image::RgbaImage::new(list.iter().map(|t| t.width.min(512) * 2 + 4).sum(), 512);
+                let mut x = 0;
+                for t in &list {
+                    println!("{} {}x{} {}", t.name, t.width, t.height, t.format);
+                    // Color next to alpha
+                    let (w, h) = (t.width.min(512), t.height.min(512));
+                    for part in 0..2 {
+                        for (px, py) in (0..h).flat_map(|y| (0..w).map(move |x| (x, y))) {
+                            let i = 4 * ((py * t.height / h) * t.width + px * t.width / w) as usize;
+                            let c = if part == 0 { [t.rgba[i], t.rgba[i + 1], t.rgba[i + 2], 255] } else { [t.rgba[i + 3], t.rgba[i + 3], t.rgba[i + 3], 255] };
+                            out.put_pixel(x + part * w + px, py, image::Rgba(c));
+                        }
+                    }
+                    x += w * 2 + 4;
+                }
+                out.save(Path::new(arg(2)?).join(format!("{}.png", spec.split(',').next().unwrap_or("x"))))?;
+            }
+        }
         "gfpak" => {
             let g = pkm_rom_viewer::gfpak::archive::Gfpak::open(Path::new(arg(1)?))?;
             if let Some(i) = args.get(2) {
@@ -359,6 +386,32 @@ fn main() -> Result<()> {
             }
             let clip = args.get(4).filter(|c| *c != "-").and_then(|c| m.clips.iter().find(|x| x.name.contains(c.as_str())));
             shoot(&m.model, clip.map(|c| &*c.clip), args.get(5).and_then(|s| s.parse().ok()).unwrap_or(0.0), arg(3)?)?;
+        }
+        // poses <game> <model> <out> <clip@frame[@look]>...: poses side by side, "-" is the rest pose
+        "poses" => {
+            let lib = library::open(Path::new(arg(1)?))?;
+            let name = arg(2)?;
+            let i = lib.assets().iter().position(|a| a.kind == Kind::Model && (a.name.contains(name) || a.path.contains(name))).context("no such model")?;
+            let mut r = render::headless()?;
+            let cell = std::env::var("CELL").ok().and_then(|c| c.parse().ok()).unwrap_or(360u32);
+            let yaw = std::env::var("YAW").ok().and_then(|c| c.parse().ok()).unwrap_or(0.45f32);
+            let columns = (args.len() as u32 - 4).min(4);
+            let mut out = image::RgbaImage::new(cell * columns, cell * (args.len() as u32 - 4).div_ceil(columns));
+            for (k, spec) in args[4..].iter().enumerate() {
+                let v: Vec<&str> = spec.split('@').collect();
+                let m = lib.load_model(i, v.get(2).and_then(|s| s.parse().ok()).unwrap_or(0))?;
+                let mut pose = m.model.rest_pose();
+                match m.clips.iter().find(|c| c.name.contains(v[0])) {
+                    Some(c) => c.clip.apply(&m.model, v.get(1).and_then(|s| s.parse().ok()).unwrap_or(c.clip.frames() * 0.5), &mut pose),
+                    None => println!("{spec}: rest pose"),
+                }
+                r.set_model(Some(&m.model));
+                let camera = Camera { yaw, ..Camera::frame(m.model.bounds(&pose), 1.0) };
+                let opts = ViewOptions { background: [0.2, 0.22, 0.26], ..Default::default() };
+                r.render(&m.model, &pose, &camera, &opts, [cell - 2; 2]);
+                image::imageops::replace(&mut out, &r.read_back()?, (k as u32 % columns * cell).into(), (k as u32 / columns * cell).into());
+            }
+            out.save(arg(3)?)?;
         }
         // export <game> <model> <out.glb> [variant] [json]: `json` also writes the
         // viewer's vertex bounds at sample times, to compare importers with

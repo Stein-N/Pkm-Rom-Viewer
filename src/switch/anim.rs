@@ -9,13 +9,13 @@ use std::collections::HashMap;
 use std::f32::consts::{FRAC_PI_2, FRAC_PI_4};
 
 /// Values at ascending key frames.
-struct Track<T> {
-    times: Vec<f32>,
-    values: Vec<T>,
+pub(crate) struct Track<T> {
+    pub(crate) times: Vec<f32>,
+    pub(crate) values: Vec<T>,
 }
 
 impl<T: Copy> Track<T> {
-    fn sample(&self, frame: f32, mix: impl Fn(T, T, f32) -> T) -> Option<T> {
+    pub(crate) fn sample(&self, frame: f32, mix: impl Fn(T, T, f32) -> T) -> Option<T> {
         let i = self.times.partition_point(|&t| t <= frame);
         if i == 0 || i >= self.values.len() {
             return self.values.get(i.saturating_sub(1)).or(self.values.last()).copied();
@@ -26,7 +26,7 @@ impl<T: Copy> Track<T> {
 }
 
 /// Reads the engine's fixed/dynamic/16-bit/8-bit keyed track union.
-fn track<T>(t: &Table, field: usize, size: usize, get: impl Fn(&[u8]) -> Option<T>) -> Option<Track<T>> {
+pub(crate) fn track<T>(t: &Table, field: usize, size: usize, get: impl Fn(&[u8]) -> Option<T>) -> Option<Track<T>> {
     let kind = t.u8(field, 0);
     let body = t.table(field + 1)?;
     let list = |i: usize| -> Vec<T> {
@@ -52,13 +52,13 @@ fn track<T>(t: &Table, field: usize, size: usize, get: impl Fn(&[u8]) -> Option<
     })
 }
 
-fn vec3(b: &[u8]) -> Option<Vec3> {
+pub(crate) fn vec3(b: &[u8]) -> Option<Vec3> {
     let f = |i: usize| Some(f32::from_le_bytes(b.get(i..i + 4)?.try_into().ok()?));
     Some(Vec3::new(f(0)?, f(4)?, f(8)?))
 }
 
 /// 48-bit "smallest three" quaternion.
-fn quat(b: &[u8]) -> Option<Quat> {
+pub(crate) fn quat(b: &[u8]) -> Option<Quat> {
     let b = b.get(..6)?;
     let v = u64::from_le_bytes([b[0], b[1], b[2], b[3], b[4], b[5], 0, 0]);
     let f = |s: u32| ((v >> s) & 0x7FFF) as f32 * (FRAC_PI_2 / 32767.0) - FRAC_PI_4;
@@ -209,7 +209,7 @@ impl TrinityClip {
 }
 
 /// Removes horizontal movement but keeps jumps and hovering.
-fn stay_in_place(path: &mut [Vec3]) {
+pub(crate) fn stay_in_place(path: &mut [Vec3]) {
     let Some(&first) = path.first() else { return };
     for p in path {
         (p.x, p.z) = (first.x, first.z);
@@ -222,7 +222,7 @@ fn keyframes(t: &Table) -> Track<f32> {
     Track { times, values }
 }
 
-fn lerp(a: f32, b: f32, t: f32) -> f32 {
+pub(crate) fn lerp(a: f32, b: f32, t: f32) -> f32 {
     a + (b - a) * t
 }
 

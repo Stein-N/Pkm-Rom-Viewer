@@ -82,6 +82,30 @@ pub fn name(d: &[u8]) -> Result<String> {
     d.fixed_str(at + 2, d.u16_at(at)? as usize)
 }
 
+/// Names of all textures
+pub fn names(d: &[u8]) -> Result<Vec<String>> {
+    if !d.magic(b"BNTX") {
+        bail!("not a BNTX file");
+    }
+    let table = d.u64_at(0x28)? as usize;
+    (0..d.u32_at(0x24)? as usize)
+        .map(|i| {
+            let at = d.u64_at(d.u64_at(table + 8 * i)? as usize + 0x60)? as usize;
+            d.fixed_str(at + 2, d.u16_at(at)? as usize)
+        })
+        .collect()
+}
+
+/// Name of the file as its header states it. The start of the file is enough.
+pub fn file_name(d: &[u8]) -> Result<String> {
+    if !d.magic(b"BNTX") {
+        bail!("not a BNTX file");
+    }
+    let rest = d.get(d.u32_at(0x10)? as usize..).context("name")?;
+    let end = rest.iter().take(256).position(|&b| b == 0).context("name without end")?;
+    Ok(String::from_utf8_lossy(&rest[..end]).into_owned())
+}
+
 /// The first texture in the largest stored size within `limit` pixels.
 pub fn load_small(d: &[u8], limit: u32) -> Result<Texture> {
     let o = first(d)?;
@@ -212,6 +236,11 @@ impl Format {
         let astc = |name, bw, bh| Format { name, bw, bh, bpb: 16, kind: Kind::Astc };
         Some(match id {
             0x02 => raw("R8", 1, |p| [p[0], 0, 0, 255]),
+            0x05 => raw("RGB5A1", 2, |p| {
+                let v = u16::from_le_bytes([p[0], p[1]]) as u32;
+                let e = |v: u32| ((v & 31) * 255 / 31) as u8;
+                [e(v), e(v >> 5), e(v >> 10), if v >> 15 != 0 { 255 } else { 0 }]
+            }),
             0x07 => raw("R5G6B5", 2, |p| {
                 let v = u16::from_le_bytes([p[0], p[1]]) as u32;
                 let e = |v: u32, m: u32| (v * 255 / m) as u8;
