@@ -297,10 +297,11 @@ fn figure(s: &Surface, found: &HashMap<&str, Texture>) -> Layer {
         s.color("L1AddColor0").map(|c| c * s.value("L1AddColor0Val", 0.0)),
     );
     let strength = s.value("Layer1OverLerpValue", 1.0);
+    // Colors and how much of them the game mixes in
     let chosen = [
-        s.color("Col0SkinColor"),
-        s.color("Col0PrimaryColor").map(|c| c * s.value("PrimaryColorVal", 1.0)),
-        s.color("Col0SecondaryColor").map(|c| c * s.value("SecondaryColorVal", 1.0)),
+        (s.color("Col0SkinColor"), 1.0),
+        (s.color("Col0PrimaryColor"), s.value("PrimaryColorVal", 1.0)),
+        (s.color("Col0SecondaryColor"), s.value("SecondaryColorVal", 1.0)),
     ];
     let mut rgba = Vec::with_capacity((w * h * 4) as usize);
     for y in 0..h {
@@ -311,7 +312,9 @@ fn figure(s: &Surface, found: &HashMap<&str, Texture>) -> Layer {
             let mut rgb = [c[0], c[1], c[2]];
             if let Some(m) = &choice {
                 let m = m.color(uv);
-                (0..3).for_each(|p| (0..3).for_each(|k| rgb[k] *= 1.0 + (chosen[p][k] - 1.0) * m[p]));
+                for (m, (color, part)) in m.iter().zip(&chosen) {
+                    (0..3).for_each(|k| rgb[k] *= 1.0 + (color[k] - 1.0) * m * part);
+                }
             }
             (0..3).for_each(|k| rgb[k] *= constant[k]);
             if let Some(o) = &over {

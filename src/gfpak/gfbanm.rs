@@ -22,6 +22,8 @@ struct MaterialTrack {
 pub struct GfClip {
     frames: f32,
     fps: f32,
+    /// First bone of the file, usually named like the model
+    root: Option<String>,
     bones: HashMap<String, BoneTrack>,
     materials: HashMap<String, MaterialTrack>,
     visible: HashMap<String, Track<bool>>,
@@ -78,6 +80,7 @@ impl GfClip {
         for t in root.table(1).into_iter().flat_map(|a| a.vec(0).tables()) {
             let Some(name) = t.str(0) else { continue };
             let bone = BoneTrack { scale: track(&t, 1, 12, vec3), rot: track(&t, 3, 6, quat), trans: track(&t, 5, 12, vec3) };
+            clip.root.get_or_insert_with(|| name.to_owned());
             clip.bones.insert(name.to_owned(), bone);
         }
         for t in root.table(2).into_iter().flat_map(|a| a.vec(0).tables()) {
@@ -100,6 +103,10 @@ impl GfClip {
             stay_in_place(&mut t.values);
         }
         Ok(clip)
+    }
+
+    pub fn root(&self) -> Option<&str> {
+        self.root.as_deref()
     }
 
     pub fn moves_bones(&self) -> bool {

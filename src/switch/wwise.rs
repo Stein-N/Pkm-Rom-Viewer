@@ -4,6 +4,7 @@ use crate::audio::Sound;
 use crate::bytes::Bytes;
 use anyhow::{Context, Result, anyhow, bail};
 use memmap2::Mmap;
+use rayon::prelude::*;
 use std::collections::HashMap;
 use std::fs::File;
 use std::io::Cursor;
@@ -27,6 +28,12 @@ pub struct Banks {
 impl Entry {
     pub fn file_name(&self) -> &str {
         &self.bank
+    }
+    pub fn len(&self) -> usize {
+        self.len
+    }
+    pub fn is_empty(&self) -> bool {
+        self.len == 0
     }
     pub fn bank_label(&self) -> String {
         match self.bank.as_str() {
@@ -58,18 +65,28 @@ impl Banks {
         paths.sort();
         let mut owner: HashMap<u32, String> = HashMap::new();
         let mut packed = Vec::new();
-        for p in paths {
-            let ext = p.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
-            if ext != "bnk" && ext != "pck" {
-                continue;
-            }
-            // SAFETY: read-only mapping of a game dump the viewer never writes to.
-            let Some(map) = File::open(&p).ok().and_then(|f| unsafe { Mmap::map(&f).ok() }) else { continue };
-            let name = p.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        // Some games have more than a thousand banks.
+        let opened: Vec<_> = paths
+            .into_par_iter()
+            .filter_map(|p| {
+                let ext = p.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+                if !["bnk", "pck", "wem"].contains(&ext.as_str()) {
+                    return None;
+                }
+                // SAFETY: read-only mapping of a game dump the viewer never writes to.
+                let map = File::open(&p).ok().and_then(|f| unsafe { Mmap::map(&f).ok() })?;
+                let name = p.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                let content = if ext == "bnk" { bank(&map).unwrap_or_default() } else { Default::default() };
+                Some((ext, name, map, content))
+            })
+            .collect();
+        for (ext, name, map, (media, sources)) in opened {
             let file = out.files.len();
             let add = |(id, start, len)| Entry { id, file, start, len, bank: name.clone() };
-            if ext == "bnk" {
-                let (media, sources) = bank(&map).unwrap_or_default();
+            if ext == "wem" {
+                // A stream of its own, named by its number
+                packed.extend(name.parse().ok().map(|id| add((id, 0, map.len()))));
+            } else if ext == "bnk" {
                 out.entries.extend(media.into_iter().map(add));
                 for s in sources {
                     owner.entry(s).or_insert_with(|| name.clone());
@@ -90,6 +107,11 @@ impl Banks {
         }
         out.entries.sort_by(|a, b| (&a.bank, a.id).cmp(&(&b.bank, b.id)));
         out
+    }
+
+    /// Name and content of every file
+    pub fn files(&self) -> impl Iterator<Item = (&str, &[u8])> {
+        self.files.iter().map(|(name, map)| (name.as_str(), &map[..]))
     }
 
     pub fn load(&self, index: usize) -> Result<Sound> {

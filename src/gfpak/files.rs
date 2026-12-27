@@ -79,9 +79,20 @@ impl Files {
         self.loose.contains_key(path) || self.packed.contains_key(&hash_path(path))
     }
 
+    /// Besides ordinary paths there are those of files in folders without a
+    /// known name: "bin/archive/x.gfpak#<hash of the folder>/<name>".
     pub fn read(&self, path: &str) -> Result<Vec<u8>> {
         if let Some(file) = self.loose.get(path) {
             return std::fs::read(file).with_context(|| path.to_owned());
+        }
+        if let Some((pak, rest)) = path.split_once('#') {
+            let (folder, name) = rest.split_once('/').context("folder")?;
+            let folder = u64::from_str_radix(folder, 16)?;
+            // Files without a known name are given by their hash.
+            let name = name.strip_prefix('#').and_then(|h| u64::from_str_radix(h, 16).ok()).unwrap_or_else(|| hash_path(name));
+            let pak = self.pak(pak).and_then(Pak::get).with_context(|| format!("{pak} fehlt"))?;
+            let i = pak.entries.iter().position(|e| e.folder == folder && e.name == name).with_context(|| format!("{path} fehlt"))?;
+            return pak.read(i).with_context(|| path.to_owned());
         }
         let hash = hash_path(path);
         let pak = self.packed.get(&hash).with_context(|| format!("{path} fehlt"))?;

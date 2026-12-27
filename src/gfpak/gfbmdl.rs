@@ -27,9 +27,9 @@ pub fn root_name(d: &[u8]) -> Option<String> {
     flat::root(d).ok()?.vec(9).table(0)?.str(0).map(str::to_owned)
 }
 
-/// Names of the textures the model uses
-pub fn texture_names(d: &[u8]) -> Result<Vec<String>> {
-    Ok(flat::root(d)?.vec(2).strs().map(str::to_owned).collect())
+/// Whether a model has only bones
+pub fn is_empty(d: &[u8]) -> bool {
+    flat::root(d).is_ok_and(|r| r.vec(7).len == 0)
 }
 
 pub struct Skeleton {
@@ -185,6 +185,10 @@ pub fn load(name: &str, data: &[u8], texture: &(dyn Fn(&str) -> Option<Texture> 
     }
     if model.materials.is_empty() {
         model.materials.push(Material::default());
+    }
+    // A model made of helpers alone would look empty.
+    if model.materials.iter().all(|m| m.hidden) {
+        model.materials.iter_mut().for_each(|m| (m.hidden, m.color[3], m.alpha) = (false, 0.35, Alpha::Blend));
     }
 
     let meshes: Vec<Table> = root.vec(8).tables().collect();
