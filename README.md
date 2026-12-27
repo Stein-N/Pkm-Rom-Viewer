@@ -107,7 +107,7 @@ Grafik zuordnet.
 
 Das Kästchen vor einer Kategorie wählt alle ihre Texturen, einzelne lassen sich
 wie bei den Modellen dazu- oder abwählen. „… Texturen exportieren“ unter der
-Liste schreibt sie als PNG-Dateien in einen neuen Ordner unter `Export`, bei mehreren
+Liste schreibt sie als PNG-Dateien in einen Ordner unter `Export`, bei mehreren
 Kategorien mit einem Ordner je Kategorie. Einträge mit mehr als zwei Bildern,
 etwa Menüs oder Kartensätze, bekommen einen eigenen Ordner.
 
@@ -165,7 +165,11 @@ PkmViewer
   Produktcode des Spiels, etwa `IRBD`. Ohne Internet erscheint das kleine Icon aus der
   ROM. Für ein eigenes Bild die Datei in `Keyart` ersetzen.
 - Exporte landen ohne Rückfrage in `Export/<Spielname>`. Danach führt „Ordner öffnen“
-  dorthin. Frühere Exporte bleiben erhalten, gleichnamige bekommen eine Nummer.
+  dorthin.
+- Der Export mehrerer Modelle, Texturen oder Karten nutzt vorhandene Ordner weiter:
+  Gleichnamige Dateien werden ersetzt, alle anderen bleiben. Eigene Änderungen an
+  exportierten Dateien deshalb unter anderem Namen speichern. Einzeln exportierte
+  Dateien ersetzen nichts, gleichnamige bekommen eine Nummer.
 - „Speicherort ändern …“ im Spielmenü oben legt den Ordner an einem anderen Ort an.
   Vorhandene Dateien verschiebt der Viewer nicht.
 - Der gewählte Ort steht in `PkmViewer/settings.json` im Benutzerprofil, unter Windows
@@ -245,14 +249,14 @@ in den Projektordner kopieren, Godot importiert sie von selbst.
 Kästchen vor den Modellen anhaken oder das Kästchen einer Gruppe für alle ihre
 Modelle. Umschalt + Klick wählt einen Bereich, bei aktiver Suche wählt das
 Kästchen der Gruppe nur die Treffer. „… Modelle exportieren“ unter der Liste
-schreibt jedes Modell als eigene `.glb`-Datei in einen neuen Unterordner, bei
+schreibt jedes Modell als eigene `.glb`-Datei in einen Unterordner, bei
 mehreren Gruppen mit einem Ordner je Gruppe. Exportiert wird die normale
 Variante. Während des Exports lässt sich der Viewer weiter benutzen.
 
 ### Karten der Welt
 
 „Modelle als GLB exportieren (Godot)“ rechts in der Weltansicht schreibt die
-angezeigte Karte in einen neuen Unterordner, in Schwarz/Weiß in der gewählten
+angezeigte Karte in einen Unterordner, in Schwarz/Weiß in der gewählten
 Jahreszeit. Mehrere Karten lassen sich im Reiter „Welt“ wie Modelle anhaken, dann
 immer im Frühling.
 

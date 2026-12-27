@@ -5,7 +5,7 @@ use crate::library::{Kind, Source};
 use crate::scene::Texture;
 use anyhow::{Context, Result, bail};
 use rayon::prelude::*;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -22,7 +22,7 @@ pub struct Progress {
 
 #[derive(Default, Debug)]
 pub struct Summary {
-    /// The new folder holding the files
+    /// The folder holding the files, also those of earlier exports
     pub dir: PathBuf,
     /// Models, textures or maps
     pub written: usize,
@@ -40,9 +40,10 @@ pub struct Summary {
 /// string stands for the path itself.
 type Files = Vec<(String, Vec<u8>)>;
 
-/// Writes models and maps as GLB and textures as PNG files into a new folder
-/// below `parent`. The assets are of one kind; those from several groups get a
-/// folder per group. Only maps are exported in the given `variant`.
+/// Writes models and maps as GLB and textures as PNG files into a folder below
+/// `parent`. Files of an earlier export are replaced, all others stay. The
+/// assets are of one kind; those from several groups get a folder per group.
+/// Only maps are exported in the given `variant`.
 pub fn export(source: &dyn Source, list: &[usize], variant: usize, parent: &Path, progress: &Progress) -> Result<Summary> {
     let assets = source.assets();
     let Some(&first) = list.first() else { bail!("Nichts ausgewählt") };
@@ -56,17 +57,21 @@ pub fn export(source: &dyn Source, list: &[usize], variant: usize, parent: &Path
             _ => "Modelle".into(),
         },
     };
-    let dir = new_folder(parent, &name)?;
+    let dir = parent.join(name);
+    std::fs::create_dir_all(&dir).with_context(|| format!("{} lässt sich nicht anlegen", dir.display()))?;
     if let Some(text) = source.credits() {
         write(&dir.join("CREDITS.txt"), text.as_bytes())?;
     }
 
+    // Namesakes that are not selected count as well. Otherwise the number of an
+    // asset would depend on the selection and it could replace another one.
     let mut used = HashSet::new();
-    let mut jobs = Vec::new();
-    for &i in list {
-        let folder = if groups.len() > 1 { dir.join(file_name(&assets[i].group)) } else { dir.clone() };
-        jobs.push((i, unique(&mut used, folder, &file_name(&assets[i].name))));
+    let mut paths = HashMap::new();
+    for (i, a) in assets.iter().enumerate().filter(|(_, a)| a.kind == kind && groups.contains(a.group.as_str())) {
+        let folder = if groups.len() > 1 { dir.join(file_name(&a.group)) } else { dir.clone() };
+        paths.insert(i, unique(&mut used, folder, &file_name(&a.name)));
     }
+    let jobs: Vec<(usize, PathBuf)> = list.iter().filter_map(|&i| Some((i, paths.remove(&i)?))).collect();
 
     let summary = Mutex::new(Summary { dir: dir.clone(), ..Default::default() });
     let fatal = Mutex::new(None);
@@ -84,8 +89,13 @@ pub fn export(source: &dyn Source, list: &[usize], variant: usize, parent: &Path
         }
         let mut full = path.to_path_buf().into_os_string();
         full.push(end);
-        // A full disk or a missing folder would fail every time.
         if let Err(e) = write(Path::new(&full), data) {
+            // Another program may keep the earlier file open. That concerns
+            // only this one; a full disk or a missing folder would fail every time.
+            let full_disk = e.downcast_ref::<std::io::Error>().is_some_and(|e| e.kind() == std::io::ErrorKind::StorageFull);
+            if Path::new(&full).exists() && !full_disk {
+                return Err(e);
+            }
             progress.cancel.store(true, Relaxed);
             fatal.lock().unwrap().get_or_insert(e);
             bail!("abgebrochen");
@@ -212,19 +222,6 @@ fn write(path: &Path, data: &[u8]) -> Result<()> {
     result.with_context(|| format!("{} lässt sich nicht schreiben", path.display()))
 }
 
-/// Creates a folder that did not exist before, so nothing gets overwritten.
-fn new_folder(parent: &Path, name: &str) -> Result<PathBuf> {
-    for n in 1.. {
-        let dir = parent.join(if n == 1 { name.to_owned() } else { format!("{name} ({n})") });
-        match std::fs::create_dir(&dir) {
-            Ok(()) => return Ok(dir),
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
-            Err(e) => return Err(e).with_context(|| format!("{} lässt sich nicht anlegen", dir.display())),
-        }
-    }
-    unreachable!()
-}
-
 /// Path without an extension that no other asset has. Windows does not tell
 /// upper and lower case apart.
 fn unique(used: &mut HashSet<String>, folder: PathBuf, name: &str) -> PathBuf {
@@ -344,8 +341,35 @@ mod tests {
         assert_eq!((s.written, s.failed.len(), s.cancelled), (2, 2, false));
         assert_eq!(progress.done.load(Relaxed), 4);
         assert_eq!(files(&dir.join("a")), ["TV (2).glb", "tv.glb"]);
-        // A second run leaves the first one alone.
-        assert_eq!(export(&source, &[0], 0, &dir, &progress).unwrap().dir, dir.join("a (2)"));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_second_export_replaces_only_its_own_files() {
+        let dir = folder("again");
+        let source = fake(&[("a", "tv"), ("a", "TV"), ("a", "neu")]);
+        let run = |list: &[usize]| export(&source, list, 0, &dir, &Progress::default()).unwrap();
+        run(&[0, 1]);
+        for f in ["tv.glb", "TV (2).glb", "eigenes.txt"] {
+            std::fs::write(dir.join("a").join(f), "alt").unwrap();
+        }
+        // The second TV keeps its number although it is exported alone.
+        let s = run(&[1, 2]);
+        assert_eq!((s.written, &s.dir), (2, &dir.join("a")));
+        assert_eq!(files(&dir), ["a"]);
+        assert_eq!(files(&s.dir), ["TV (2).glb", "eigenes.txt", "neu.glb", "tv.glb"]);
+        let old = |f: &str| std::fs::read(s.dir.join(f)).unwrap() == b"alt";
+        assert_eq!(["tv.glb", "TV (2).glb", "eigenes.txt"].map(old), [true, false, true]);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_replaced_does_not_stop_the_rest() {
+        let dir = folder("blocked");
+        std::fs::create_dir_all(dir.join("a/x.glb")).unwrap();
+        let s = export(&fake(&[("a", "x"), ("a", "y")]), &[0, 1], 0, &dir, &Progress::default()).unwrap();
+        assert_eq!((s.written, s.failed.len(), s.cancelled), (1, 1, false));
+        assert_eq!(files(&s.dir), ["x.glb", "y.glb"]);
         std::fs::remove_dir_all(dir).unwrap();
     }
 

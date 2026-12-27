@@ -215,9 +215,9 @@ impl Browser {
         egui::Panel::bottom("export").show_separator_line(false).frame(frame).show(ui, |ui| {
             ui.horizontal(|ui| {
                 let hint = match kind {
-                    Kind::Texture => "Schreibt jede Textur als PNG-Datei in einen neuen Ordner",
-                    Kind::World => "Schreibt jede Karte mit allen Modellen als GLB-Datei in einen neuen Ordner, offene Welten in Kacheln",
-                    _ => "Schreibt jedes Modell als GLB-Datei in einen neuen Ordner",
+                    Kind::Texture => "Schreibt jede Textur als PNG-Datei in den Export-Ordner und ersetzt gleichnamige",
+                    Kind::World => "Schreibt jede Karte mit allen Modellen als GLB-Datei in den Export-Ordner, offene Welten in Kacheln, und ersetzt gleichnamige",
+                    _ => "Schreibt jedes Modell als GLB-Datei in den Export-Ordner und ersetzt gleichnamige",
                 };
                 let text = format!("{} exportieren", super::amount(kind, list.len()));
                 let size = egui::vec2(ui.available_width() - 90.0, 30.0);
