@@ -12,6 +12,16 @@ enum Row {
     Asset(usize),
 }
 
+/// Height of a row
+const ROW: f32 = 26.0;
+
+/// Scroll position that shows a row a bit above the middle. Past the end of the
+/// list, egui would draw one frame of empty space before it jumps back.
+fn offset_to(row: usize, rows: usize, view: f32) -> f32 {
+    let end = (rows as f32 * ROW - view).max(0.0);
+    (row as f32 * ROW - view * 0.4).clamp(0.0, end)
+}
+
 pub struct Browser {
     pub kind: Kind,
     pub search: String,
@@ -102,10 +112,10 @@ impl Browser {
             .margin(egui::Margin::symmetric(10, 7));
         self.dirty |= ui.add(edit).changed();
         ui.add_space(2.0);
-        let step = self.keyboard(ui);
         if self.dirty {
             self.rebuild(assets);
         }
+        let step = self.keyboard(ui);
 
         let ticks = self.kind != Kind::Sound;
         if ticks {
@@ -118,13 +128,11 @@ impl Browser {
             ui.vertical_centered(|ui| ui.label(theme::muted("Keine Treffer")));
             return picked;
         }
-        let height = 26.0;
         let mut area = egui::ScrollArea::vertical().id_salt(("assets", self.kind)).auto_shrink(false);
         if std::mem::take(&mut self.reveal) || step.is_some() {
             let target = picked.or(self.selected);
             if let Some(r) = self.rows.iter().position(|r| matches!(r, Row::Asset(i) if Some(*i) == target)) {
-                let view = ui.available_height();
-                area = area.vertical_scroll_offset((r as f32 * height - view * 0.4).max(0.0));
+                area = area.vertical_scroll_offset(offset_to(r, self.rows.len(), ui.available_height()));
             }
         }
         ui.spacing_mut().item_spacing.y = 0.0;
@@ -132,7 +140,7 @@ impl Browser {
         let mut ticked = None;
         // What can be exported has a checkbox in front of the name.
         let (group_indent, indent, mark_x) = if ticks { (36.0, 36.0, 31.0) } else { (14.0, 24.0, 0.0) };
-        area.show_rows(ui, height, self.rows.len(), |ui, range| {
+        area.show_rows(ui, ROW, self.rows.len(), |ui, range| {
             for row in &self.rows[range] {
                 match row {
                     Row::Group { name, items, open } => {
@@ -232,7 +240,7 @@ impl Browser {
         });
     }
 
-    /// Up/down moves through the visible assets.
+    /// Up/down moves through the visible assets and stops at both ends.
     fn keyboard(&self, ui: &Ui) -> Option<usize> {
         if ui.ctx().egui_wants_keyboard_input() {
             return None;
@@ -246,7 +254,8 @@ impl Browser {
         let items: Vec<usize> =
             self.rows.iter().filter_map(|r| if let Row::Asset(i) = r { Some(*i) } else { None }).collect();
         let at = items.iter().position(|i| Some(*i) == self.selected).map_or(0, |p| p as i64 + delta);
-        items.get(at.clamp(0, items.len() as i64 - 1) as usize).copied()
+        let last = items.len().checked_sub(1)?;
+        items.get(at.clamp(0, last as i64) as usize).copied().filter(|i| Some(*i) != self.selected)
     }
 }
 
@@ -303,6 +312,37 @@ mod tests {
         assert_eq!(picked, [1, 2]);
         d.click(row(0), ui!());
         assert_eq!(names(&b, &assets), ["Pokémon", "Karten"]);
+    }
+
+    #[test]
+    fn arrow_keys_stop_at_the_ends() {
+        let assets = assets();
+        let mut b = Browser::new(&assets);
+        let mut d = Driver::new();
+        let mut key = |b: &mut Browser, k| {
+            let mut picked = None;
+            d.key(k, &mut |ui: &mut Ui| picked = picked.or(b.show(ui, &assets)));
+            picked
+        };
+        b.select(&assets, 2);
+        // Nothing is loaded again when the list does not go on.
+        assert_eq!(key(&mut b, Key::ArrowDown), None);
+        assert_eq!(key(&mut b, Key::ArrowUp), Some(1));
+        assert_eq!(key(&mut b, Key::ArrowUp), None);
+        // All groups folded
+        b.open.clear();
+        b.dirty = true;
+        assert_eq!(key(&mut b, Key::ArrowDown), None);
+        assert_eq!(key(&mut b, Key::ArrowDown), None);
+    }
+
+    #[test]
+    fn the_list_never_scrolls_past_its_end() {
+        assert_eq!(offset_to(0, 100, 520.0), 0.0);
+        assert_eq!(offset_to(50, 100, 520.0), 50.0 * ROW - 208.0);
+        assert_eq!(offset_to(99, 100, 520.0), 100.0 * ROW - 520.0);
+        // Everything fits
+        assert_eq!(offset_to(9, 10, 520.0), 0.0);
     }
 
     #[test]
