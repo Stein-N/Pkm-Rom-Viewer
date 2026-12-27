@@ -29,7 +29,11 @@ fn fnv_back(h: u64, b: u8) -> u64 {
     h.wrapping_mul(INVERSE) ^ b as u64
 }
 pub fn hash_path(s: &str) -> u64 {
-    s.bytes().fold(BASIS, fnv_step)
+    extend_hash(BASIS, s)
+}
+/// Hash of a longer path from the hash of its beginning
+pub fn extend_hash(hash: u64, s: &str) -> u64 {
+    s.bytes().fold(hash, fnv_step)
 }
 
 /// Legends: Z-A puts this in front of the names of most top folders. Paths go

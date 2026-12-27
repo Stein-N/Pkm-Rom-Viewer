@@ -164,3 +164,19 @@ pub fn clips(fs: &dyn Files, model: &Model, tables: &BTreeSet<String>, motions: 
     };
     found.par_iter().filter_map(load).collect()
 }
+
+/// Animations by path without extension, called after their file without `prefix`
+pub fn load_clips(fs: &dyn Files, model: &Model, paths: Vec<String>, prefix: &str) -> Vec<NamedClip> {
+    let load = |base: String| {
+        let get = |ext: &str| fs.read(&format!("{base}.{ext}")).ok();
+        let (bones, materials) = (get("tranm"), get("tracm"));
+        let clip = TrinityClip::load(bones.as_ref().map(|d| &d[..]), materials.as_ref().map(|d| &d[..])).ok()?;
+        let name = &base[dir_of(&base).len()..];
+        (clip.matches(model) > 0).then(|| NamedClip {
+            name: name.strip_prefix(prefix).unwrap_or(name).to_owned(),
+            kind: if bones.is_some() { "Skelett" } else { "Material" },
+            clip: Arc::new(clip),
+        })
+    };
+    paths.into_par_iter().filter_map(load).collect()
+}

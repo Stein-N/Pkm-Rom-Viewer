@@ -537,7 +537,9 @@ fn load_materials_sized(fs: &dyn Files, path: &str, limit: Option<u32>, skin: Op
         .into_par_iter()
         .map(|mut r| {
             let get = |n: &Option<String>| {
-                let data = fs.read(&join(&dir, n.as_ref()?)).ok()?;
+                let name = n.as_ref()?;
+                let print = look.printed(name).and_then(|p| fs.read(&join(&dir, &p)).ok());
+                let data = print.or_else(|| fs.read(&join(&dir, name)).ok())?;
                 match limit {
                     Some(l) => bntx::load_small(&data, l).ok(),
                     None => bntx::load(&data).ok()?.into_iter().next(),
@@ -618,6 +620,9 @@ fn parse_material(m: &Table, look: &Look) -> RawMaterial {
         let c = vec4(&format!("BaseColorLayer{}", i + 1)).unwrap_or([1.0; 4]);
         ([c[0], c[1], c[2]], float(&format!("LayerMaskScale{}", i + 1), 1.0))
     });
+    let mut layers: [([f32; 3], f32); 4] = layers;
+    let colors = [look.tint.skin].into_iter().chain(look.tint.layers);
+    layers.iter_mut().zip(colors).for_each(|(l, c)| l.0 = c.unwrap_or(l.0));
     let base = vec4("BaseColor").unwrap_or([1.0; 4]);
     let so = vec4("UVScaleOffset").unwrap_or([1.0, 1.0, 0.0, 0.0]);
     let layered = option("NumMaterialLayer").is_some_and(|n| n != "0" && n != "1");

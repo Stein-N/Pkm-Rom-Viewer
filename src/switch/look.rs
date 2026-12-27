@@ -16,6 +16,29 @@ pub struct Look {
     /// Whole numbers by material and parameter, usually places in a palette
     pub numbers: HashMap<(String, String), i32>,
     pub hidden: HashSet<String>,
+    pub tint: Tint,
+    /// Start of the texture names of another print, "p1_tps0004_03_upperbody"
+    pub print: Option<String>,
+}
+
+impl Look {
+    /// Name of a texture with the print of this look. Prints differ in the
+    /// number after the name of the garment.
+    pub fn printed(&self, texture: &str) -> Option<String> {
+        const GARMENT: usize = "p1_tps0004_".len();
+        let print = self.print.as_ref()?;
+        let fits = texture.get(..GARMENT) == print.get(..GARMENT) && texture.get(GARMENT + 2..)?.starts_with(print.get(GARMENT + 2..)?);
+        fits.then(|| format!("{print}{}", &texture[print.len()..]))
+    }
+}
+
+/// Colors that tables give to a person instead of the material file
+#[derive(Clone, Default, Debug, PartialEq)]
+pub struct Tint {
+    /// Color of the first layer, which is always the skin
+    pub skin: Option<[f32; 3]>,
+    /// Colors of the other layers
+    pub layers: [Option<[f32; 3]>; 3],
 }
 
 /// Switch and its position
@@ -55,4 +78,18 @@ pub fn read(data: &[u8], path: &str, name: &str, choices: &[Choice]) -> Result<L
         }
     }
     Ok(look)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn prints_replace_the_number_of_a_garment() {
+        let look = Look { print: Some("p1_tps0004_03_upperbody".into()), ..Look::default() };
+        assert_eq!(look.printed("p1_tps0004_00_upperbody_alb.bntx").as_deref(), Some("p1_tps0004_03_upperbody_alb.bntx"));
+        assert_eq!(look.printed("p1_tps0004_00_belt_alb.bntx"), None);
+        assert_eq!(look.printed("x.bntx"), None);
+        assert_eq!(Look::default().printed("p1_tps0004_00_upperbody_alb.bntx"), None);
+    }
 }

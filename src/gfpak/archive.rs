@@ -28,6 +28,13 @@ pub struct Entry {
     packed: usize,
 }
 
+impl Entry {
+    /// Length after unpacking
+    pub fn size(&self) -> usize {
+        self.size
+    }
+}
+
 impl Gfpak {
     pub fn open(path: &Path) -> Result<Self> {
         let file = File::open(path).with_context(|| path.display().to_string())?;

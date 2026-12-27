@@ -66,6 +66,15 @@ fn main() -> Result<()> {
                 println!("{i} {} {}", d.len(), String::from_utf8_lossy(&d[at.saturating_sub(40)..(at + 80).min(d.len())]).replace(|c: char| c.is_control(), "."));
             }
         }
+        // gfpak-split <archive> <folder> [size limit]: writes the files, named by number and path hash
+        "gfpak-split" => {
+            let g = pkm_rom_viewer::gfpak::archive::Gfpak::open(Path::new(arg(1)?))?;
+            std::fs::create_dir_all(arg(2)?)?;
+            for (i, e) in g.entries.iter().enumerate() {
+                let d = g.read(i)?;
+                if args.get(3).and_then(|n| n.parse().ok()).is_none_or(|n: usize| d.len() < n) { std::fs::write(Path::new(arg(2)?).join(format!("{i}_{:016x}", e.path)), d)?; }
+            }
+        }
         // gfpak-strings <archive>...: file names and other words with a dot or slash in the files
         "gfpak-strings" => {
             let mut found = std::collections::BTreeSet::new();
