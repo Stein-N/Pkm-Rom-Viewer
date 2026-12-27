@@ -12,15 +12,53 @@ Sounds aus eigenen Spiel-Dumps. Es läuft kein Browser und kein Webserver mit.
 | Switch | entpackter Spielordner mit `romfs/arc/data.trpfd` | Trinity-Modelle, BNTX-Texturen, Skelett- und Materialanimationen, Wwise-Sound |
 | Switch 2 (Pokopia) | entpackter Spielordner mit `base/romfs/motor_asset_re` | G1M-Modelle mit Skelett, G1T-Texturen und Menübilder |
 
-Getestet mit Pokémon Schwarz (DE), Pokémon Omega Rubin, Pokémon Karmesin 4.0.0
-und Pokopia. Andere NDS- und 3DS-Spiele mit denselben Formaten öffnen sich ebenfalls.
-Dort sortiert der Viewer nach dem Aufbau der Archive und den Namen im Spiel, das
-ist gröber und an keinem weiteren Spiel geprüft. Verschlüsselte ROMs und Container
-(auch NSP, XCI, NCA) liest das Programm nicht.
+Andere NDS- und 3DS-Spiele mit denselben Formaten öffnen sich ebenfalls. Dort sortiert
+der Viewer nach dem Aufbau der Archive und den Namen im Spiel, das ist gröber.
+
+Verschlüsselte ROMs und Container (auch NSP, XCI, NCA) liest das Programm nicht. 3DS-Dateien
+mit dem Zusatz `legit` oder `piratelegit` im Namen sind verschlüsselt. Die Startseite zeigt
+sie mit einem Schloss an und nennt den Ausweg: das Spiel noch einmal entschlüsselt auslesen.
+
+## Startseite
+
+Die Startseite zeigt alle Spiele mit Cover, nach Konsole getrennt und nach Erscheinungsjahr
+sortiert. Oben lassen sie sich durchsuchen und auf eine Konsole eingrenzen. „Spiel öffnen“
+nimmt auch Dateien und Ordner von anderen Orten. Ein Klick auf den Pokéball links oben führt
+jederzeit zurück, das geöffnete Spiel bleibt dabei geladen. Ein Klick auf seinen Namen
+daneben wechselt direkt zu einem anderen Spiel.
+
+Unter „Einstellungen“ stehen der Speicherort, die Schriftgröße, der Download von Pokémon
+Masters EX und die Verbindung für KI-Agenten.
+
+## KI-Agenten (MCP)
+
+Agenten wie Claude Code können die Spiele selbst durchsuchen, Modelle und Texturen als Bild
+ansehen und alles exportieren. Dafür startet der Agent den Viewer mit `--mcp`, ohne Fenster
+und ohne Server im Netzwerk. Den fertigen Befehl mit dem richtigen Pfad zeigt „Einstellungen“
+→ „KI-Agenten verbinden (MCP) …“, zum Beispiel:
+
+```powershell
+claude mcp add --scope user pkm-rom-viewer -- "C:\Pfad\Pkm-Rom-Viewer.exe" --mcp
+```
+
+| Werkzeug | Zweck |
+| --- | --- |
+| `list_games` | Spiele mit Konsole und ob sie lesbar sind |
+| `list_groups` | Kategorien eines Spiels mit Anzahl |
+| `search_assets` | Modelle, Texturen, Sounds und Karten nach Name, Pfad und Kategorie |
+| `asset_info` | Größe, Varianten, Texturen und Animationen eines Modells, Länge eines Sounds |
+| `preview_assets` | Bild eines Modells oder einer Textur, auf Wunsch in einer Animation, bis zu 25 auf einmal |
+| `export_assets` | Schreibt GLB, PNG und WAV und nennt die Pfade der Dateien |
+
+- Ohne Angabe landen die Dateien in `Export/<Spielname>`. Der Agent kann mit `folder` jeden
+  anderen Ordner nennen. Gleichnamige Dateien darin werden ersetzt.
+- `animations` begrenzt den Export auf bestimmte Animationen, das hält die Dateien klein.
+- Mehr als 200 Dateien auf einmal exportiert der Agent nur, wenn er `max` ausdrücklich erhöht.
+- Die Nummern (`id`) gelten, solange sich weder das Spiel noch die Version des Viewers ändert.
 
 ## Modelle aus Pokémon Masters EX
 
-„Pokémon Masters EX herunterladen …“ auf der Startseite oder im Spielmenü oben lädt
+Die Karte „Pokémon Masters EX“ auf der Startseite oder der Eintrag unter „Einstellungen“ lädt
 ein Fan-Paket mit rund 1.000 Modellen (1,1 GB). Das Paket gehört nicht zum
 Programm: Der Viewer holt es erst nach Rückfrage direkt aus dem öffentlichen
 MEGA-Ordner der Autoren. Danach öffnet es sich wie ein Spiel, mit Suche, Texturen
@@ -31,7 +69,7 @@ und GLB-Export.
 - **Unterbrechen:** Der Download lässt sich anhalten und später fortsetzen. Schon
   geladene Modelle lassen sich vorher ansehen. MEGA begrenzt kostenlose Downloads,
   dann geht es einige Stunden später weiter.
-- **Neue Modelle:** Ist das Paket vollständig, sucht derselbe Eintrag im Spielmenü nach
+- **Neue Modelle:** Ist das Paket vollständig, sucht derselbe Eintrag unter „Einstellungen“ nach
   Ergänzungen der Autoren.
 - **Varianten:** „Normal“ und „EX“ sind die beiden Farbversionen eines Outfits. Der
   Export mehrerer Modelle nimmt die normale, falls es sie gibt.
@@ -54,6 +92,17 @@ zeigen, zum Beispiel `rstr0012_00_fi (Troy, Champ)`. Die Zuordnung stammt aus de
 Trainertabellen des Spiels. Teilen sich mehrere Trainer ein Modell, steht dort
 nur die Klasse, etwa `(Käfersammler)`. Modelle ohne Eintrag in diesen Tabellen
 (viele Nebenfiguren, auch die Professoren in Karmesin) bleiben ohne Zusatz.
+
+## Diamant/Perl bis Schwarz 2/Weiß 2
+
+- **Sprites:** Kampfsprites, Formen, Icons, Items, Trainer und Fußabdrücke tragen ihre deutschen
+  Namen. Die Kampfsprites der vierten Generation speichert das Spiel verwürfelt, der Viewer
+  setzt sie zurück.
+- **HeartGold/SoulSilver und Schwarz 2/Weiß 2** nummerieren ihre Archive nur. Ihre Kategorien
+  stammen aus dem Vergleich mit Platin und Schwarz. Was es dort nicht gab, ist nach Augenschein
+  benannt, der Rest steht unter „Overlay · Weitere“.
+- **Reste aus Diamant/Perl**, die Platin und HeartGold/SoulSilver ungenutzt mitbringen, stehen in
+  eigenen Kategorien. Sounds erscheinen nur einmal.
 
 ## Modelle in Schwarz/Weiß
 
@@ -119,7 +168,8 @@ Das Kästchen vor einer Kategorie wählt alle ihre Texturen, einzelne lassen sic
 wie bei den Modellen dazu- oder abwählen. „… Texturen exportieren“ unter der
 Liste schreibt sie als PNG-Dateien in einen Ordner unter `Export`, bei mehreren
 Kategorien mit einem Ordner je Kategorie. Einträge mit mehr als zwei Bildern,
-etwa Menüs oder Kartensätze, bekommen einen eigenen Ordner.
+etwa Menüs oder Kartensätze, bekommen einen eigenen Ordner. Sounds lassen sich genauso
+anhaken und als WAV-Dateien exportieren.
 
 ## Starten
 
@@ -176,13 +226,13 @@ PkmViewer
   ROM. Für ein eigenes Bild die Datei in `Keyart` ersetzen.
 - Exporte landen ohne Rückfrage in `Export/<Spielname>`. Danach führt „Ordner öffnen“
   dorthin.
-- Der Export mehrerer Modelle, Texturen oder Karten nutzt vorhandene Ordner weiter:
+- Der Export mehrerer Modelle, Texturen, Sounds oder Karten nutzt vorhandene Ordner weiter:
   Gleichnamige Dateien werden ersetzt, alle anderen bleiben. Eigene Änderungen an
   exportierten Dateien deshalb unter anderem Namen speichern. Einzeln exportierte
   Dateien ersetzen nichts, gleichnamige bekommen eine Nummer.
-- „Speicherort ändern …“ im Spielmenü oben legt den Ordner an einem anderen Ort an.
+- „Speicherort ändern …“ unter „Einstellungen“ legt den Ordner an einem anderen Ort an.
   Vorhandene Dateien verschiebt der Viewer nicht.
-- Der gewählte Ort steht in `PkmViewer/settings.json` im Benutzerprofil, unter Windows
+- Der gewählte Ort und die Schriftgröße stehen in `PkmViewer/settings.json` im Benutzerprofil, unter Windows
   in `%APPDATA%`.
 
 ## Bedienung
@@ -202,12 +252,12 @@ speichern, Sounds als WAV.
 
 ## Weltansicht
 
-Der Reiter „Welt“ setzt bei Pokémon Schwarz/Weiß und Omega Rubin/Alpha Saphir
-die ganze Overworld aus ihren Kartenteilen zusammen, mit Gebäuden, Türen und
+Der Reiter „Welt“ setzt bei Pokémon Schwarz/Weiß, Schwarz 2/Weiß 2 und Omega Rubin/Alpha
+Saphir die ganze Overworld aus ihren Kartenteilen zusammen, mit Gebäuden, Türen und
 bewegtem Wasser, in Schwarz/Weiß auch mit den vier Jahreszeiten. Höhlen und
 Innenräume sind eigene Karten in derselben Liste. Bei Karmesin/Purpur zeigt er die
 offenen Welten Paldea, Kitakami und Blaubeer-Terrarium. Ein Klick auf einen Ort
-fliegt dorthin. Getestet mit Schwarz, Omega Rubin und Karmesin.
+fliegt dorthin. Getestet mit Schwarz, Weiß 2, Omega Rubin und Karmesin.
 
 | Aktion | Eingabe |
 | --- | --- |
@@ -335,13 +385,16 @@ git push origin 0.6.0
 
 ## Aufbau
 
-- `src/nds`: ROM-Dateisystem, Nitro-Formate, SDAT
+- `src/nds`: ROM-Dateisystem, Nitro-Formate, SDAT, Namen und Kategorien je Generation
 - `src/n3ds`: CIA und RomFS, GARC, BCH, Texture Combiner, Bewegungen, Sound
 - `src/cast.rs`: Namen der Charaktere
 - `src/sorting.rs`: Kategorien nach Namen, für Sounds, Attacken und unbekannte Spiele
 - `src/switch`: TRPFS-Archive, Trinity-Formate, BNTX, Wwise
 - `src/katana`: Pokopia mit Archiv, Objektdatenbanken, Texttabellen, G1M und G1T
-- `src/folders.rs`: Ordner für Spiele und Exporte
+- `src/games.rs`: erkennt Spiele an ihren Kopfdaten, für die Startseite
+- `src/folders.rs`: Ordner für Spiele und Exporte, Einstellungen
+- `src/mcp.rs`, `src/mcp/tools.rs`: Zugang für KI-Agenten
+- `src/icon.rs`, `build.rs`: Pokéball als Symbol des Programms und der Exe
 - `src/update.rs`: Suche nach neuen Versionen und Austausch der Exe
 - `src/masters`: Download des Modellpakets von MEGA, PMX-Modelle
 - `src/scene.rs`, `src/render.rs`: gemeinsames Modell und Renderer
