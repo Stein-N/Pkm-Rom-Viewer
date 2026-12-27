@@ -42,6 +42,61 @@ fn main() -> Result<()> {
                 println!("{i} {:016x} {:016x} {:016x} {:8} {head}", e.folder, e.name, e.path, d.len());
             }
         }
+        // unity <bundle or folder> [object id | class number | -] [longest list]: objects of Unity
+        // bundles as lines of JSON
+        "unity" => {
+            use pkm_rom_viewer::unity::{bundle::Bundle, serialized::Serialized};
+            let (root, longest) = (Path::new(arg(1)?), args.get(3).and_then(|s| s.parse().ok()).unwrap_or(8));
+            let wanted = args.get(2).and_then(|a| a.parse::<i64>().ok());
+            let mut files = vec![root.to_path_buf()];
+            while let Some(i) = files.iter().position(|p| p.is_dir()) {
+                let dir = files.swap_remove(i);
+                files.extend(std::fs::read_dir(dir)?.flatten().map(|e| e.path()));
+            }
+            files.sort();
+            let show = |p: &Path| -> Result<()> {
+                let b = Bundle::open(p)?;
+                let file = p.strip_prefix(root)?.display().to_string().replace('\\', "/");
+                for n in b.nodes.iter().filter(|n| !n.name.contains(".res")) {
+                    let s = Serialized::parse(b.read_all(n)?)?;
+                    if wanted.is_none() { println!("{}", serde_json::json!({"file": file, "node": n.name, "externals": s.externals})); }
+                    for o in s.objects.iter().filter(|o| wanted.is_none_or(|w| w == o.id || w == o.class as i64)) {
+                        let v = s.read(o)?;
+                        let v = if wanted.is_some() { v.json(longest) } else { v.get("m_Name").json(0) };
+                        println!("{}", serde_json::json!({"file": file, "id": o.id.to_string(), "class": o.class, "v": v}));
+                    }
+                }
+                Ok(())
+            };
+            for p in files { if let Err(e) = show(&p) { println!("ERR {}: {e:#}", p.display()); } }
+        }
+        // unity-survey <folder>: content of all Unity bundles in short
+        "unity-survey" => {
+            use pkm_rom_viewer::unity::{bundle::Bundle, serialized::Serialized};
+            use rayon::prelude::*;
+            let mut stack = vec![Path::new(arg(1)?).to_path_buf()];
+            let mut files = Vec::new();
+            while let Some(d) = stack.pop() {
+                for e in std::fs::read_dir(d)?.flatten() { if e.path().is_dir() { stack.push(e.path()) } else { files.push(e.path()) } }
+            }
+            files.sort();
+            let line = |p: &std::path::PathBuf| -> Result<String> {
+                let b = Bundle::open(p)?;
+                let mut out = String::new();
+                for n in b.nodes.iter().filter(|n| !n.name.contains(".res")) {
+                    let s = Serialized::parse(b.read_all(n)?)?;
+                    let mut classes = std::collections::BTreeMap::<i32, usize>::new();
+                    s.objects.iter().for_each(|o| *classes.entry(o.class).or_default() += 1);
+                    let v = s.of_class(142).next().map(|o| s.read(o)).transpose()?.unwrap_or(pkm_rom_viewer::unity::value::Value::Int(0));
+                    let list: Vec<_> = v.get("m_Container").pairs().map(|p| p.0.text().to_owned()).collect();
+                    out += &format!("{} {classes:?} {} {:?} deps {}", n.name, list.len(), &list[..list.len().min(5)], v.get("m_Dependencies").list().len());
+                }
+                Ok(out)
+            };
+            for (p, l) in files.par_iter().map(|p| (p, line(p))).collect::<Vec<_>>() {
+                println!("{}\t{}", p.strip_prefix(arg(1)?)?.display().to_string().replace('\\', "/"), l.unwrap_or_else(|e| format!("ERR {e:#}")));
+            }
+        }
         "tr-dump" => {
             let fs = Trpfs::open(Path::new(arg(1)?))?;
             // A path or "#<hash>"
