@@ -2320,6 +2320,7 @@ dependencies = [
  "bcdec_rs",
  "bytemuck",
  "eframe",
+ "flate2",
  "glam",
  "gltf",
  "image",

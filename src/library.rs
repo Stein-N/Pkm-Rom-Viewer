@@ -1,6 +1,8 @@
 //! Common interface to the assets of an opened game.
 
 use crate::audio::Sound;
+use crate::katana::archive::Archive;
+use crate::katana::source::KatanaSource;
 use crate::masters::source::{self as masters, PackSource};
 use crate::n3ds::source::N3dsSource;
 use crate::nds::source::NdsSource;
@@ -59,6 +61,9 @@ pub fn open(path: &Path) -> Result<Box<dyn Source>> {
         if masters::is_pack(path) {
             return Ok(Box::new(PackSource::open(path)?));
         }
+        if Archive::find(path).is_some() {
+            return Ok(Box::new(KatanaSource::open(path)?));
+        }
         return Ok(Box::new(SwitchSource::open(path)?));
     }
     match path.extension().and_then(|e| e.to_str()).map(str::to_lowercase).as_deref() {
@@ -99,7 +104,7 @@ pub fn discover(dir: &Path) -> Vec<PathBuf> {
             continue;
         }
         // One level deeper there would be a folder per model.
-        if masters::is_pack(&d) {
+        if masters::is_pack(&d) || Archive::find(&d).is_some() {
             found.push(d);
             continue;
         }
@@ -128,13 +133,13 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         let files = [
             "nds/a.nds", "3ds/sub/b.CIA", "switch/Game/romfs/arc/data.trpfd", "mobile/Pack/89 N/N.pmx",
-            "mobile/Pack/89 N/tex/x.nds", "nds/notes.txt",
+            "mobile/Pack/89 N/tex/x.nds", "nds/notes.txt", "switch/Pokopia/base/romfs/motor_asset_re/KIDS/root.rdb",
         ];
         for f in files {
             std::fs::create_dir_all(dir.join(f).parent().unwrap()).unwrap();
             std::fs::write(dir.join(f), "").unwrap();
         }
-        assert_eq!(discover(&dir), ["3ds/sub/b.CIA", "mobile/Pack", "nds/a.nds", "switch/Game"].map(|p| dir.join(p)));
+        assert_eq!(discover(&dir), ["3ds/sub/b.CIA", "mobile/Pack", "nds/a.nds", "switch/Game", "switch/Pokopia"].map(|p| dir.join(p)));
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

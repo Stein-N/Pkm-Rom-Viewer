@@ -17,14 +17,30 @@ pub fn load(d: &[u8]) -> Result<Vec<Texture>> {
 /// their blue channel, which the game computes, back.
 pub fn load_visible(d: &[u8]) -> Result<Vec<Texture>> {
     let mut list = load(d)?;
-    for t in list.iter_mut().filter(|t| t.format == "BC5" && !t.name.ends_with("_flw")) {
-        for p in t.rgba.as_chunks_mut::<4>().0 {
-            let [x, y] = [p[0], p[1]].map(|v| v as f32 / 127.5 - 1.0);
-            let z = (1.0 - x * x - y * y).max(0.0).sqrt();
-            (p[2], p[3]) = ((z * 127.5 + 127.5) as u8, 255);
-        }
-    }
+    list.iter_mut().filter(|t| t.format == "BC5" && !t.name.ends_with("_flw")).for_each(complete_normals);
     Ok(list)
+}
+
+/// Computes the blue channel of a normal map from the other two.
+pub fn complete_normals(t: &mut Texture) {
+    for p in t.rgba.as_chunks_mut::<4>().0 {
+        let [x, y] = [p[0], p[1]].map(|v| v as f32 / 127.5 - 1.0);
+        let z = (1.0 - x * x - y * y).max(0.0).sqrt();
+        (p[2], p[3]) = ((z * 127.5 + 127.5) as u8, 255);
+    }
+}
+
+/// A picture from another container in the arrangement of the Switch 2. Its
+/// height decides on the size of the blocks.
+pub fn from_blocks(name: String, [width, height]: [u32; 2], format: u32, src: &[u8]) -> Result<Texture> {
+    if width == 0 || height == 0 || width > 16384 || height > 16384 {
+        bail!("{name}: implausible size {width}x{height}");
+    }
+    let f = Format::from_id(format).with_context(|| format!("{name}: format {format:#x}"))?;
+    let (bw, bh) = (width.div_ceil(f.bw) as usize, height.div_ceil(f.bh) as usize);
+    src.sub(0, bw * bh * f.bpb)?;
+    let data = deswizzle(src, bw, bh, f.bpb, 16, true);
+    decode(Raw { name, width, height, format, data, swizzle: [2, 3, 4, 5] })
 }
 
 /// A texture before decoding, in rows of pixels or compression blocks.
@@ -100,7 +116,7 @@ fn read(d: &[u8], o: usize, level: u32, layer: u32) -> Result<Raw> {
     let data = if linear {
         src.sub(0, bw * bh * f.bpb)?.to_vec()
     } else {
-        deswizzle(src, bw, bh, f.bpb, block_height)
+        deswizzle(src, bw, bh, f.bpb, block_height, false)
     };
     Ok(Raw { name, width, height, format: format >> 8, data, swizzle })
 }
@@ -132,8 +148,16 @@ fn apply_swizzle(rgba: &mut [u8], sel: &[u8]) {
     }
 }
 
+/// Places of a byte column and a row inside a GOB of 64 bytes by 8 rows. The
+/// Switch 2 arranges them differently.
+fn in_gob(x: usize, y: usize, second: bool) -> usize {
+    let bit = |v: usize, from: u32, to: u32| (v >> from & 1) << to;
+    let row = if second { bit(y, 0, 4) + bit(y, 1, 5) + bit(x, 4, 6) + bit(y, 2, 7) } else { bit(y, 0, 4) + bit(x, 4, 5) + bit(y, 1, 6) + bit(y, 2, 7) };
+    x % 16 + row + bit(x, 5, 8)
+}
+
 /// Block-linear to linear, in units of compression blocks.
-fn deswizzle(src: &[u8], w: usize, h: usize, bpb: usize, block_height: usize) -> Vec<u8> {
+fn deswizzle(src: &[u8], w: usize, h: usize, bpb: usize, block_height: usize, second: bool) -> Vec<u8> {
     let gobs_x = (w * bpb).div_ceil(64);
     // Small textures use fewer GOBs per block than the header states.
     let mut bh = block_height;
@@ -145,13 +169,7 @@ fn deswizzle(src: &[u8], w: usize, h: usize, bpb: usize, block_height: usize) ->
         let block = (y / (8 * bh)) * gobs_x * 512 * bh + (y % (8 * bh)) / 8 * 512;
         for x in 0..w {
             let xb = x * bpb;
-            let gob = block + (xb / 64) * 512 * bh;
-            let at = gob
-                + ((xb % 64) / 32) * 256
-                + ((y % 8) / 2) * 64
-                + ((xb % 32) / 16) * 32
-                + (y % 2) * 16
-                + xb % 16;
+            let at = block + (xb / 64) * 512 * bh + in_gob(xb, y, second);
             let to = (y * w + x) * bpb;
             if let Some(s) = src.get(at..at + bpb) {
                 out[to..to + bpb].copy_from_slice(s);

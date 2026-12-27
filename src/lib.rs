@@ -4,6 +4,7 @@ pub mod bytes;
 pub mod cast;
 pub mod export;
 pub mod folders;
+pub mod katana;
 pub mod keyart;
 pub mod library;
 pub mod masters;

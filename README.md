@@ -10,9 +10,10 @@ Sounds aus eigenen Spiel-Dumps. Es läuft kein Browser und kein Webserver mit.
 | Nintendo DS | `.nds` | Nitro-3D-Modelle, Texturen, 5 Animationstypen, 2D-Grafiken, SDAT-Sound |
 | Nintendo 3DS | entschlüsselte `.cia`, `.3ds`, `.cci`, `.cxi` | BCH-Modelle, PICA-Texturen, CLIM-Menübilder, Skelett-, Material- und Sichtbarkeitsanimationen, CSTM-, CWAV- und CSAR-Sound |
 | Switch | entpackter Spielordner mit `romfs/arc/data.trpfd` | Trinity-Modelle, BNTX-Texturen, Skelett- und Materialanimationen, Wwise-Sound |
+| Switch 2 (Pokopia) | entpackter Spielordner mit `base/romfs/motor_asset_re` | G1M-Modelle mit Skelett, G1T-Texturen und Menübilder |
 
-Getestet mit Pokémon Schwarz (DE), Pokémon Omega Rubin und Pokémon Karmesin
-4.0.0. Andere NDS- und 3DS-Spiele mit denselben Formaten öffnen sich ebenfalls.
+Getestet mit Pokémon Schwarz (DE), Pokémon Omega Rubin, Pokémon Karmesin 4.0.0
+und Pokopia. Andere NDS- und 3DS-Spiele mit denselben Formaten öffnen sich ebenfalls.
 Dort sortiert der Viewer nach dem Aufbau der Archive und den Namen im Spiel, das
 ist gröber und an keinem weiteren Spiel geprüft. Verschlüsselte ROMs und Container
 (auch NSP, XCI, NCA) liest das Programm nicht.
@@ -82,6 +83,13 @@ steht am Ende unter „Weitere“.
 - Omega Rubin: Die Namen der Sound-Effekte stammen aus dem Soundarchiv des Spiels.
 - Karmesin: Welches Pokémon ein Modell zeigt, steht im Katalog des Spiels. Die
   Nummer im Dateinamen (`pm0720`) ist nicht die Pokédex-Nummer.
+- Pokopia: Pokémon tragen ihre deutschen Namen, Möbel und Bauteile nur, wenn das
+  Spiel sie genauso nennt wie ein Item. Sonst steht dort der interne Name in
+  japanischer Umschrift. Zu rund 1400 Modellen nennt das Spiel keinen Namen. Bei
+  ihnen steht, mit welchem benannten Modell sie sich Texturen teilen.
+- Pokopia: Augen, Münder, Flügel und Ähnliches gibt es oft in mehreren
+  Fassungen. Der Viewer zeigt die übliche, die anderen stehen in der Auswahl der
+  Varianten.
 
 ## Texturen
 
@@ -100,6 +108,8 @@ Grafik zuordnet.
   weit abgedunkelt, dass ihre Abstufungen sichtbar sind.
 - Karmesin: Items ohne eigenes Bild stehen unter „Items · Nicht im Spiel“. Das
   graue Pokéball-Zeichen ist der Platzhalter des Spiels.
+- Pokopia: Die Bilder der Items haben nur Nummern, die nicht zu den Nummern der
+  Item-Namen passen.
 - „Geglättet“ schaltet zwischen weichen Übergängen und harten Pixeln um.
 - Texturen ohne jede Deckkraft zeigt der Viewer deckend und weist darauf hin.
 
@@ -295,6 +305,8 @@ Auswahl der Variante wechselt zwischen zwei Frisuren mit passender Uniform.
 
 - Switch-Materialien sind angenähert. Spezialeffekte wie Feuer, Wasser und
   Augenglanz sehen im Spiel anders aus.
+- Pokopia: Animationen, Sounds und Karten werden noch nicht gelesen. Die Pokémon
+  stehen deshalb in der Grundhaltung, in der ihre Modelle gebaut sind.
 - 3DS-Materialien werden bei gleichmäßigem Licht in eine Textur gerechnet.
   Glanz, Randlicht und Spiegelungen fehlen.
 - 3DS-Dateien im Format CGFX (viele Attacken-Effekte) werden nicht gelesen.
@@ -328,6 +340,7 @@ git push origin 0.6.0
 - `src/cast.rs`: Namen der Charaktere
 - `src/sorting.rs`: Kategorien nach Namen, für Sounds, Attacken und unbekannte Spiele
 - `src/switch`: TRPFS-Archive, Trinity-Formate, BNTX, Wwise
+- `src/katana`: Pokopia mit Archiv, Objektdatenbanken, Texttabellen, G1M und G1T
 - `src/folders.rs`: Ordner für Spiele und Exporte
 - `src/update.rs`: Suche nach neuen Versionen und Austausch der Exe
 - `src/masters`: Download des Modellpakets von MEGA, PMX-Modelle
