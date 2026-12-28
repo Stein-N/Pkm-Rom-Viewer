@@ -85,6 +85,13 @@ fn height(map: &Value, x: f32, y: f32) -> f32 {
     number(h).or_else(|| number(&h[y as usize][x as usize])).unwrap_or(0.0)
 }
 
+/// Height of the thing on a map in meters that is nearest to a place
+fn height_near(map: &Value, x: f32, z: f32) -> Option<f32> {
+    let things = LAYERS.iter().flat_map(|l| map[l.0].as_array().into_iter().flatten()).filter_map(position);
+    let away = |p: &[f32; 3]| (p[0] - x).hypot(p[2] - z);
+    things.min_by(|a, b| away(a).total_cmp(&away(b))).map(|p| p[1])
+}
+
 impl Default for Marks {
     fn default() -> Self {
         Self { base: None, maps: Vec::new(), points: Vec::new(), shapes: None, reading: None, layers: [false; LAYERS.len()], collision: false, matrix: None, spots: Vec::new(), chosen: None, focus: None, target: None }
@@ -141,7 +148,7 @@ impl Marks {
     pub fn visit(&mut self, d: &Dataset, map: &str, x: f32, y: f32, ground: &dyn Fn(f32, f32) -> Option<f32>) -> Option<Vec3> {
         let v = &d.get(map)?.value;
         if in_meters(v) {
-            let at = Vec3::new(x, ground(x, y).unwrap_or(0.0), y);
+            let at = Vec3::new(x, ground(x, y).or_else(|| height_near(v, x, y)).unwrap_or(0.0), y);
             (self.chosen, self.target, self.focus) = (Some(map.to_owned()), Some(at), None);
             return Some(at);
         }

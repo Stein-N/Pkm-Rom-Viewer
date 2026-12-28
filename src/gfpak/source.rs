@@ -4,7 +4,7 @@ use super::events;
 use super::files::{Files, Pak};
 use super::gfbanm::{self, GfClip};
 use super::names::{self, Names};
-use super::{gfbmdl, sarc, wave};
+use super::{gfbmdl, sarc, wave, world};
 use crate::audio::Sound;
 use crate::library::{Asset, Kind, LoadedModel, Source};
 use crate::scene::{Clip, Model, NamedClip, Texture};
@@ -17,6 +17,8 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 use crate::gamedata::Dataset;
+use crate::topview;
+use crate::world::{Collision, World};
 
 /// Archives without models or pictures: effects, shaders and animations. The
 /// second set of people is the same with fewer details.
@@ -75,6 +77,7 @@ pub struct GfpakSource {
     /// The first folder `romfs`, without extensions
     root: PathBuf,
     data: OnceLock<Arc<Dataset>>,
+    areas: Vec<world::Area>,
 }
 
 fn file_stem(path: &str) -> &str {
@@ -118,11 +121,51 @@ impl GfpakSource {
             (audio, events)
         });
         let (audio, events) = audio;
-        let mut out = Self { title, files, assets: Vec::new(), items: HashMap::new(), audio, root: romfs, data: OnceLock::new() };
+        let mut out = Self { title, files, assets: Vec::new(), items: HashMap::new(), audio, root: romfs, data: OnceLock::new(), areas: Vec::new() };
         out.add_models(&names, &pokemon, &found);
         out.add_textures(&names, &found);
         out.add_sounds(&names, &events);
+        out.add_worlds(&romfs_names(&out.root));
         Ok(out)
+    }
+
+    /// Areas, called like the zones on them
+    fn add_worlds(&mut self, texts: &HashMap<String, String>) {
+        let labels: HashMap<u64, &String> = texts.iter().map(|(l, n)| (hash_path(l), n)).collect();
+        self.areas = world::areas(&self.files);
+        for area in &self.areas {
+            let mut names: Vec<&str> = Vec::new();
+            for n in area.zones.iter().filter_map(|z| labels.get(&z.label)) {
+                if !names.contains(&n.as_str()) {
+                    names.push(n);
+                }
+            }
+            let more = if names.len() > 3 { " …" } else { "" };
+            let name = if names.is_empty() { area.name.clone() } else { format!("{}{more} · {}", names[..names.len().min(3)].join(", "), area.name) };
+            let group = if area.is_room() { "Innenräume" } else if area.is_battle() { "Kampfhintergründe" } else { "Overworld" };
+            self.assets.push(Asset { kind: Kind::World, group: group.into(), name: name.clone(), path: format!("area/{}", area.name) });
+            // The same seen from above
+            if let Some(path) = area.map() {
+                self.assets.push(Asset { kind: Kind::Texture, group: "Karten · Draufsicht".into(), name, path });
+            }
+        }
+    }
+
+    fn area(&self, asset: usize) -> Result<(&Asset, &world::Area)> {
+        let a = self.assets.get(asset).context("asset")?;
+        let name = a.path.strip_prefix("area/").context("not a world")?;
+        Ok((a, self.areas.iter().find(|x| x.name == name).context("no such area")?))
+    }
+
+    /// An area as large as the bounds of its record, seen from above
+    fn picture(&self, path: &str) -> Result<Texture> {
+        let data = self.data().context("no data")?;
+        let bounds = &data.get(path).context("no such map")?.value["bounds"];
+        let area = self.areas.iter().find(|a| a.map().as_deref() == Some(path)).context("no such area")?;
+        let world = world::load(&self.files, area, &|_| None, &|p| self.model(p, None))?;
+        let mut picture = topview::of_world(&world, bounds)?;
+        picture.name = path.trim_start_matches("map/").to_owned();
+        Ok(picture)
     }
 
     fn add_models(&mut self, names: &Names, pokemon: &[(String, String, names::Species)], found: &[Found]) {
@@ -477,6 +520,14 @@ fn events(files: &Files, dir: &Path, audio: &wwise::Banks, species: usize) -> Ha
     events::streams(audio.files().map(|f| f.1), &names)
 }
 
+/// Names of places by their labels
+fn romfs_names(root: &Path) -> HashMap<String, String> {
+    let get = |ext: &str| std::fs::read(root.join(format!("bin/message/German/script/place_name.{ext}"))).ok();
+    let labels = get("tbl").and_then(|d| crate::text::labels(&d).ok()).unwrap_or_default();
+    let lines = get("dat").and_then(|d| crate::text::lines(&d).ok()).unwrap_or_default();
+    labels.into_iter().zip(lines).filter(|(_, l)| crate::cast::readable(l)).collect()
+}
+
 impl Source for GfpakSource {
     fn unit(&self) -> f32 {
         0.01
@@ -509,16 +560,31 @@ impl Source for GfpakSource {
         Ok(LoadedModel { model, clips, variants })
     }
 
+    fn load_world(&self, asset: usize, _: usize) -> Result<World> {
+        let (a, area) = self.area(asset)?;
+        let names: HashMap<u64, String> = romfs_names(&self.root).into_iter().map(|(l, n)| (hash_path(&l), n)).collect();
+        let mut world = world::load(&self.files, area, &|h| names.get(&h).cloned(), &|p| self.model(p, None))?;
+        world.name = a.name.clone();
+        Ok(world)
+    }
+
+    fn load_collision(&self, asset: usize) -> Result<Collision> {
+        Ok(self.area(asset)?.1.collision(&self.files))
+    }
+
     fn has_data(&self) -> bool {
         self.files.contains("bin/pml/personal/personal_total.bin")
     }
 
     fn data(&self) -> Option<Arc<Dataset>> {
-        self.has_data().then(|| self.data.get_or_init(|| Arc::new(crate::switch::data::read_galar(&self.files, &self.root, &self.assets))).clone())
+        self.has_data().then(|| self.data.get_or_init(|| Arc::new(crate::switch::data::read_galar(&self.files, &self.root, &self.assets, &self.areas))).clone())
     }
 
     fn load_textures(&self, asset: usize) -> Result<Vec<Texture>> {
         let path = &self.assets.get(asset).context("asset")?.path;
+        if path.starts_with("map/") {
+            return Ok(vec![self.picture(path)?]);
+        }
         if let Some((layout, name)) = path.split_once(".arc#") {
             let mut list = sarc::textures(&self.files.read(&format!("{layout}.arc"))?)?;
             list.retain(|t| t.name == name);

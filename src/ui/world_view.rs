@@ -287,7 +287,7 @@ impl WorldView {
         let jump = c.flight.is_none() || matches!(to, Arrival::Thing(..));
         let flight = c.flight.get_or_insert_with(|| Flight::new(&c.world, aspect));
         // Rooms are smaller than the surroundings of a place outside.
-        let radius = match (c.world.map.is_some(), c.world.terrain.tiles.is_empty()) {
+        let radius = match (c.world.map.is_some(), c.world.terrain.tiles.is_empty() && c.world.focus.is_none()) {
             (true, true) => 5.0,
             (true, false) => 25.0,
             _ => 150.0,
@@ -304,9 +304,10 @@ impl WorldView {
                 let e = what.split_once('/').and_then(|(key, n)| k.data.get(&map)?.value[key].get(n.parse::<usize>().ok()?));
                 let field = |key: &str| e.and_then(|e| e[key].as_f64()).map_or(16.0, |v| v as f32);
                 let place = e.and_then(position).map(|p| (p[0], p[2]));
-                // Without anything special the middle of the area
+                // Without anything special one of the first things, or the middle of the area
+                let thing = || k.data.get(&map).and_then(|r| ["warps", "people"].iter().find_map(|l| position(&r.value[*l][0]))).map(|p| (p[0], p[2]));
                 let middle = || k.data.get(&map).and_then(|r| extent(&r.value)).map(|r| (r.center().x, r.center().y));
-                let (x, y) = place.or_else(middle).unwrap_or((field("x"), field("y")));
+                let (x, y) = place.or_else(thing).or_else(middle).unwrap_or((field("x"), field("y")));
                 let Some(at) = self.marks.visit(k.data, &map, x, y, &ground) else { return };
                 flight.visit(&near(at), &c.world.terrain);
                 self.marks.select(&map, &what);

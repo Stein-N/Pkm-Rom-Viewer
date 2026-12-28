@@ -148,6 +148,14 @@ impl Source {
 }
 
 /// Loads a model. `texture` finds the textures by name.
+/// Whether nothing of a model is meant to be seen, like the reach of a light
+pub fn is_helper(d: &[u8]) -> bool {
+    let Ok(root) = flat::root(d) else { return true };
+    let names: Vec<&str> = root.vec(2).strs().collect();
+    let list: Vec<Surface> = root.vec(6).tables().map(|m| surface(&m, &names)).collect();
+    list.iter().all(|s| paint::is_hidden(s, &list))
+}
+
 pub fn load(name: &str, data: &[u8], texture: &(dyn Fn(&str) -> Option<Texture> + Sync)) -> Result<Model> {
     let root = flat::root(data)?;
     let mut skel = Skeleton::read(root.vec(9))?;

@@ -215,17 +215,23 @@ pub fn layers(s: &Surface, all: &[Surface], found: &HashMap<&str, Texture>) -> V
     if let Some(slot) = s.slot(&["Mask0Texture"]) {
         return vec![flame(s, slot, all, found)];
     }
-    if let Some(l) = hidden(s) {
+    if let Some(l) = hidden(s, all) {
         return vec![l];
     }
     if s.slot(&["Col0Tex", "L0ColTex"]).is_some() { vec![figure(s, found)] } else { plain(s, found) }
 }
 
 /// Geometry that is not meant to be seen, such as casters of shadows
-fn hidden(s: &Surface) -> Option<Layer> {
+pub fn is_hidden(s: &Surface, all: &[Surface]) -> bool {
     // The inside of a flame is a surface that only shows through its mask.
     let helper = ["ShadowOnly", "LocalLight", "FireCore"].iter().any(|n| s.shader.contains(n)) || s.on("SkipMainRendering");
-    helper.then(|| Layer {
+    // Plants have a flat picture for the distance beside their real shape.
+    let far = |s: &Surface| s.shader.contains("Billboard");
+    helper || far(s) && !all.iter().all(far)
+}
+
+fn hidden(s: &Surface, all: &[Surface]) -> Option<Layer> {
+    is_hidden(s, all).then(|| Layer {
         material: Material { name: s.name.to_owned(), hidden: true, ..Default::default() },
         textures: Vec::new(),
         uv: 0,

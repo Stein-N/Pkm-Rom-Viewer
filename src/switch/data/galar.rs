@@ -9,8 +9,11 @@ use crate::bytes::Bytes;
 use crate::cast::readable;
 use crate::gamedata::{Dataset, Users};
 use crate::gfpak::files::Files;
+use crate::gfpak::world::{Area, extent};
 use crate::switch::flat::{self, Table};
 use crate::switch::trpfs::hash_path;
+use glam::Vec3;
+use rayon::prelude::*;
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
@@ -24,9 +27,9 @@ const CATEGORIES: [&str; 3] = ["status", "physical", "special"];
 /// Order of the tables for each area. The first nine are the weather, the
 /// last two have places of their own.
 const WEATHER: [&str; 9] = ["clear", "overcast", "rain", "thunderstorm", "harsh_sun", "snow", "blizzard", "sandstorm", "fog"];
-const GROWTH: [&str; 6] = ["medium_fast", "erratic", "fluctuating", "medium_slow", "fast", "slow"];
-const EGG_GROUPS: [&str; 16] = [
-    "", "monster", "water_1", "bug", "flying", "field", "fairy", "grass", "humanshape", "water_3", "mineral", "indeterminate", "water_2", "ditto", "dragon", "undiscovered",
+/// What a move does or allows, in the order of the columns
+const FLAGS: [&str; 17] = [
+    "contact", "charge", "recharge", "protect", "magic_coat", "snatch", "mirror_move", "punch", "sound", "gravity", "defrost", "distance", "heal", "ignores_substitute", "", "", "dance",
 ];
 
 /// Names with their checksums
@@ -113,7 +116,7 @@ impl Reader<'_> {
 
 /// Lists hold objects within another table. Either that one has their values
 /// and they are three levels deep, or it only wraps them.
-fn unwrapped<'a>(t: Table<'a>, is_deep: bool) -> Option<(Table<'a>, Table<'a>)> {
+pub fn unwrapped<'a>(t: Table<'a>, is_deep: bool) -> Option<(Table<'a>, Table<'a>)> {
     let first = t.table(0)?;
     if is_deep { Some((t, first.table(0)?.table(0)?)) } else { Some((first, first.table(0)?)) }
 }
@@ -175,8 +178,28 @@ fn moves(r: &Reader, texts: &Texts, out: &mut Dataset) {
         let mut v = json!({
             "number": i, "in_game": small(&t, 2) != 0, "type": type_id(t.u8(3, 0)), "category": CATEGORIES.get(small(&t, 5) as usize),
             "power": small(&t, 6), "accuracy": if (1..=100).contains(&accuracy) { json!(accuracy) } else { Value::Null }, "pp": small(&t, 8), "priority": t.u8(9, 0) as i8,
-            "effect_chance": small(&t, 13), "description": described.get(i),
+            "target": tables::TARGETS.get(small(&t, 22) as usize), "effect": short(&t, 19), "description": described.get(i),
         });
+        let changes: Vec<Value> = (0..3).filter(|k| small(&t, 23 + k) != 0).map(|k| {
+            let chance = small(&t, 29 + k);
+            json!({"stat": tables::CHANGED.get(small(&t, 23 + k) as usize), "stages": t.u8(26 + k, 0) as i8, "chance": if chance == 0 { 100 } else { chance }})
+        }).collect();
+        let flags: Vec<&str> = FLAGS.iter().enumerate().filter(|(k, _)| small(&t, 33 + k) != 0).map(|f| *f.1).filter(|n| !n.is_empty()).collect();
+        (v["stat_changes"], v["flags"]) = (json!(changes), json!(flags));
+        if small(&t, 10) > 0 {
+            v["hits"] = json!([small(&t, 11), small(&t, 10)]);
+        }
+        let condition = short(&t, 12) as u16;
+        if condition != 0 {
+            v["condition"] = tables::CONDITIONS.iter().find(|c| c.0 == condition).map_or(json!(condition), |c| json!(c.1));
+            v["effect_chance"] = json!(small(&t, 13));
+        }
+        for (k, name) in [(17, "critical_stage"), (18, "flinch_chance"), (20, "drain_percent"), (21, "heal_percent")] {
+            let n = t.u8(k, 0) as i8;
+            if n != 0 {
+                v[name] = json!(n);
+            }
+        }
         if small(&t, 32) > 1 {
             v["max_move_power"] = json!(small(&t, 32));
         }
@@ -194,6 +217,10 @@ fn pokemon(r: &Reader, texts: &Texts, icon: &dyn Fn(usize, usize) -> Option<Stri
     let one = |row: usize, species: usize, form: usize| -> Option<Value> {
         let d = values.get(row * VALUES..(row + 1) * VALUES)?;
         let word = |at: usize| u16::from_le_bytes([d[at], d[at + 1]]);
+        // The game only has a name for some Pokémon. Zeros are no values.
+        if d[..6] == [0; 6] {
+            return Some(json!({"in_game": false}));
+        }
         let [hp, attack, defense, speed, special_attack, special_defense] = std::array::from_fn(|i| i64::from(d[i]));
         let bit = |at: usize, n: usize| d[at + n / 8] >> (n % 8) & 1 != 0;
         let mut kinds = vec![type_id(d[6]), type_id(d[7])];
@@ -221,7 +248,9 @@ fn pokemon(r: &Reader, texts: &Texts, icon: &dyn Fn(usize, usize) -> Option<Stri
         let evolutions: Vec<Value> = file.as_chunks::<8>().0.iter().filter(|e| e[0] != 0).map(|e| {
             let word = |at: usize| i64::from(u16::from_le_bytes([e[at], e[at + 1]]));
             let mut v = tables::evolution(word(0), word(2), &r.index);
-            if e[7] > 0 {
+            // Trades and items have a level in the file as well, which plays no part.
+            let method = v["method"].as_str().unwrap_or_default();
+            if e[7] > 0 && !method.contains("trade") && !method.contains("item") {
                 v["level"] = json!(e[7]);
             }
             v["to"] = json!(format!("pokemon/{}", word(4)));
@@ -243,12 +272,12 @@ fn pokemon(r: &Reader, texts: &Texts, icon: &dyn Fn(usize, usize) -> Option<Stri
         let entry = |file: &str| texts.entries(file).find(|(l, _)| l.ends_with(&format!("_{species:03}_{form:03}"))).map(|e| e.1).filter(|t| !t.trim().is_empty());
         let mut v = json!({
             "stats": stats([hp, attack, defense, special_attack, special_defense, speed], true), "types": kinds, "abilities": abilities, "hidden_ability": ability_id(word(0x1C)),
-            "catch_rate": d[8], "effort": evs, "female_percent": female, "hatch_cycles": d[0x13], "friendship": d[0x14], "growth": GROWTH.get(d[0x15] as usize),
+            "catch_rate": d[8], "effort": evs, "female_percent": female, "hatch_cycles": d[0x13], "friendship": d[0x14], "growth": tables::GROWTH.get(d[0x15] as usize),
             "experience": word(0x22), "height_m": f64::from(word(0x24)) / 100.0, "weight_kg": f64::from(word(0x26)) / 10.0,
             "level_moves": level_moves, "machine_moves": taught, "egg_moves": egg_moves, "held_items": held, "evolutions": evolutions, "dex_numbers": dex,
             "category": texts.name(&category), "form_name": if form > 0 { json!(texts.name(&form_name)) } else { Value::Null }, "icon": icon(species, form), "in_game": d[0x21] & 0x40 != 0,
         });
-        let mut groups: Vec<&str> = [d[0x16], d[0x17]].iter().filter_map(|g| EGG_GROUPS.get(*g as usize).copied()).filter(|g| !g.is_empty()).collect();
+        let mut groups: Vec<&str> = [d[0x16], d[0x17]].iter().filter_map(|g| tables::EGG_GROUPS.get(*g as usize).copied()).filter(|g| !g.is_empty()).collect();
         groups.dedup();
         v["egg_groups"] = json!(groups);
         let written: Map<String, Value> = [("zukan_comment_A", "sword"), ("zukan_comment_B", "shield")].iter().filter_map(|(f, e)| Some(((*e).to_owned(), json!(entry(&format!("common/{f}"))?)))).collect();
@@ -521,17 +550,23 @@ fn add(out: &mut Dataset, id: String, v: Value) {
 }
 
 /// Zones with everything in them
-fn places(r: &Reader, scripts: &HashMap<u64, String>, trainers: &HashMap<u64, String>, worlds: &dyn Fn(&str) -> bool, texts: &mut Texts, out: &mut Dataset) -> HashMap<String, Users> {
+fn places(r: &Reader, scripts: &HashMap<u64, String>, trainers: &HashMap<u64, String>, areas: &[Area], texts: &mut Texts, out: &mut Dataset) -> HashMap<String, Users> {
     let mut users: HashMap<String, Users> = HashMap::new();
     let mut maps: BTreeMap<String, (String, Value)> = BTreeMap::new();
     let mut spots: HashMap<u64, (String, Value)> = HashMap::new();
     let mut doors: Vec<(String, usize, u64)> = Vec::new();
+    let worlds = |p: &str| areas.iter().any(|a| p.strip_prefix("area/") == Some(&a.name));
     let labels = texts.labels();
     let Some(pak) = r.files.pak(PLACES).and_then(|p| p.get()) else { return users };
     for d in (0..pak.entries.len()).filter_map(|i| pak.read(i).ok()).filter(|d| d.get(..4) != Some(b"AHTB")) {
         let Ok(root) = flat::root(&d) else { continue };
         // Settings of areas are in files of the same archive.
         let Some(area) = r.name(hash(&root, 1)).filter(|n| n.starts_with("a_")).map(str::to_owned) else { continue };
+        let count = root.vec(0).len;
+        if count > 1 && worlds(&format!("area/{area}")) {
+            let v = json!({"unit": "meters", "inner_name": area, "environment": "world", "world_view": format!("area/{area}")});
+            maps.insert(area.clone(), (String::new(), v));
+        }
         for zone in root.vec(0).tables() {
             let Some(head) = zone.table(0) else { continue };
             let Some(name) = r.name(hash(&head, 1)).filter(|n| !n.is_empty()).map(str::to_owned) else { continue };
@@ -550,6 +585,10 @@ fn places(r: &Reader, scripts: &HashMap<u64, String>, trainers: &HashMap<u64, St
             let path = format!("area/{area}");
             if worlds(&path) {
                 v["world_view"] = json!(path);
+                // Several zones share the ground of an area, which gets a record of its own.
+                if count > 1 {
+                    v["part_of"] = json!(format!("map/{area}"));
+                }
             }
             // List of the zone, whether its objects are deep, where they go and as what
             const LISTS: [(usize, bool, &str, &str); 14] = [
@@ -661,6 +700,61 @@ fn places(r: &Reader, scripts: &HashMap<u64, String>, trainers: &HashMap<u64, St
             }
         }
     }
+    // Areas are as large as their zones together and are called like them.
+    let mut whole: BTreeMap<String, (Vec<String>, Value)> = BTreeMap::new();
+    for (zone, (name, v)) in &mut maps {
+        let Some(area) = v["part_of"].as_str().map(|a| a.trim_start_matches("map/").to_owned()) else { continue };
+        super::hisui::bounds(v);
+        let e = whole.entry(area).or_insert_with(|| (Vec::new(), v["bounds"].clone()));
+        if name != zone && !e.0.contains(name) {
+            e.0.push(name.clone());
+        }
+        for (side, pick) in [("min", f64::min as fn(f64, f64) -> f64), ("max", f64::max)] {
+            for k in 0..3 {
+                if let (Some(a), Some(b)) = (e.1[side][k].as_f64(), v["bounds"][side][k].as_f64()) {
+                    e.1[side][k] = json!(pick(a, b));
+                }
+            }
+        }
+        if e.1.is_null() {
+            e.1 = v["bounds"].clone();
+        }
+    }
+    for (area, (names, bounds)) in whole {
+        if let Some(m) = maps.get_mut(&area) {
+            m.0 = if names.is_empty() { area } else { names.join(", ") };
+            m.1["bounds"] = bounds;
+        }
+    }
+    // Shapes one stands on or bumps into, by their material
+    let shapes: Vec<(Option<String>, Vec<Value>)> = areas.par_iter().map(|a| {
+        let round = |v: Vec3| v.to_array().map(|x| (f64::from(x) * 100.0).round() / 100.0);
+        let list = a.shapes(r.files).into_iter().flat_map(|(file, l)| {
+            let kind = if file.ends_with("_wall.gfbcol") { "wall" } else { "floor" };
+            l.into_iter().filter_map(move |s| {
+                let (lo, hi) = s.triangles.iter().flatten().fold((Vec3::MAX, Vec3::MIN), |b, p| (b.0.min(*p), b.1.max(*p)));
+                (lo.x <= hi.x).then(|| json!({"kind": kind, "inner_name": file, "material": s.material, "triangles": s.triangles.len(), "bounds": {"min": round(lo), "max": round(hi)}}))
+            }).collect::<Vec<_>>()
+        }).collect();
+        (a.map(), list)
+    }).collect();
+    for (map, list) in shapes {
+        let Some(id) = map else { continue };
+        if let Some(m) = maps.get_mut(id.trim_start_matches("map/")) {
+            m.1["picture"] = json!(id);
+        }
+        if let Some(m) = maps.get_mut(id.trim_start_matches("map/")).filter(|_| !list.is_empty()) {
+            // The ground is as large as the area. What lies beyond is parked there for scenes.
+            let mut ends = list.iter().filter(|s| s["kind"] == "floor").flat_map(|s| [&s["bounds"]["min"], &s["bounds"]["max"]]).filter_map(|p| Some(Vec3::from([p[0].as_f64()? as f32, p[1].as_f64()? as f32, p[2].as_f64()? as f32]))).collect::<Vec<_>>();
+            if !ends.is_empty() {
+                let zones = areas.iter().filter(|a| a.map().as_deref() == Some(&id)).flat_map(|a| &a.zones);
+                ends.extend(zones.filter_map(|z| extent(&z.points)).flat_map(|e| [e.0 - Vec3::splat(5.0), e.1 + Vec3::splat(5.0)]));
+                let (lo, hi) = ends.iter().fold((Vec3::MAX, Vec3::MIN), |b, p| (b.0.min(*p), b.1.max(*p)));
+                m.1["bounds"] = json!({"min": lo.to_array(), "max": hi.to_array()});
+            }
+            m.1["collision"] = json!(list);
+        }
+    }
     let known: Vec<String> = maps.keys().map(|k| format!("map/{k}")).collect();
     for (id, (name, mut v)) in maps {
         for w in v["warps"].as_array_mut().into_iter().flatten() {
@@ -671,7 +765,9 @@ fn places(r: &Reader, scripts: &HashMap<u64, String>, trainers: &HashMap<u64, St
         if v["belongs_to"].as_str().is_some_and(|m| !known.iter().any(|k| k == m)) {
             v["belongs_to"] = Value::Null;
         }
-        super::hisui::bounds(&mut v);
+        if v["bounds"].is_null() {
+            super::hisui::bounds(&mut v);
+        }
         if let Some(o) = v.as_object_mut() {
             o.retain(|_, v| !v.is_null());
         }
@@ -680,7 +776,7 @@ fn places(r: &Reader, scripts: &HashMap<u64, String>, trainers: &HashMap<u64, St
     users
 }
 
-pub(super) fn read(files: &Files, game: &Path, worlds: &dyn Fn(&str) -> bool, pictures: &Pictures, icon: &dyn Fn(usize, usize) -> Option<String>, texts: &mut Texts, out: &mut Dataset) {
+pub(super) fn read(files: &Files, game: &Path, areas: &[Area], pictures: &Pictures, icon: &dyn Fn(usize, usize) -> Option<String>, texts: &mut Texts, out: &mut Dataset) {
     let get = |p: &str| files.read(p).unwrap_or_default();
     let mut names: HashMap<u64, String> = HashMap::new();
     for archive in [PLACES, TABLES] {
@@ -717,7 +813,7 @@ pub(super) fn read(files: &Files, game: &Path, worlds: &dyn Fn(&str) -> bool, pi
             }
         }
     }
-    let users = places(&r, &known, &by, worlds, texts, out);
+    let users = places(&r, &known, &by, areas, texts, out);
     encounters(&r, out);
     raids(&r, texts, out);
     shops(&r, texts, out);
