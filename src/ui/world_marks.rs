@@ -9,7 +9,7 @@ use glam::Vec3;
 use pkm_rom_viewer::gamedata::Dataset;
 use pkm_rom_viewer::library::Source;
 use pkm_rom_viewer::render::Camera;
-use pkm_rom_viewer::world::Collision;
+use pkm_rom_viewer::world::{Collision, FieldGrid, World};
 use serde_json::Value;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
@@ -29,6 +29,8 @@ pub struct Known<'a> {
 /// A map in the grid of the world
 struct Spot {
     id: String,
+    /// Which of the grids
+    grid: usize,
     /// First field and number of fields
     corner: [f32; 2],
     size: [f32; 2],
@@ -55,6 +57,8 @@ pub struct Marks {
     collision: bool,
     /// Matrix the spots belong to
     matrix: Option<usize>,
+    /// Where the fields are in the world; several if it is made of parts
+    grids: Vec<FieldGrid>,
     spots: Vec<Spot>,
     /// Of maps with the same place, such as all Pokémon Centers, the one to show
     chosen: Option<String>,
@@ -75,8 +79,10 @@ pub fn matrix_of(d: &Dataset, map: &str) -> Option<usize> {
 
 fn spot(id: &str, v: &Value) -> Option<Spot> {
     let m = &v["matrix"];
-    let corner = [number(&m["x"])? * PIECE, number(&m["y"])? * PIECE];
-    Some(Spot { id: id.to_owned(), corner, size: [number(&v["width"])?, number(&v["height"])?] }).filter(|s| s.size[0] > 0.0)
+    // Other games than those of the DS say how large a part is.
+    let piece = number(&m["fields"]).unwrap_or(PIECE);
+    let corner = [number(&m["x"])? * piece, number(&m["y"])? * piece];
+    Some(Spot { id: id.to_owned(), grid: 0, corner, size: [number(&v["width"])?, number(&v["height"])?] }).filter(|s| s.size[0] > 0.0)
 }
 
 /// Height of a field in fields. The heights are a grid or the same everywhere.
@@ -94,7 +100,7 @@ fn height_near(map: &Value, x: f32, z: f32) -> Option<f32> {
 
 impl Default for Marks {
     fn default() -> Self {
-        Self { base: None, maps: Vec::new(), points: Vec::new(), shapes: None, reading: None, layers: [false; LAYERS.len()], collision: false, matrix: None, spots: Vec::new(), chosen: None, focus: None, target: None }
+        Self { base: None, maps: Vec::new(), points: Vec::new(), shapes: None, reading: None, layers: [false; LAYERS.len()], collision: false, matrix: None, grids: Vec::new(), spots: Vec::new(), chosen: None, focus: None, target: None }
     }
 }
 
@@ -119,12 +125,34 @@ impl Marks {
         *self = Self { layers: self.layers, collision: self.collision, ..Self::default() };
     }
 
+    /// Learns where the fields of a world are.
+    pub fn enter(&mut self, world: &World) {
+        let usual = world.matrix.map(|matrix| FieldGrid { matrix, unit: FIELD, place: Arc::new(|p| p) });
+        self.grids = if world.grids.is_empty() { usual.into_iter().collect() } else { world.grids.clone() };
+    }
+
     fn prepare(&mut self, d: &Dataset, matrix: usize) {
         if self.matrix != Some(matrix) {
             self.matrix = Some(matrix);
-            let of = |v: &Value| v["matrix"]["number"].as_u64() == Some(matrix as u64);
-            self.spots = d.table("maps").iter().filter(|r| of(&r.value)).filter_map(|r| spot(&r.id, &r.value)).collect();
+            if self.grids.is_empty() {
+                self.grids.push(FieldGrid { matrix, unit: FIELD, place: Arc::new(|p| p) });
+            }
+            let of = |v: &Value| self.grids.iter().position(|g| v["matrix"]["number"].as_u64() == Some(g.matrix as u64));
+            self.spots = d.table("maps").iter().filter_map(|r| Some(Spot { grid: of(&r.value)?, ..spot(&r.id, &r.value)? })).collect();
         }
+    }
+
+    /// Position in the world of a place in fields from the corner of a grid
+    fn place(&self, grid: usize, x: f32, y: f32, height: f32) -> Vec3 {
+        match self.grids.get(grid) {
+            Some(g) => (g.place)(Vec3::new(x, height, y) * g.unit),
+            None => Vec3::new(x, height, y) * FIELD,
+        }
+    }
+
+    /// World units of a field
+    fn field(&self) -> f32 {
+        self.grids.first().map_or(FIELD, |g| g.unit)
     }
 
     fn prepare_meters(&mut self, d: &Dataset, base: &str) {
@@ -153,7 +181,8 @@ impl Marks {
             return Some(at);
         }
         let s = spot(map, v)?;
-        let at = Vec3::new((s.corner[0] + x + 0.5) * FIELD, height(v, x, y) * FIELD, (s.corner[1] + y + 0.5) * FIELD);
+        let grid = matrix_of(d, map).and_then(|m| self.grids.iter().position(|g| g.matrix == m)).unwrap_or(0);
+        let at = self.place(grid, s.corner[0] + x + 0.5, s.corner[1] + y + 0.5, height(v, x, y));
         (self.chosen, self.target, self.focus) = (Some(map.to_owned()), Some(at), None);
         Some(at)
     }
@@ -170,7 +199,7 @@ impl Marks {
 
     /// The maps to show: one of those with the same place
     fn visible(&self) -> impl Iterator<Item = &Spot> {
-        let same = |a: &Spot, b: &Spot| a.corner == b.corner && a.size == b.size;
+        let same = |a: &Spot, b: &Spot| a.grid == b.grid && a.corner == b.corner && a.size == b.size;
         self.spots.iter().enumerate().filter(move |(i, s)| {
             let chosen = self.spots.iter().find(|c| Some(&c.id) == self.chosen.as_ref()).filter(|c| same(c, s));
             chosen.map_or_else(|| !self.spots[..*i].iter().any(|o| same(o, s)), |c| c.id == s.id)
@@ -191,11 +220,14 @@ impl Marks {
         theme::toggle(ui, &mut self.collision, "Begehbarkeit").on_hover_text("Rot: gesperrt, blau: Wasser, grün: Gras, gelb: Kanten und anderes. Aus der Nähe sichtbar.");
         let Some(d) = d.filter(|_| self.active()) else { return };
         // Several maps may share the rooms the camera looks at.
-        let at = [camera.target.x / FIELD, camera.target.z / FIELD];
-        let below = |s: &&Spot| (0..2).all(|k| at[k] >= s.corner[k] && at[k] < s.corner[k] + s.size[k]);
+        let at = camera.target;
+        let below = |s: &&Spot| {
+            let (a, b) = (self.place(s.grid, s.corner[0], s.corner[1], 0.0), self.place(s.grid, s.corner[0] + s.size[0], s.corner[1] + s.size[1], 0.0));
+            at.x >= a.x && at.x < b.x && at.z >= a.z && at.z < b.z
+        };
         let Some(shown) = self.visible().find(below).map(|s| s.id.clone()) else { return };
         let Some(own) = self.spots.iter().find(|s| s.id == shown) else { return };
-        let same: Vec<String> = self.spots.iter().filter(|s| s.corner == own.corner && s.size == own.size).map(|s| s.id.clone()).collect();
+        let same: Vec<String> = self.spots.iter().filter(|s| s.grid == own.grid && s.corner == own.corner && s.size == own.size).map(|s| s.id.clone()).collect();
         if same.len() > 1 {
             let mut now = shown.clone();
             egui::ComboBox::from_id_salt("world_map").width(190.0).selected_text(d.label(&now)).show_ui(ui, |ui| {
@@ -284,12 +316,12 @@ impl Marks {
             Some(rect.min + vec2(x, y) * rect.size())
         };
         // Pixels for a field at the point the camera looks at
-        let scale = FIELD * rect.height() / (2.0 * camera.distance * (Camera::FOV * 0.5).tan());
+        let scale = self.field() * rect.height() / (2.0 * camera.distance * (Camera::FOV * 0.5).tan());
         let pointer = resp.hover_pos();
         let mut hovered = None;
         for s in self.visible() {
             let Some(map) = k.data.get(&s.id).map(|r| &r.value) else { continue };
-            let at = |x: f32, y: f32, h: f32| project(Vec3::new((s.corner[0] + x) * FIELD, h * FIELD, (s.corner[1] + y) * FIELD));
+            let at = |x: f32, y: f32, h: f32| project(self.place(s.grid, s.corner[0] + x, s.corner[1] + y, h));
             let quad = |x: f32, y: f32, w: f32, d: f32, h: f32| Some([at(x, y, h)?, at(x + w, y, h)?, at(x + w, y + d, h)?, at(x, y + d, h)?]);
             if self.collision && scale > 5.0 {
                 ways(&p, rect, map, &quad);

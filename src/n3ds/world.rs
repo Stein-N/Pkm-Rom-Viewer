@@ -395,6 +395,7 @@ impl Atlas {
             }
             None => vec![field(grid, Arc::new(|p| p))],
         };
+        world.matrix = Some(grid);
         Ok(world)
     }
 

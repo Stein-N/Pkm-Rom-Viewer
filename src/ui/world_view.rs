@@ -230,6 +230,7 @@ impl WorldView {
         if before.is_none() {
             self.marks.leave();
         }
+        self.marks.enter(&world);
         let (flight, time) = before.map_or((None, 0.0), |c| (c.flight, c.time));
         self.tab = if world.places.is_empty() { Tab::Info } else { Tab::Places };
         self.current = Some(Current { world, path, variant, fresh: true, flight, time, in_view: 0 });
@@ -265,7 +266,8 @@ impl WorldView {
         let matrix = matrix_of(k.data, &map)?;
         let assets = k.source.assets();
         let end = format!("#{matrix}");
-        let path = if c.world.matrix == Some(matrix) { Some(c.path.clone()) } else { assets.iter().find(|a| a.kind == Kind::World && a.path.ends_with(&end)).map(|a| a.path.clone()) };
+        let here = c.world.matrix == Some(matrix) || c.world.grids.iter().any(|g| g.matrix == matrix);
+        let path = if here { Some(c.path.clone()) } else { assets.iter().find(|a| a.kind == Kind::World && a.path.ends_with(&end)).map(|a| a.path.clone()) };
         let Some(path) = path else { return Some(Action::Data(Go::Place(map, x, y))) };
         if let Some(f) = &c.flight {
             self.back.push((c.path.clone(), f.camera));
