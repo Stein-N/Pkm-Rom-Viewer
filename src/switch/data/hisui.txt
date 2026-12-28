@@ -27,7 +27,6 @@ end_nushi_battle
 equal
 event_battle_lose
 event_battle_win
-fade_inE35AE11B202B33FAB
 fade_out
 fade_wait
 finish_cra_tutorial
@@ -40,6 +39,8 @@ flag_set
 force
 force_report
 game_over
+greater_than
+greater_than_equal
 intr_pos_enter
 is_ride
 item_add
@@ -48,6 +49,8 @@ item_delete
 item_num
 item_sub
 leave_wild_pokemon
+less_than
+less_than_equal
 map_change
 map_change_door_id
 map_change_game_over

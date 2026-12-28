@@ -384,7 +384,7 @@ impl Paldea<'_> {
             }
         }
         // Tables that do not exist would lead nowhere.
-        for id in used.into_keys() {
+        for id in used.into_keys().collect::<std::collections::BTreeSet<_>>() {
             out.add("rewards", id.clone(), id, json!({"kind": "missing", "items": []}));
         }
     }

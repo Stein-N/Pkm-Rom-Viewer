@@ -345,6 +345,9 @@ pub fn evolution(method: i64, parameter: i64, index: &Index) -> Value {
         21 => level(json!({"knows_move": move_id(parameter)})),
         22 => level(json!({"with": index.pokemon(parameter)})),
         23 | 24 => level(json!({"gender": if method == 23 { "male" } else { "female" }})),
+        25 => level(json!({"condition": "electric_field"})),
+        26 => level(json!({"condition": "moss_rock"})),
+        27 => level(json!({"condition": "ice_rock"})),
         28 => level(json!({"condition": "console_upside_down"})),
         29 => json!({"method": "friendship", "knows_move_of_type": type_id(parameter as u8)}),
         30 => level(json!({"with_type": type_id(parameter as u8)})),
@@ -502,6 +505,7 @@ mod tests {
         let index = Index { stones: HashMap::from([(4, 83)]), ..Index::default() };
         assert_eq!(evolution(8, 4, &index), json!({"method": "item", "item": "item/83"}));
         assert_eq!(evolution(6, 233, &index), json!({"method": "trade", "item": "item/233"}));
+        assert_eq!(evolution(26, 0, &index), json!({"method": "level", "condition": "moss_rock"}));
         assert_eq!(evolution(44, 49, &index), json!({"method": "lost_hp", "hp": 49}));
         assert_eq!(evolution(61, 0, &index), json!({"method": "unknown", "number": 61, "parameter": 0}));
         assert_eq!((measure("0,4 m"), measure("60.5 kg"), measure("???")), (Some(0.4), Some(60.5), None));
