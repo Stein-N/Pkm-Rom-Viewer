@@ -2,9 +2,10 @@
 
 use super::anim::TrinityClip;
 use super::model::{dir_of, join};
-use super::trpfs::{Trpfs, hash_path};
+use super::trpfs::Trpfs;
 use super::gallery::{self, Names};
-use super::{bntx, flat, model, world, wwise};
+use super::people::{self, Person};
+use super::{bntx, events, flat, lumiose, model, sarc, world, wwise};
 use crate::audio::Sound;
 use crate::cast::{Cast, readable};
 use crate::library::{Asset, Kind, LoadedModel, Source};
@@ -80,6 +81,8 @@ pub struct SwitchSource {
     /// Paths of pack namesakes below `chara/motion_*` and `chara/demo_*`, by
     /// directory.
     motions: HashMap<String, Vec<String>>,
+    /// People put together from parts, by the path of their asset
+    people: HashMap<String, Person>,
 }
 
 impl SwitchSource {
@@ -97,6 +100,7 @@ impl SwitchSource {
         let title = std::fs::read_to_string(dir.join("info.txt"))
             .ok()
             .and_then(|t| t.lines().find_map(|l| l.strip_prefix("Name:").map(|n| n.trim().to_owned())))
+            .or_else(|| fs.is_legends().then(|| "Pokémon-Legenden: Z-A".to_owned()))
             .unwrap_or_else(|| dir.file_name().map_or("Switch-Spiel".into(), |n| n.to_string_lossy().into_owned()));
         let romfs = arc.parent().unwrap_or(&arc);
         let audio = wwise::Banks::open(&romfs.join("audio/wwise/bin/Switch"));
@@ -119,6 +123,9 @@ impl SwitchSource {
             let ends = stem.match_indices('_').map(|(i, _)| i).chain([stem.len()]);
             models.extend(ends.map(|e| format!("{dir}{}.trmdl", &stem[..e])).filter(|m| fs.contains(m)));
         }
+        if fs.is_legends() {
+            models.extend(lumiose::hidden_models(&fs, &solved));
+        }
         let names = species_names(&fs);
         if let Ok(d) = fs.read("pokemon/catalog/catalog/poke_resource_table.trpmcatalog") {
             for e in flat::root(&d)?.vec(1).tables() {
@@ -126,10 +133,28 @@ impl SwitchSource {
             }
         }
 
+        let mut everyone = Vec::new();
+        if fs.is_legends() {
+            everyone = lumiose::everyone(&fs);
+            let whole = lumiose::whole_models(&fs, &everyone);
+            models.retain(|m| !whole.contains(m));
+            if let Ok(player) = lumiose::player(&fs) {
+                everyone.push(("Spielfigur".into(), player));
+            }
+            let used: Vec<String> = models.par_iter().flat_map_iter(|m| lumiose::textures_of(&fs, m)).collect();
+            textures.extend(used.into_iter().filter(|t| fs.contains(t)));
+            let menus = solved.par_iter().map(|(_, p)| p).filter(|p| p.ends_with(".arc") && !sarc::is_foreign(p));
+            textures.par_extend(menus.filter(|p| fs.read_alone(p).is_ok_and(|d| sarc::has_pictures(&d))).cloned());
+            // Pictures of text exist once per language.
+            textures.retain(|t| !t.contains("/tga_") || t.contains("/tga_ger/"));
+            textures.sort();
+            textures.dedup();
+        }
         let (cast, classes) = trainers(&fs).unwrap_or_default();
         let mut assets: Vec<Asset> = Vec::new();
         // The shared body skeletons have a model file but no geometry.
-        let mut models: Vec<String> = models.into_iter().filter(|m| !m.contains("c_base/model/")).collect();
+        let empty = |m: &str| m.contains("c_base/model/") || fs.is_legends() && lumiose::is_empty(m);
+        let mut models: Vec<String> = models.into_iter().filter(|m| !empty(m)).collect();
         models.sort();
         let mut textures = gallery::with_siblings(&fs, &textures);
         let names = Names::read(&fs, names);
@@ -138,11 +163,18 @@ impl SwitchSource {
             for path in list {
                 let (group, mut name) =
                     if kind == Kind::Texture { names.describe(&path) } else { describe(&path, &names) };
+                if kind == Kind::Model && fs.is_legends() {
+                    name = lumiose::full_name(&path, name);
+                }
                 if let Some(label) = character(&path).and_then(|(id, class)| cast.label(id).or_else(|| classes.get(class).cloned())) {
                     name += &format!(" ({label})");
                 }
                 assets.push(Asset { kind, group, name, path });
             }
+        }
+        for (name, person) in &everyone {
+            let group = if person.path.contains("_pc/") { "Spielfigur & Kleidung" } else { "Charaktere" };
+            assets.push(Asset { kind: Kind::Model, group: group.into(), name: name.clone(), path: person.path.clone() });
         }
         // Their files are not in the order of the Pokédex.
         assets.sort_by_cached_key(|a| if a.group.starts_with("Pokémon") { (a.kind, a.name.clone()) } else { (a.kind, String::new()) });
@@ -153,7 +185,10 @@ impl SwitchSource {
                 assets.push(Asset { kind: Kind::Model, group, name, path: format!("player#{i}") });
             }
         }
-        for (i, e) in audio.entries.iter().enumerate() {
+        if fs.is_legends() {
+            assets.extend(events::assets(&audio, lumiose::sound_words(&fs), &names));
+        }
+        for (i, e) in audio.entries.iter().enumerate().filter(|_| !fs.is_legends()) {
             assets.push(Asset {
                 kind: Kind::Sound,
                 group: e.bank_label(),
@@ -164,7 +199,8 @@ impl SwitchSource {
         for (i, r) in world::REGIONS.iter().enumerate().filter(|(_, r)| r.exists(&fs)) {
             assets.push(Asset { kind: Kind::World, group: "Overworld".into(), name: r.name.into(), path: format!("region#{i}") });
         }
-        Ok(Self { title, fs, assets, audio, motions })
+        let people = everyone.into_iter().map(|(_, p)| (p.path.clone(), p)).collect();
+        Ok(Self { title, fs, assets, audio, motions, people })
     }
 
     /// The complete player with the animations of one of `PLAYER_MOTIONS`.
@@ -195,7 +231,7 @@ impl SwitchSource {
         // Files whose name stays unknown go by their hash.
         let mut nameless: Vec<NamedClip> = Vec::new();
         if motions == 0 || prefix.starts_with('d') {
-            let known: HashSet<u64> = names.iter().map(|n| hash_path(&format!("{}{n}.tranm", dirs[0]))).collect();
+            let known: HashSet<u64> = names.iter().map(|n| self.fs.hash_of(&format!("{}{n}.tranm", dirs[0]))).collect();
             let body: BTreeSet<u32> = self.motions.get(&dirs[0]).into_iter().flatten().filter_map(|p| self.fs.pack_of(p)).collect();
             for pack in body {
                 for (hash, data) in self.fs.unpack(pack)?.iter().filter(|(h, _)| !known.contains(h)) {
@@ -213,7 +249,7 @@ impl SwitchSource {
             .filter_map(|name| {
                 let mut whole: Option<TrinityClip> = None;
                 for dir in &dirs {
-                    let get = |ext: &str| self.fs.read_hash(hash_path(&format!("{dir}{name}.{ext}"))).ok();
+                    let get = |ext: &str| self.fs.read(&format!("{dir}{name}.{ext}")).ok();
                     let (bones, mats) = (get("tranm"), get("tracm"));
                     let Ok(clip) = TrinityClip::load(bones.as_ref().map(|d| &d[..]), mats.as_ref().map(|d| &d[..])) else { continue };
                     match &mut whole {
@@ -230,6 +266,20 @@ impl SwitchSource {
         clips.append(&mut nameless);
         let variants = PLAYER_LOOKS.iter().map(|(n, _)| (*n).to_owned()).collect();
         Ok(LoadedModel { model, clips, variants })
+    }
+
+    /// Names of the animations in the pack of an animation table.
+    fn motions_with(&self, table: &str) -> Vec<String> {
+        let dir = dir_of(table);
+        let Some(files) = self.fs.pack_of(table).and_then(|p| self.fs.unpack(p).ok()) else { return Vec::new() };
+        let mut found = BTreeSet::new();
+        for s in files.values().filter(|d| !d.starts_with(b"BNTX")).flat_map(|d| strings(d)) {
+            let Some((stem, "tranm" | "tracm")) = s.rsplit_once('.') else { continue };
+            if !found.contains(stem) && ["tranm", "tracm"].iter().any(|e| self.fs.contains(&format!("{dir}{stem}.{e}"))) {
+                found.insert(stem.to_owned());
+            }
+        }
+        found.into_iter().collect()
     }
 
     /// Animation files that belong to a model.
@@ -334,7 +384,9 @@ fn describe(path: &str, names: &Names) -> (String, String) {
         ["pokemon", ..] => "Pokémon",
         ["chara", "model_pc" | "model_pc_base", ..] => "Spielfigur & Kleidung",
         ["chara", "model_ob", ..] => "Gegenstände",
+        ["chara", "model_cc_vr" | "model_cc_ir", ..] => "Charaktere · Einzelteile",
         ["chara", ..] => "Charaktere",
+        ["field", "model", ..] => lumiose::place(path),
         ["effect", "battle_ew", ..] => {
             let label = sorting::move_label(&names.moves, stem);
             return ("Attacken".into(), label.unwrap_or_else(|| stem.to_owned()));
@@ -375,6 +427,12 @@ impl Source for SwitchSource {
         if let Some(motions) = path.strip_prefix("player#") {
             return self.load_player(motions.parse()?, variant);
         }
+        if let Some(person) = self.people.get(path) {
+            return people::load(&self.fs, person, variant, &|table| self.motions_with(table), "");
+        }
+        if let Some(garment) = self.fs.is_legends().then(|| lumiose::garment(&self.fs, path)).flatten() {
+            return people::load(&self.fs, &garment, variant, &|_| Vec::new(), "");
+        }
         let stem = path.trim_end_matches(".trmdl");
         let rare = format!("{stem}_rare.trmtr");
         let shiny = self.fs.contains(&rare);
@@ -384,7 +442,7 @@ impl Source for SwitchSource {
         let clips = paths
             .par_iter()
             .filter_map(|(base, name)| {
-                let get = |ext: &str| self.fs.read_hash(hash_path(&format!("{base}.{ext}"))).ok();
+                let get = |ext: &str| self.fs.read(&format!("{base}.{ext}")).ok();
                 let (bones, mats) = (get("tranm"), get("tracm"));
                 let clip = TrinityClip::load(bones.as_ref().map(|d| &d[..]), mats.as_ref().map(|d| &d[..])).ok()?;
                 (clip.matches(&model) > 0).then(|| NamedClip {
@@ -399,7 +457,9 @@ impl Source for SwitchSource {
     }
 
     fn load_textures(&self, asset: usize) -> Result<Vec<Texture>> {
-        bntx::load_visible(&self.fs.read(&self.assets.get(asset).context("asset")?.path)?)
+        let path = &self.assets.get(asset).context("asset")?.path;
+        let data = self.fs.read(path)?;
+        if path.ends_with(".arc") { sarc::pictures(&data) } else { bntx::load_visible(&data) }
     }
 
     fn load_world(&self, asset: usize, _variant: usize) -> Result<World> {

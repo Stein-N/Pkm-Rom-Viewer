@@ -4,6 +4,7 @@ use super::Output;
 use crate::audio::Sound;
 use crate::batch::{self, Progress};
 use crate::folders::{self, Folders, Stored};
+use crate::gamedata::{self, Dataset};
 use crate::games::{self, Info, State};
 use crate::library::{self, Asset, Kind, LoadedModel, Source};
 use crate::render::{self, Camera, Renderer, ViewOptions};
@@ -13,7 +14,7 @@ use anyhow::{Context, Result, bail, ensure};
 use image::imageops::{self, FilterType};
 use image::{Rgba, RgbaImage};
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -36,6 +37,7 @@ pub fn list() -> Value {
     let query = json!({"type": "string", "description": "Words that all have to occur in name, internal path or group, ignoring case"});
     let variant = json!({"type": "integer", "minimum": 0, "description": "Look of a model (e.g. 1 = shiny) or map (e.g. season), see asset_info. Default 0"});
     let read = json!({"readOnlyHint": true, "openWorldHint": false});
+    let table = json!({"type": "string", "enum": gamedata::TABLES.map(|t| t.0)});
     json!([
         {
             "name": "list_games", "title": "List games", "annotations": read,
@@ -83,6 +85,38 @@ pub fn list() -> Value {
                 "folder": {"type": "string", "description": "Absolute path of the target folder. Default: the user's export folder for this game. A subfolder per group is created in it"},
                 "max": {"type": "integer", "minimum": 1, "description": "Refuses to export more assets than this. Default 200"}
             }, "required": ["game"], "additionalProperties": false}
+        },
+        {
+            "name": "list_tables", "title": "List data tables", "annotations": read,
+            "description": "Lists the tables of game data (Pokémon values, moves, items, trainers, encounters, maps, texts, scripts, ...) with the number of records and the fields of each. Only for games whose data can be read.",
+            "inputSchema": {"type": "object", "properties": {"game": game}, "required": ["game"], "additionalProperties": false}
+        },
+        {
+            "name": "search_data", "title": "Search game data", "annotations": read,
+            "description": "Finds records by name, id, text and the names of everything they refer to: `pikachu` in `encounters` gives the places where it lives, `giveitem potion` in `scripts` the scripts that hand one out. Matches in the name come first. Texts are in the language of the game file; Pokémon and most places are also found by their German name.",
+            "inputSchema": {"type": "object", "properties": {
+                "game": game, "query": {"type": "string", "description": "Words that all have to occur, ignoring case. Empty lists everything"}, "table": table,
+                "fields": {"type": "array", "items": {"type": "string"}, "description": "Fields to include in the results, e.g. [\"types\", \"stats\"]"},
+                "limit": {"type": "integer", "minimum": 1, "maximum": 500, "description": "Default 50"},
+                "offset": {"type": "integer", "minimum": 0}
+            }, "required": ["game"], "additionalProperties": false}
+        },
+        {
+            "name": "read_data", "title": "Read game data", "annotations": read,
+            "description": "Returns whole records by id, e.g. `pokemon/25`, `map/24.4`, `script/15.4037`. Records refer to each other by these ids; `names` tells what the ids in the records stand for. Maps have a grid of walkable fields, people, warps, signs and triggers.",
+            "inputSchema": {"type": "object", "properties": {
+                "game": game, "ids": {"type": "array", "items": {"type": "string"}, "minItems": 1, "maxItems": 50},
+                "used_by": {"type": "boolean", "description": "Also lists the records that refer to these. Default false"}
+            }, "required": ["game", "ids"], "additionalProperties": false}
+        },
+        {
+            "name": "export_data", "title": "Export game data",
+            "annotations": {"readOnlyHint": false, "destructiveHint": true, "idempotentHint": true, "openWorldHint": false},
+            "description": "Writes the game data as JSON files (UTF-8), one per table and one per map, with an index.json that lists them. Made to be loaded by an engine such as Godot. Files of an earlier export are replaced.",
+            "inputSchema": {"type": "object", "properties": {
+                "game": game, "tables": {"type": "array", "items": table, "description": "Default: all"},
+                "folder": {"type": "string", "description": "Absolute path of the target folder. Default: `Daten` in the user's export folder for this game"}
+            }, "required": ["game"], "additionalProperties": false}
         }
     ])
 }
@@ -100,6 +134,10 @@ impl Tools {
             "asset_info" => self.info(args),
             "preview_assets" => self.preview(args),
             "export_assets" => self.export(args, progress),
+            "list_tables" => self.tables(args),
+            "search_data" => self.search_data(args),
+            "read_data" => self.read_data(args),
+            "export_data" => self.export_data(args),
             _ => bail!("unknown tool"),
         }
     }
@@ -168,8 +206,7 @@ impl Tools {
         let filter = Filter::new(args)?;
         let (_, source) = self.open(args)?;
         let found = filter.apply(source.assets());
-        let number = |name: &str, default| args[name].as_u64().map_or(default, |v| v as usize);
-        let (limit, offset) = (number("limit", 50).clamp(1, 500), number("offset", 0));
+        let (limit, offset) = page(args);
         let list = found.iter().skip(offset).take(limit).map(|&i| entry(source.assets(), i));
         let mut out = json!({"total": found.len(), "assets": list.collect::<Vec<_>>()});
         if offset + limit < found.len() {
@@ -300,15 +337,79 @@ impl Tools {
         }
     }
 
+    /// Values, maps, texts and scripts of the game the arguments ask for
+    fn data(&mut self, args: &Value) -> Result<(PathBuf, Arc<dyn Source>, Arc<Dataset>)> {
+        let (path, source) = self.open(args)?;
+        let data = source.data().context("The data of this game cannot be read yet, only its models, pictures and sounds.")?;
+        Ok((path, source, data))
+    }
+
+    fn tables(&mut self, args: &Value) -> Result<Output> {
+        let (_, source, data) = self.data(args)?;
+        let list = data.tables().map(|(id, _, list)| {
+            let fields: BTreeSet<&String> = list.iter().filter_map(|r| r.value.as_object()).flat_map(|o| o.keys()).collect();
+            json!({"table": id, "count": list.len(), "fields": fields, "example": list.first().map(|r| &r.id)})
+        });
+        Ok(Output::data(json!({"game": source.title(), "tables": list.collect::<Vec<_>>(), "notes": data.notes})))
+    }
+
+    fn search_data(&mut self, args: &Value) -> Result<Output> {
+        let table = args["table"].as_str();
+        ensure!(table.is_none_or(|t| gamedata::TABLES.iter().any(|k| k.0 == t)), "unknown table „{}“", table.unwrap_or_default());
+        let (_, _, data) = self.data(args)?;
+        let found = data.search(table, args["query"].as_str().unwrap_or_default());
+        let (limit, offset) = page(args);
+        let fields: Vec<&str> = args["fields"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+        let list = found.iter().skip(offset).take(limit).map(|r| {
+            let mut out = json!({"id": r.id, "name": data.label(&r.id)});
+            fields.iter().filter(|f| !r.value[**f].is_null()).for_each(|f| out[*f] = r.value[*f].clone());
+            out
+        });
+        let mut out = json!({"total": found.len(), "records": list.collect::<Vec<_>>()});
+        if offset + limit < found.len() {
+            out["next_offset"] = (offset + limit).into();
+        }
+        Ok(Output::data(out))
+    }
+
+    fn read_data(&mut self, args: &Value) -> Result<Output> {
+        let (_, _, data) = self.data(args)?;
+        let ids: Vec<&str> = args["ids"].as_array().context("`ids` is missing")?.iter().filter_map(Value::as_str).collect();
+        ensure!((1..=50).contains(&ids.len()), "between 1 and 50 ids are possible");
+        let (mut records, mut names) = (Vec::new(), serde_json::Map::new());
+        for id in ids {
+            let r = data.get(id).with_context(|| format!("There is no record „{id}“. Get the ids from search_data."))?;
+            gamedata::references(&r.value, &mut |to| {
+                if to != id && data.get(to).is_some() {
+                    names.insert(to.to_owned(), data.label(to).into());
+                }
+            });
+            let mut value = r.value.clone();
+            if args["used_by"].as_bool() == Some(true) {
+                value["referred_to_by"] = data.users(id).iter().take(200).map(|u| json!({"id": u.id, "name": data.label(&u.id)})).collect();
+            }
+            records.push(value);
+        }
+        Ok(Output::data(json!({"records": records, "names": names})))
+    }
+
+    fn export_data(&mut self, args: &Value) -> Result<Output> {
+        let folder = folder(args)?;
+        let only: Option<Vec<String>> = args["tables"].as_array().map(|l| l.iter().filter_map(Value::as_str).map(str::to_owned).collect());
+        let (path, source, data) = self.data(args)?;
+        let folder = match folder {
+            Some(f) => f,
+            None => self.folders()?.export(&games::display_name(&path)).join("Daten"),
+        };
+        let files = gamedata::export::export(&data, &source.title(), source.assets(), only.as_deref(), &folder)?;
+        // There are hundreds of maps; the index lists them.
+        let files: Vec<PathBuf> = files.into_iter().filter(|f| f.parent() == Some(&folder)).map(|p| p.components().collect()).collect();
+        Ok(Output::data(json!({"folder": folder.components().collect::<PathBuf>(), "files": files, "maps": folder.join("maps").is_dir()})))
+    }
+
     fn export(&mut self, args: &Value, progress: &Progress) -> Result<Output> {
         let filter = Filter::new(args)?;
-        let folder = match args["folder"].as_str() {
-            Some(f) => {
-                ensure!(Path::new(f).is_absolute(), "`folder` has to be an absolute path");
-                Some(PathBuf::from(f))
-            }
-            None => None,
-        };
+        let folder = folder(args)?;
         let (path, source) = self.open(args)?;
         let chosen = match ids(&*source, args)? {
             Some(list) => list,
@@ -348,6 +449,19 @@ impl Tools {
         }
         Ok(Output::data(out))
     }
+}
+
+/// Number of results and where they start
+fn page(args: &Value) -> (usize, usize) {
+    let number = |name: &str, default| args[name].as_u64().map_or(default, |v| v as usize);
+    (number("limit", 50).clamp(1, 500), number("offset", 0))
+}
+
+/// The target folder, if one is given
+fn folder(args: &Value) -> Result<Option<PathBuf>> {
+    let Some(f) = args["folder"].as_str() else { return Ok(None) };
+    ensure!(Path::new(f).is_absolute(), "`folder` has to be an absolute path");
+    Ok(Some(PathBuf::from(f)))
 }
 
 /// The game meant by a title, a file name or a part of them. Otherwise all
@@ -461,6 +575,12 @@ impl Source for Chosen {
     }
     fn credits(&self) -> Option<String> {
         self.source.credits()
+    }
+    fn has_data(&self) -> bool {
+        self.source.has_data()
+    }
+    fn data(&self) -> Option<Arc<Dataset>> {
+        self.source.data()
     }
     fn load_model(&self, asset: usize, variant: usize) -> Result<LoadedModel> {
         let mut m = self.source.load_model(asset, variant)?;

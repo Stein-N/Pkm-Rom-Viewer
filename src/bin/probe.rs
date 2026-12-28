@@ -26,6 +26,33 @@ fn main() -> Result<()> {
             }
         }
         // gfpak <archive> [index [out]]: files of an archive with their first bytes
+        // gfpak-textures <archive> <out folder> <name[,name]>...: textures by name, side by side
+        "gfpak-textures" => {
+            let g = pkm_rom_viewer::gfpak::archive::Gfpak::open(Path::new(arg(1)?))?;
+            for spec in &args[3..] {
+                let mut list = Vec::new();
+                for name in spec.split(',') {
+                    let Some(i) = g.find_name(&format!("{name}.bntx")) else { println!("no {name}"); continue };
+                    list.extend(pkm_rom_viewer::switch::bntx::load(&g.read(i)?)?);
+                }
+                let mut out = image::RgbaImage::new(list.iter().map(|t| t.width.min(512) * 2 + 4).sum(), 512);
+                let mut x = 0;
+                for t in &list {
+                    println!("{} {}x{} {}", t.name, t.width, t.height, t.format);
+                    // Color next to alpha
+                    let (w, h) = (t.width.min(512), t.height.min(512));
+                    for part in 0..2 {
+                        for (px, py) in (0..h).flat_map(|y| (0..w).map(move |x| (x, y))) {
+                            let i = 4 * ((py * t.height / h) * t.width + px * t.width / w) as usize;
+                            let c = if part == 0 { [t.rgba[i], t.rgba[i + 1], t.rgba[i + 2], 255] } else { [t.rgba[i + 3], t.rgba[i + 3], t.rgba[i + 3], 255] };
+                            out.put_pixel(x + part * w + px, py, image::Rgba(c));
+                        }
+                    }
+                    x += w * 2 + 4;
+                }
+                out.save(Path::new(arg(2)?).join(format!("{}.png", spec.split(',').next().unwrap_or("x"))))?;
+            }
+        }
         "gfpak" => {
             let g = pkm_rom_viewer::gfpak::archive::Gfpak::open(Path::new(arg(1)?))?;
             if let Some(i) = args.get(2) {
@@ -40,6 +67,107 @@ fn main() -> Result<()> {
                 let d = g.read(i)?;
                 let head: String = d.iter().take(16).map(|&b| if (32..127).contains(&b) { b as char } else { '.' }).collect();
                 println!("{i} {:016x} {:016x} {:016x} {:8} {head}", e.folder, e.name, e.path, d.len());
+            }
+        }
+        // flat <file> [items]: structure of a FlatBuffers file
+        "flat" => println!("{}", flat::dump(&std::fs::read(arg(1)?)?, 8, args.get(2).and_then(|s| s.parse().ok()).unwrap_or(3))),
+        // gfpak-folders <folder>: folders inside all archives below, by hash
+        "gfpak-folders" => {
+            let mut stack = vec![std::path::PathBuf::from(arg(1)?)];
+            while let Some(d) = stack.pop() {
+                for p in std::fs::read_dir(d)?.flatten().map(|e| e.path()) {
+                    if p.is_dir() { stack.push(p); continue; }
+                    let Ok(g) = pkm_rom_viewer::gfpak::archive::Gfpak::open(&p) else { continue };
+                    let mut folders = std::collections::BTreeMap::<u64, usize>::new();
+                    g.entries.iter().for_each(|e| *folders.entry(e.folder).or_default() += 1);
+                    println!("{} {}", p.display(), folders.iter().map(|(f, n)| format!("{f:016x}:{n}")).collect::<Vec<_>>().join(" "));
+                }
+            }
+        }
+        // gfpak-grep <archive> <text>: files that contain the text
+        "gfpak-grep" => {
+            let g = pkm_rom_viewer::gfpak::archive::Gfpak::open(Path::new(arg(1)?))?;
+            for i in 0..g.entries.len() {
+                let d = g.read(i)?;
+                let Some(at) = memchr(&d, arg(2)?.as_bytes()) else { continue };
+                println!("{i} {} {}", d.len(), String::from_utf8_lossy(&d[at.saturating_sub(40)..(at + 80).min(d.len())]).replace(|c: char| c.is_control(), "."));
+            }
+        }
+        // gfpak-split <archive> <folder> [size limit]: writes the files, named by number and path hash
+        "gfpak-split" => {
+            let g = pkm_rom_viewer::gfpak::archive::Gfpak::open(Path::new(arg(1)?))?;
+            std::fs::create_dir_all(arg(2)?)?;
+            for (i, e) in g.entries.iter().enumerate() {
+                let d = g.read(i)?;
+                if args.get(3).and_then(|n| n.parse().ok()).is_none_or(|n: usize| d.len() < n) { std::fs::write(Path::new(arg(2)?).join(format!("{i}_{:016x}", e.path)), d)?; }
+            }
+        }
+        // gfpak-strings <archive>...: file names and other words with a dot or slash in the files
+        "gfpak-strings" => {
+            let mut found = std::collections::BTreeSet::new();
+            for a in &args[1..] {
+                let g = pkm_rom_viewer::gfpak::archive::Gfpak::open(Path::new(a))?;
+                for d in (0..g.entries.len()).filter_map(|i| g.read(i).ok()).filter(|d| !d.starts_with(b"BNTX")) {
+                    for w in d.split(|b| !b.is_ascii_alphanumeric() && !b"._-/".contains(b)).filter(|w| w.len() > 7 && w.iter().any(|b| b"._".contains(b))) {
+                        found.insert(String::from_utf8_lossy(w).into_owned());
+                    }
+                }
+            }
+            found.iter().for_each(|w| println!("{w}"));
+        }
+        // unity <bundle or folder> [object id | class number | -] [longest list]: objects of Unity
+        // bundles as lines of JSON
+        "unity" => {
+            use pkm_rom_viewer::unity::{bundle::Bundle, serialized::Serialized};
+            let (root, longest) = (Path::new(arg(1)?), args.get(3).and_then(|s| s.parse().ok()).unwrap_or(8));
+            let wanted = args.get(2).and_then(|a| a.parse::<i64>().ok());
+            let mut files = vec![root.to_path_buf()];
+            while let Some(i) = files.iter().position(|p| p.is_dir()) {
+                let dir = files.swap_remove(i);
+                files.extend(std::fs::read_dir(dir)?.flatten().map(|e| e.path()));
+            }
+            files.sort();
+            let show = |p: &Path| -> Result<()> {
+                let b = Bundle::open(p)?;
+                let file = p.strip_prefix(root)?.display().to_string().replace('\\', "/");
+                for n in b.nodes.iter().filter(|n| !n.name.contains(".res")) {
+                    let s = Serialized::parse(b.read_all(n)?)?;
+                    if wanted.is_none() { println!("{}", serde_json::json!({"file": file, "node": n.name, "externals": s.externals})); }
+                    for o in s.objects.iter().filter(|o| wanted.is_none_or(|w| w == o.id || w == o.class as i64)) {
+                        let v = s.read(o)?;
+                        let v = if wanted.is_some() { v.json(longest) } else { v.get("m_Name").json(0) };
+                        println!("{}", serde_json::json!({"file": file, "id": o.id.to_string(), "class": o.class, "v": v}));
+                    }
+                }
+                Ok(())
+            };
+            for p in files { if let Err(e) = show(&p) { println!("ERR {}: {e:#}", p.display()); } }
+        }
+        // unity-survey <folder>: content of all Unity bundles in short
+        "unity-survey" => {
+            use pkm_rom_viewer::unity::{bundle::Bundle, serialized::Serialized};
+            use rayon::prelude::*;
+            let mut stack = vec![Path::new(arg(1)?).to_path_buf()];
+            let mut files = Vec::new();
+            while let Some(d) = stack.pop() {
+                for e in std::fs::read_dir(d)?.flatten() { if e.path().is_dir() { stack.push(e.path()) } else { files.push(e.path()) } }
+            }
+            files.sort();
+            let line = |p: &std::path::PathBuf| -> Result<String> {
+                let b = Bundle::open(p)?;
+                let mut out = String::new();
+                for n in b.nodes.iter().filter(|n| !n.name.contains(".res")) {
+                    let s = Serialized::parse(b.read_all(n)?)?;
+                    let mut classes = std::collections::BTreeMap::<i32, usize>::new();
+                    s.objects.iter().for_each(|o| *classes.entry(o.class).or_default() += 1);
+                    let v = s.of_class(142).next().map(|o| s.read(o)).transpose()?.unwrap_or(pkm_rom_viewer::unity::value::Value::Int(0));
+                    let list: Vec<_> = v.get("m_Container").pairs().map(|p| p.0.text().to_owned()).collect();
+                    out += &format!("{} {classes:?} {} {:?} deps {}", n.name, list.len(), &list[..list.len().min(5)], v.get("m_Dependencies").list().len());
+                }
+                Ok(out)
+            };
+            for (p, l) in files.par_iter().map(|p| (p, line(p))).collect::<Vec<_>>() {
+                println!("{}\t{}", p.strip_prefix(arg(1)?)?.display().to_string().replace('\\', "/"), l.unwrap_or_else(|e| format!("ERR {e:#}")));
             }
         }
         "tr-dump" => {
@@ -278,9 +406,14 @@ fn main() -> Result<()> {
             for a in lib.assets() {
                 let g = groups.entry((a.kind, a.group.clone())).or_default();
                 g.0 += 1;
-                if g.1.len() < 4 { g.1.push(a.name.clone()); }
+                // ALL: every name instead of the first ones
+                if g.1.len() < 4 || std::env::var("ALL").is_ok() { g.1.push(a.name.clone()); }
             }
             for ((k, g), (n, ex)) in groups { println!("{k:?} {g}: {n} {ex:?}"); }
+            // Paths address assets, so they have to be unique.
+            let mut seen = std::collections::HashSet::new();
+            let twice: Vec<_> = lib.assets().iter().filter(|a| !seen.insert((a.kind, &a.path))).map(|a| &a.path).collect();
+            if !twice.is_empty() { println!("{} paths are not unique: {:?}", twice.len(), &twice[..twice.len().min(5)]); }
         }
         // view <game> <model name part> <out> [clip name part] [frame] [variant]
         "view" => {
@@ -299,6 +432,32 @@ fn main() -> Result<()> {
             }
             let clip = args.get(4).filter(|c| *c != "-").and_then(|c| m.clips.iter().find(|x| x.name.contains(c.as_str())));
             shoot(&m.model, clip.map(|c| &*c.clip), args.get(5).and_then(|s| s.parse().ok()).unwrap_or(0.0), arg(3)?)?;
+        }
+        // poses <game> <model> <out> <clip@frame[@look]>...: poses side by side, "-" is the rest pose
+        "poses" => {
+            let lib = library::open(Path::new(arg(1)?))?;
+            let name = arg(2)?;
+            let i = lib.assets().iter().position(|a| a.kind == Kind::Model && (a.name.contains(name) || a.path.contains(name))).context("no such model")?;
+            let mut r = render::headless()?;
+            let cell = std::env::var("CELL").ok().and_then(|c| c.parse().ok()).unwrap_or(360u32);
+            let yaw = std::env::var("YAW").ok().and_then(|c| c.parse().ok()).unwrap_or(0.45f32);
+            let columns = (args.len() as u32 - 4).min(4);
+            let mut out = image::RgbaImage::new(cell * columns, cell * (args.len() as u32 - 4).div_ceil(columns));
+            for (k, spec) in args[4..].iter().enumerate() {
+                let v: Vec<&str> = spec.split('@').collect();
+                let m = lib.load_model(i, v.get(2).and_then(|s| s.parse().ok()).unwrap_or(0))?;
+                let mut pose = m.model.rest_pose();
+                match m.clips.iter().find(|c| c.name.contains(v[0])) {
+                    Some(c) => c.clip.apply(&m.model, v.get(1).and_then(|s| s.parse().ok()).unwrap_or(c.clip.frames() * 0.5), &mut pose),
+                    None => println!("{spec}: rest pose"),
+                }
+                r.set_model(Some(&m.model));
+                let camera = Camera { yaw, ..Camera::frame(m.model.bounds(&pose), 1.0) };
+                let opts = ViewOptions { background: [0.2, 0.22, 0.26], ..Default::default() };
+                r.render(&m.model, &pose, &camera, &opts, [cell - 2; 2]);
+                image::imageops::replace(&mut out, &r.read_back()?, (k as u32 % columns * cell).into(), (k as u32 / columns * cell).into());
+            }
+            out.save(arg(3)?)?;
         }
         // export <game> <model> <out.glb> [variant] [json]: `json` also writes the
         // viewer's vertex bounds at sample times, to compare importers with
@@ -743,6 +902,37 @@ fn main() -> Result<()> {
                 std::fs::write(Path::new(arg(2)?).join(format!("{n}.txt")), index)?;
             }
         }
+        // clip-sheet <game> <out.png> <cell size> <columns> <model>[;clip[;part of its length[;variant
+        // [;yaw[;zoom]]]]]...: models in the middle of movements
+        "clip-sheet" => {
+            let lib = library::open(Path::new(arg(1)?))?;
+            let (cell, columns): (u32, usize) = (arg(3)?.parse()?, arg(4)?.parse()?);
+            let list = args.get(5..).unwrap_or(&[]);
+            let mut out = image::RgbaImage::new(cell * columns as u32, cell * list.len().div_ceil(columns).max(1) as u32);
+            let mut r = render::headless()?;
+            for (k, spec) in list.iter().enumerate() {
+                let v: Vec<&str> = spec.split(';').collect();
+                let num = |i: usize| v.get(i).and_then(|s| s.parse::<f32>().ok());
+                let Some(i) = lib.assets().iter().position(|a| a.kind == Kind::Model && (a.name.contains(v[0]) || a.path.ends_with(v[0]))) else { println!("{k} no model {}", v[0]); continue };
+                let m = lib.load_model(i, num(3).unwrap_or(0.0) as usize)?;
+                let mut pose = m.model.rest_pose();
+                let clip = v.get(1).filter(|c| !c.is_empty()).and_then(|c| m.clips.iter().find(|x| x.name.contains(*c)));
+                if let Some(c) = clip { c.clip.apply(&m.model, (c.clip.frames() - 1.0) * num(2).unwrap_or(0.5), &mut pose); }
+                println!("{k} {} | {} | {:?} | {:?}", lib.assets()[i].name, clip.map_or("-", |c| &c.name), m.variants, m.model.bounds(&pose));
+                if std::env::var("LOOK").is_ok() {
+                    for (i, x) in m.model.materials.iter().enumerate() { println!("  {} {:?} {:?} {:?} {:?}", x.name, x.alpha, x.color, pose.uv[i], x.texture.map(|t| &m.model.textures[t].name)); }
+                    for (x, v) in m.model.meshes.iter().zip(&pose.mesh_visible) { println!("  {} {} {v}", x.name, m.model.materials[x.material].name); }
+                }
+                r.set_model(Some(&m.model));
+                let opts = ViewOptions { background: [0.2, 0.22, 0.26], grid: false, ..Default::default() };
+                let mut camera = Camera::frame(m.model.bounds(&pose), 1.0);
+                camera.yaw = num(4).unwrap_or(camera.yaw);
+                camera.distance *= num(5).unwrap_or(1.0);
+                r.render(&m.model, &pose, &camera, &opts, [cell - 2; 2]);
+                image::imageops::replace(&mut out, &r.read_back()?, ((k % columns) as u32 * cell).into(), ((k / columns) as u32 * cell).into());
+            }
+            out.save(arg(2)?)?;
+        }
         // textures <game> <every nth>: decodes textures, prints failures and formats
         "textures" => {
             use rayon::prelude::*;
@@ -816,6 +1006,13 @@ fn main() -> Result<()> {
                 }
             }
             out.save(arg(3)?)?;
+        }
+        // species <rom> <count>: German names of the first Pokémon as source code
+        "species" => {
+            let rom = Rom::open(Path::new(arg(1)?))?;
+            let (names, _) = pkm_rom_viewer::nds::gallery::Guide::read(&rom).context("names")?.names();
+            let list: Vec<String> = names.iter().skip(1).take(arg(2)?.parse()?).map(|n| format!("{n:?}")).collect();
+            for l in list.chunks(8) { println!("    {},", l.join(", ")); }
         }
         // nds-match <rom> <other>: which archives of the first are most like which of the
         // other, by equal members
@@ -936,10 +1133,66 @@ fn main() -> Result<()> {
             }
             println!("listed {listed}\nother picture {}: {:?}\nlisted but blank {}: {:?}", other.len(), &other[..other.len().min(80)], bad.len(), &bad[..bad.len().min(120)]);
         }
+        // tr-missed <game> [extension]: models (or textures) in the packs that the catalog does not list
+        "tr-missed" => {
+            use rayon::prelude::*;
+            let dir = Path::new(arg(1)?);
+            let lib = library::open(dir)?;
+            let fs = Trpfs::open(&pkm_rom_viewer::switch::source::SwitchSource::find_arc(dir).context("arc")?)?;
+            let known: std::collections::HashSet<u64> = lib.assets().iter().map(|a| fs.hash_of(&a.path)).collect();
+            let textures = args.get(2).is_some_and(|e| e == "bntx");
+            let skip = |n: &str| ["messagedat", "param_", "navmesh"].iter().any(|e| n.contains(e));
+            let mut hits: Vec<String> = (0..fs.packs.len() as u32).into_par_iter().filter(|&p| !skip(&fs.packs[p as usize].name)).flat_map_iter(|p| {
+                let files = fs.unpack(p).unwrap_or_default();
+                let mut out = Vec::new();
+                for (h, d) in files.iter().filter(|(h, _)| !known.contains(h)) {
+                    let name = if textures { pkm_rom_viewer::switch::bntx::name(d).ok() } else {
+                        memchr(&d[..d.len().min(3000)], b".trmsh").map(|at| {
+                            let start = d[..at].iter().rposition(|b| !b.is_ascii_graphic()).map_or(0, |i| i + 1);
+                            String::from_utf8_lossy(&d[start..at]).into_owned()
+                        })
+                    };
+                    if let Some(n) = name { out.push(format!("{} {h:016x} {n}", fs.packs[p as usize].name)); }
+                }
+                out
+            }).collect();
+            hits.sort();
+            println!("{} missed", hits.len());
+            hits.iter().for_each(|h| println!("{h}"));
+        }
+        // tr-words <arc> <start of a word>: all words of the packs that start so, with a pack
+        "tr-words" => {
+            use rayon::prelude::*;
+            let fs = Trpfs::open(Path::new(arg(1)?))?;
+            let start = arg(2)?.as_bytes();
+            let found = (0..fs.packs.len() as u32).into_par_iter().map(|p| {
+                let mut out = std::collections::BTreeMap::new();
+                for d in fs.unpack(p).iter().flat_map(|f| f.values()).filter(|d| !d.starts_with(b"BNTX")) {
+                    for w in d.split(|b| !b.is_ascii_alphanumeric() && *b != b'_').filter(|w| w.len() > start.len() && w[..start.len()].eq_ignore_ascii_case(start)) {
+                        out.insert(String::from_utf8_lossy(w).into_owned(), p);
+                    }
+                }
+                out
+            }).reduce(std::collections::BTreeMap::new, |mut a, b| { a.extend(b); a });
+            found.iter().for_each(|(w, p)| println!("{w} {}", fs.packs[*p as usize].name));
+        }
         // tr-packs <arc>: names and sizes of all packs
         "tr-packs" => {
             let fs = Trpfs::open(Path::new(arg(1)?))?;
             for (p, h) in fs.packs.iter().zip(&fs.pack_files) { println!("{}\t{}", p.name, h.len()); }
+        }
+        // events <bank folder> <file with words>: how many streams the words name
+        "events" => {
+            let banks = pkm_rom_viewer::switch::wwise::Banks::open(Path::new(arg(1)?));
+            let words: Vec<String> = std::fs::read_to_string(arg(2)?)?.lines().map(str::to_owned).collect();
+            let names = pkm_rom_viewer::switch::events::names(&banks, &words);
+            let mut stats = std::collections::BTreeMap::<String, (usize, usize, Vec<&str>)>::new();
+            for e in &banks.entries {
+                let s = stats.entry(e.file_name().to_owned()).or_default();
+                s.0 += 1;
+                if let Some(n) = names.get(&e.id) { s.1 += 1; if s.1 % 40 == 1 { s.2.push(n); } }
+            }
+            for (bank, (all, named, some)) in stats { println!("{bank}: {named} of {all} {:?}", &some[..some.len().min(6)]); }
         }
         // sounds <game> <every nth>: decodes sounds and prints statistics
         "sounds" => {
@@ -964,6 +1217,40 @@ fn main() -> Result<()> {
             }
             println!("{} sounds", res.len());
             for (k, (n, d)) in stats { println!("{k}: {n}, avg {:.1}s", d / n as f32); }
+        }
+        // data <game> [table or id [query]]: counts and problems, records of a table, or one record
+        "data" => {
+            let lib = library::open(Path::new(arg(1)?))?;
+            let t = Instant::now();
+            let d = lib.data().context("no data")?;
+            match args.get(2) {
+                None => {
+                    println!("read in {:?}", t.elapsed());
+                    for (id, title, list) in d.tables() { println!("{id} ({title}): {} {:?}", list.len(), list.iter().take(5).map(|r| r.name.as_str()).collect::<Vec<_>>()); }
+                    println!("notes {:?}", d.notes);
+                    let known = lib.assets().iter().map(|a| a.path.as_str()).collect();
+                    let bad = d.check(&known);
+                    println!("{} dead references {:?}", bad.len(), bad.iter().take(12).collect::<Vec<_>>());
+                }
+                Some(id) => match d.get(id) {
+                    Some(r) => println!("{}", serde_json::to_string_pretty(&r.value)?),
+                    None => for r in d.search(Some(id), args.get(3).map_or("", |q| q)) { println!("{}", r.value); },
+                },
+            }
+        }
+        // data-export <game> <folder>: all data as JSON files
+        "data-export" => {
+            let lib = library::open(Path::new(arg(1)?))?;
+            let d = lib.data().context("no data")?;
+            println!("{} files", pkm_rom_viewer::gamedata::export::export(&d, &lib.title(), lib.assets(), None, Path::new(arg(2)?))?.len());
+        }
+        // lengths <game> <group> <every nth>: seconds of the sounds of a group
+        "lengths" => {
+            use rayon::prelude::*;
+            let lib = library::open(Path::new(arg(1)?))?;
+            let list: Vec<usize> = (0..lib.assets().len()).filter(|&i| lib.assets()[i].kind == Kind::Sound && lib.assets()[i].group == args[2]).step_by(arg(3)?.parse()?).collect();
+            for (i, r) in list.par_iter().map(|&i| (i, lib.load_sound(i).map(|s| s.duration()))).collect::<Vec<_>>() { print!("{} {}; ", lib.assets()[i].name, r.map_or_else(|e| e.to_string(), |d| format!("{d:.0}"))); }
+            println!();
         }
         // wav <game> <name part> <out>
         "wav" => {

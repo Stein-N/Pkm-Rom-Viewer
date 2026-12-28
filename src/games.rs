@@ -12,6 +12,8 @@ use std::path::{Path, PathBuf};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash, PartialOrd, Ord)]
 pub enum System {
+    Gb,
+    Gba,
     Ds,
     N3ds,
     Switch,
@@ -20,10 +22,12 @@ pub enum System {
 }
 
 impl System {
-    pub const ALL: [Self; 5] = [Self::Ds, Self::N3ds, Self::Switch, Self::Switch2, Self::Mobile];
+    pub const ALL: [Self; 7] = [Self::Gb, Self::Gba, Self::Ds, Self::N3ds, Self::Switch, Self::Switch2, Self::Mobile];
 
     pub fn label(self) -> &'static str {
         match self {
+            Self::Gb => "Game Boy",
+            Self::Gba => "Game Boy Advance",
             Self::Ds => "Nintendo DS",
             Self::N3ds => "Nintendo 3DS",
             Self::Switch => "Nintendo Switch",
@@ -53,8 +57,20 @@ pub struct Info {
 }
 
 /// Product code without its region or title id, German title, year. DS and 3DS
-/// games of one language have the same first three letters everywhere.
-const KNOWN: [(&str, &str, u16); 33] = [
+/// games of one language have the same first three letters everywhere. Game Boy
+/// games are known by their internal name.
+const KNOWN: [(&str, &str, u16); 44] = [
+    ("POKEMON RED", "Pokémon Rote Edition", 1996),
+    ("POKEMON BLUE", "Pokémon Blaue Edition", 1996),
+    ("POKEMON YELLOW", "Pokémon Gelbe Edition", 1998),
+    ("POKEMON_GLD", "Pokémon Goldene Edition", 1999),
+    ("POKEMON_SLV", "Pokémon Silberne Edition", 1999),
+    ("PM_CRYSTAL", "Pokémon Kristall-Edition", 2000),
+    ("AXV", "Pokémon Rubin-Edition", 2002),
+    ("AXP", "Pokémon Saphir-Edition", 2002),
+    ("BPR", "Pokémon Feuerrote Edition", 2004),
+    ("BPG", "Pokémon Blattgrüne Edition", 2004),
+    ("BPE", "Pokémon Smaragd-Edition", 2004),
     ("ADA", "Pokémon Diamant-Edition", 2006),
     ("APA", "Pokémon Perl-Edition", 2006),
     ("CPU", "Pokémon Platin-Edition", 2008),
@@ -105,6 +121,8 @@ pub fn identify(path: &Path) -> Info {
         _ if path.is_dir() && masters::is_pack(path) => (System::Mobile, String::new(), State::Ready),
         _ if path.is_dir() && Archive::find(path).is_some() => (System::Switch2, title_id(path).unwrap_or_default(), State::Ready),
         _ if path.is_dir() => (System::Switch, title_id(path).unwrap_or_default(), State::Ready),
+        Some("gb" | "gbc" | "sgb") => (System::Gb, gb_name(path).unwrap_or_default(), State::Ready),
+        Some("gba") => (System::Gba, part(path, 0xAC, 4).map(ascii).unwrap_or_default(), State::Ready),
         Some("nds" | "srl") => (System::Ds, part(path, 12, 4).map(ascii).unwrap_or_default(), State::Ready),
         _ => {
             let (code, readable) = n3ds::rom::identify(path);
@@ -128,6 +146,14 @@ fn part(path: &Path, at: u64, len: usize) -> Option<Vec<u8>> {
     let mut out = vec![0; len];
     f.read_exact(&mut out).ok()?;
     Some(out)
+}
+
+/// Internal name. Color games have a product code right behind it.
+fn gb_name(path: &Path) -> Option<String> {
+    let d = part(path, 0x134, 16)?;
+    let name: String = d.iter().map_while(|&b| (b.is_ascii_graphic() || b == b' ').then_some(b as char)).collect();
+    let known = KNOWN.iter().find(|k| k.0.len() > 4 && name.starts_with(k.0));
+    Some(known.map_or(name, |k| k.0.to_owned()))
 }
 
 fn ascii(d: Vec<u8>) -> String {
@@ -191,6 +217,15 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("pkm-games-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("Game/exefs")).unwrap();
+        let mut gb = vec![0; 0x150];
+        gb[0x134..0x143].copy_from_slice(b"POKEMON_GLDAAUE");
+        std::fs::write(dir.join("g.gbc"), gb).unwrap();
+        let i = identify(&dir.join("g.gbc"));
+        assert_eq!((i.title.as_str(), i.code.as_str(), i.system), ("Pokémon Goldene Edition", "POKEMON_GLD", System::Gb));
+        let mut gba = vec![0; 0xC0];
+        gba[0xAC..0xB0].copy_from_slice(b"BPRE");
+        std::fs::write(dir.join("f.gba"), gba).unwrap();
+        assert_eq!(identify(&dir.join("f.gba")).title, "Pokémon Feuerrote Edition");
         std::fs::write(dir.join("a.nds"), b"POKEMON B\0\0\0IRBD").unwrap();
         let i = identify(&dir.join("a.nds"));
         assert_eq!((i.title.as_str(), i.system, i.year, i.state), ("Pokémon Schwarze Edition", System::Ds, Some(2010), State::Ready));

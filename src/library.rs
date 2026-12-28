@@ -1,6 +1,9 @@
 //! Common interface to the assets of an opened game.
 
 use crate::audio::Sound;
+use crate::gamedata::Dataset;
+use crate::gb::source::GbSource;
+use crate::gba::source::GbaSource;
 use crate::gfpak::source::GfpakSource;
 use crate::katana::archive::Archive;
 use crate::katana::source::KatanaSource;
@@ -14,6 +17,7 @@ use crate::unity::source::UnitySource;
 use crate::world::World;
 use anyhow::{Result, bail};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash, PartialOrd, Ord)]
 pub enum Kind {
@@ -53,6 +57,14 @@ pub trait Source: Send + Sync {
     fn load_model(&self, asset: usize, variant: usize) -> Result<LoadedModel>;
     fn load_textures(&self, asset: usize) -> Result<Vec<Texture>>;
     fn load_sound(&self, asset: usize) -> Result<Sound>;
+    /// Whether there is `data`, which may take a moment to read
+    fn has_data(&self) -> bool {
+        false
+    }
+    /// Values, maps, texts and scripts, for games that are read so far
+    fn data(&self) -> Option<Arc<Dataset>> {
+        None
+    }
     fn load_world(&self, _asset: usize, _variant: usize) -> Result<World> {
         bail!("Für dieses Spiel gibt es noch keine Weltansicht.")
     }
@@ -79,6 +91,8 @@ pub fn open(path: &Path) -> Result<Box<dyn Source>> {
         return Ok(Box::new(SwitchSource::open(path)?));
     }
     match path.extension().and_then(|e| e.to_str()).map(str::to_lowercase).as_deref() {
+        Some("gb" | "gbc" | "sgb") => Ok(Box::new(GbSource::open(path)?)),
+        Some("gba") => Ok(Box::new(GbaSource::open(path)?)),
         Some("nds" | "srl") => Ok(Box::new(NdsSource::open(path)?)),
         Some("cia" | "3ds" | "cci" | "cxi" | "app") => Ok(Box::new(N3dsSource::open(path)?)),
         Some("trpfd" | "trpfs") => {
@@ -93,7 +107,7 @@ pub fn open(path: &Path) -> Result<Box<dyn Source>> {
 }
 
 /// Extensions recognized when looking for games.
-const ROMS: [&str; 5] = ["nds", "cia", "3ds", "cci", "cxi"];
+const ROMS: [&str; 9] = ["gb", "gbc", "sgb", "gba", "nds", "cia", "3ds", "cci", "cxi"];
 
 /// Platform of a game that is not open yet, judged by its file name.
 pub fn platform_of(path: &Path) -> &'static str {

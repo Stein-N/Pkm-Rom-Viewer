@@ -14,10 +14,13 @@ pub fn load(d: &[u8]) -> Result<Vec<Texture>> {
 }
 
 /// Like `load`, but turned into what people expect to see: normal maps get
-/// their blue channel, which the game computes, back.
+/// their blue channel, which the game computes, back. Masks may have nothing in
+/// the alpha channel, which is just another one of theirs.
 pub fn load_visible(d: &[u8]) -> Result<Vec<Texture>> {
     let mut list = load(d)?;
     list.iter_mut().filter(|t| t.format == "BC5" && !t.name.ends_with("_flw")).for_each(complete_normals);
+    let is_mask = |t: &&mut Texture| ["_lym", "_msk", "_rgn", "_mtl"].iter().any(|e| t.name.ends_with(e));
+    list.iter_mut().filter(is_mask).filter(|t| t.is_invisible()).for_each(Texture::make_opaque);
     Ok(list)
 }
 
@@ -40,6 +43,13 @@ pub fn from_blocks(name: String, [width, height]: [u32; 2], format: u32, src: &[
     let (bw, bh) = (width.div_ceil(f.bw) as usize, height.div_ceil(f.bh) as usize);
     src.sub(0, bw * bh * f.bpb)?;
     let data = deswizzle(src, bw, bh, f.bpb, 16, true);
+    decode(Raw { name, width, height, format, data, swizzle: [2, 3, 4, 5] })
+}
+
+/// A picture from another container, already in rows of pixels or blocks.
+pub fn from_rows(name: String, [width, height]: [u32; 2], format: u32, src: &[u8]) -> Result<Texture> {
+    let f = Format::from_id(format).with_context(|| format!("{name}: format {format:#x}"))?;
+    let data = src.sub(0, width.div_ceil(f.bw) as usize * height.div_ceil(f.bh) as usize * f.bpb)?.to_vec();
     decode(Raw { name, width, height, format, data, swizzle: [2, 3, 4, 5] })
 }
 
@@ -73,6 +83,30 @@ fn first(d: &[u8]) -> Result<usize> {
 pub fn name(d: &[u8]) -> Result<String> {
     let at = d.u64_at(first(d)? + 0x60)? as usize;
     d.fixed_str(at + 2, d.u16_at(at)? as usize)
+}
+
+/// Names of all textures
+pub fn names(d: &[u8]) -> Result<Vec<String>> {
+    if !d.magic(b"BNTX") {
+        bail!("not a BNTX file");
+    }
+    let table = d.u64_at(0x28)? as usize;
+    (0..d.u32_at(0x24)? as usize)
+        .map(|i| {
+            let at = d.u64_at(d.u64_at(table + 8 * i)? as usize + 0x60)? as usize;
+            d.fixed_str(at + 2, d.u16_at(at)? as usize)
+        })
+        .collect()
+}
+
+/// Name of the file as its header states it. The start of the file is enough.
+pub fn file_name(d: &[u8]) -> Result<String> {
+    if !d.magic(b"BNTX") {
+        bail!("not a BNTX file");
+    }
+    let rest = d.get(d.u32_at(0x10)? as usize..).context("name")?;
+    let end = rest.iter().take(256).position(|&b| b == 0).context("name without end")?;
+    Ok(String::from_utf8_lossy(&rest[..end]).into_owned())
 }
 
 /// The first texture in the largest stored size within `limit` pixels.
@@ -205,6 +239,11 @@ impl Format {
         let astc = |name, bw, bh| Format { name, bw, bh, bpb: 16, kind: Kind::Astc };
         Some(match id {
             0x02 => raw("R8", 1, |p| [p[0], 0, 0, 255]),
+            0x05 => raw("RGB5A1", 2, |p| {
+                let v = u16::from_le_bytes([p[0], p[1]]) as u32;
+                let e = |v: u32| ((v & 31) * 255 / 31) as u8;
+                [e(v), e(v >> 5), e(v >> 10), if v >> 15 != 0 { 255 } else { 0 }]
+            }),
             0x07 => raw("R5G6B5", 2, |p| {
                 let v = u16::from_le_bytes([p[0], p[1]]) as u32;
                 let e = |v: u32, m: u32| (v * 255 / m) as u8;

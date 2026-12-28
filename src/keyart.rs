@@ -15,6 +15,21 @@ use std::time::Duration;
 const COVERS: &str = "https://art.gametdb.com";
 /// Entry of Pokémon Masters EX in the App Store
 const MASTERS: &str = "https://itunes.apple.com/lookup?id=1442061397&country=de";
+/// Covers of the older games, by the names a preservation project gave them
+const BOXES: &str = "https://raw.githubusercontent.com/libretro-thumbnails/Nintendo_-_Game_Boy";
+const OLDER: [(&str, &str); 11] = [
+    ("POKEMON RED", "/master/Named_Boxarts/Pokemon%20-%20Rote%20Edition%20(Germany)%20(SGB%20Enhanced)"),
+    ("POKEMON BLUE", "/master/Named_Boxarts/Pokemon%20-%20Blaue%20Edition%20(Germany)%20(SGB%20Enhanced)"),
+    ("POKEMON YELLOW", "/master/Named_Boxarts/Pokemon%20-%20Gelbe%20Edition%20-%20Special%20Pikachu%20Edition%20(Germany)%20(CGB%2BSGB%20Enhanced)"),
+    ("POKEMON_GLD", "_Color/master/Named_Boxarts/Pokemon%20-%20Goldene%20Edition%20(Germany)%20(SGB%20Enhanced)%20(GB%20Compatible)"),
+    ("POKEMON_SLV", "_Color/master/Named_Boxarts/Pokemon%20-%20Silberne%20Edition%20(Germany)%20(SGB%20Enhanced)%20(GB%20Compatible)"),
+    ("PM_CRYSTAL", "_Color/master/Named_Boxarts/Pokemon%20-%20Kristall-Edition%20(Germany)"),
+    ("AXV", "_Advance/master/Named_Boxarts/Pokemon%20-%20Rubin-Edition%20(Germany)"),
+    ("AXP", "_Advance/master/Named_Boxarts/Pokemon%20-%20Saphir-Edition%20(Germany)"),
+    ("BPR", "_Advance/master/Named_Boxarts/Pokemon%20-%20Feuerrote%20Edition%20(Germany)"),
+    ("BPG", "_Advance/master/Named_Boxarts/Pokemon%20-%20Blattgruene%20Edition%20(Germany)"),
+    ("BPE", "_Advance/master/Named_Boxarts/Pokemon%20-%20Smaragd-Edition%20(Germany)"),
+];
 const LARGEST: u64 = 4 << 20;
 
 /// Square picture of a game, `size` pixels wide. `store` keeps downloads; files
@@ -26,7 +41,15 @@ pub fn load(game: &Path, store: Option<&Path>, size: u32) -> Option<RgbaImage> {
         return stored(store, "Masters EX", masters_icon).ok().map(|i| square(&i, 0.0, 1.0, size));
     }
     if game.is_dir() {
-        return switch_icon(game).map(|i| square(&i, 0.0, 1.0, size));
+        // Not every dump has the icon, but the user may have put a picture there.
+        let own = || stored(store, &games::identify(game).code, || anyhow::bail!("no picture")).ok();
+        return switch_icon(game).or_else(own).map(|i| square(&i, 0.0, 1.0, size));
+    }
+    if matches!(ext.to_str(), Some("gb" | "gbc" | "sgb" | "gba")) {
+        let code = games::identify(game).code;
+        let id = if code.len() == 4 { &code[..3] } else { &code };
+        let (_, place) = OLDER.iter().find(|o| o.0 == id)?;
+        return stored(store, id, || fetch(&format!("{BOXES}{place}.png"))).ok().map(|i| square(&i, 0.0, 1.0, size));
     }
     // The boxes have a strip with the name of the console at one side.
     let (system, code, icon, left, right) = match ext.to_str()? {
