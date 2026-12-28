@@ -55,6 +55,78 @@ pub fn floating(ui: &Ui, rect: Rect, id: &str, align: egui::Align2, add: &mut dy
         });
 }
 
+/// A speech bubble for something on a map. It belongs to its place there and
+/// moves out of view together with it.
+#[derive(Default)]
+pub struct Bubble {
+    /// What it is about
+    of: Option<egui::Id>,
+    /// Size in the last frame
+    size: Option<egui::Vec2>,
+    /// Direction from the place to the bubble, 1 or -1 on each axis
+    side: Option<egui::Vec2>,
+}
+
+impl Bubble {
+    /// Between the place and the closest corner of the bubble
+    const GAP: f32 = 34.0;
+
+    /// Forgets where it was, so that it looks for a free side again.
+    pub fn close(&mut self) {
+        *self = Self::default();
+    }
+
+    /// Shows it at `tip`, a position on screen, within the map in `rect`.
+    pub fn show(&mut self, ui: &mut Ui, rect: Rect, of: impl std::hash::Hash + std::fmt::Debug, tip: egui::Pos2, add: &mut dyn FnMut(&mut Ui)) {
+        let of = egui::Id::unique(of);
+        if self.of != Some(of) {
+            *self = Self { of: Some(of), ..Self::default() };
+        }
+        let known = self.size;
+        let size = known.unwrap_or(egui::vec2(280.0, 60.0));
+        // The side stays while the map moves, otherwise the bubble would jump.
+        if known.is_some() && self.side.is_none() {
+            let free = |before: f32, after: f32, need: f32| if after >= need || after >= before { 1.0 } else { -1.0 };
+            let need = size + egui::Vec2::splat(Self::GAP);
+            self.side = Some(egui::vec2(free(tip.x - rect.left(), rect.right() - tip.x, need.x), free(tip.y - rect.top(), rect.bottom() - tip.y, need.y)));
+        }
+        let side = self.side.unwrap_or(egui::Vec2::splat(1.0));
+        let corner = tip + side * Self::GAP;
+        let area = Rect::from_two_pos(corner, corner + side * size);
+        if known.is_some() && !area.expand(Self::GAP).intersects(rect) {
+            return;
+        }
+        // Part of the map's own layer: below its toolbars and cut off at its edge
+        let space = Rect::from_min_size(area.min, egui::vec2(280.0, f32::INFINITY));
+        let mut ui = ui.new_child(egui::UiBuilder::new().id_salt(("bubble", of)).max_rect(space));
+        ui.set_clip_rect(rect.intersect(ui.clip_rect()));
+        if known.is_none() {
+            // Its size is only known after the first time.
+            ui.set_invisible();
+        } else {
+            // The map does not notice the mouse here.
+            ui.interact(area, ui.scope_id().with("back"), egui::Sense::click_and_drag());
+        }
+        let back = ui.painter().add(egui::Shape::Noop);
+        let style = theme::overlay();
+        let shown = egui::Frame::new().inner_margin(style.inner_margin).show(&mut ui, |ui| add(ui)).response.rect;
+        if self.size != Some(shown.size()) {
+            self.size = Some(shown.size());
+            ui.ctx().request_repaint();
+        }
+        let fill = style.fill.to_opaque();
+        let line = egui::Stroke::new(1.0, theme::MUTED);
+        let from = [corner + egui::vec2(side.x * 30.0, side.y), corner + egui::vec2(side.x, side.y * 30.0)];
+        let mut shapes = vec![
+            egui::Shape::rect_filled(shown, style.corner_radius, fill),
+            egui::Shape::rect_stroke(shown, style.corner_radius, line, egui::StrokeKind::Inside),
+            egui::Shape::convex_polygon(vec![tip, from[0], from[1]], fill, egui::Stroke::NONE),
+        ];
+        shapes.extend(from.map(|f| egui::Shape::line_segment([tip, f], line)));
+        ui.painter().set(back, egui::Shape::Vec(shapes));
+    }
+}
+
 /// Moving and zooming a picture with the mouse
 #[derive(Default)]
 pub struct Pan {
@@ -130,6 +202,46 @@ impl Output {
 /// The last rendered image
 pub fn snapshot(r: &Renderer, name: &str) -> Output {
     Output::png(format!("{name} – Ansicht"), r.read_back())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::testing::Driver;
+    use super::*;
+    use egui::{Pos2, pos2, vec2};
+
+    /// Shows a bubble with a square of 100 points at each of the places and
+    /// returns where the square was last.
+    fn places(tips: &[Pos2]) -> Vec<Pos2> {
+        let (mut d, mut b) = (Driver::wide(), Bubble::default());
+        let mut show = |tip: Pos2| {
+            let mut at = Pos2::ZERO;
+            for _ in 0..3 {
+                d.frame(vec![], &mut |ui| {
+                    let rect = ui.max_rect();
+                    b.show(ui, rect, 1, tip, &mut |ui| at = ui.allocate_exact_size(vec2(100.0, 100.0), egui::Sense::hover()).0.min);
+                });
+            }
+            at
+        };
+        tips.iter().map(|t| show(*t)).collect()
+    }
+
+    #[test]
+    fn a_bubble_moves_with_its_place() {
+        // Also to where a new one would open on the other side
+        let tips = [pos2(300.0, 300.0), pos2(340.0, 250.0), pos2(1200.0, 700.0)];
+        let at = places(&tips);
+        assert!(at[0].x > tips[0].x && at[0].y > tips[0].y);
+        assert!(at.iter().zip(tips).all(|(a, t)| *a - t == at[0] - tips[0]), "{at:?}");
+    }
+
+    #[test]
+    fn a_bubble_opens_where_there_is_room() {
+        let tip = pos2(1200.0, 700.0);
+        let at = places(&[tip])[0];
+        assert!(at.x + 100.0 < tip.x && at.y + 100.0 < tip.y, "{at:?}");
+    }
 }
 
 /// Drives widgets with simulated input, without a window or GPU.

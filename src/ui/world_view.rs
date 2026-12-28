@@ -182,7 +182,7 @@ fn steering(ui: &Ui, resp: &egui::Response) -> Steering {
     } else if resp.dragged() {
         s.turn = [d.x, d.y];
     }
-    if resp.contains_pointer() {
+    if resp.hovered() {
         let (scroll, zoom) = ui.input(|i| (i.smooth_scroll_delta().y, i.zoom_delta()));
         s.zoom = (-scroll * 0.0025).exp() / zoom;
     }
@@ -409,16 +409,17 @@ impl WorldView {
         let (view, recreated, in_view) = renderer.render_world(&c.world, &camera, &self.options, c.time, size);
         c.in_view = in_view;
         self.viewport.paint(ui, rect, state, view, recreated);
+        // Below the marks, whose bubble must stay readable
+        if self.labels {
+            for (p, at) in labels(&c.world.places, &camera, rect) {
+                name_tag(ui, rect, at, &p.name);
+            }
+        }
         let mut go = None;
         if let (Some(matrix), Some(k)) = (c.world.matrix, &mut known) {
             go = self.marks.show(ui, &resp, &camera, matrix, k);
         } else if let (Some(map), Some(k)) = (&c.world.map, &mut known) {
             go = self.marks.show_meters(ui, &resp, &camera, map, k);
-        }
-        if self.labels {
-            for (p, at) in labels(&c.world.places, &camera, rect) {
-                name_tag(ui, rect, at, &p.name);
-            }
         }
 
         let mut action = None;
