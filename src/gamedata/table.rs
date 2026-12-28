@@ -42,7 +42,7 @@ const COLUMNS: [(&str, Columns); 11] = [
         ("Klasse", "class", 150.0), ("Name", "name", 130.0), ("Nr.", "number", 44.0), ("Kampf", "battle", 80.0), ("Team", "@party", 430.0),
         ("Items", "items", 170.0), ("Preisgeld", "reward", 74.0),
     ]),
-    ("encounters", &[("Karte", "name", 210.0), ("Methoden", "@methods", 220.0), ("Level", "@levels", 70.0), ("Pokémon", "@wild", 520.0)]),
+    ("encounters", &[("Karte", "name", 170.0), ("Methoden", "@methods", 140.0), ("Level", "@levels", 60.0), ("Pokémon", "@wild", 520.0)]),
     ("maps", &[
         ("ID", "@id", 64.0), ("Name", "name", 200.0), ("Umgebung", "environment", 90.0), ("Breite", "width", 56.0), ("Höhe", "height", 52.0),
         ("Tileset", "tileset", 90.0), ("Musik", "music", 190.0), ("Personen", "@people", 68.0), ("Warps", "@warps", 54.0),
@@ -184,7 +184,7 @@ pub fn script(d: &Dataset, v: &Value) -> Vec<Line> {
         Some(Line {
             label: c["label"].as_str().map(str::to_owned),
             command: c["command"].as_str().unwrap_or_default().to_owned(),
-            args: m.iter().filter(|(k, _)| !["label", "command"].contains(&k.as_str())).map(arg).collect(),
+            args: m.iter().filter(|(k, v)| !v.is_null() && !["label", "command"].contains(&k.as_str())).map(arg).collect(),
         })
     };
     v["commands"].as_array().into_iter().flatten().filter_map(line).collect()

@@ -3,6 +3,7 @@
 use crate::ui::{Output, amount};
 use crate::ui::agents::Agents;
 use crate::ui::browser::Browser;
+use crate::ui::data_view::{self, DataView};
 use crate::ui::download::Download;
 use crate::ui::home::{self, Home};
 use crate::ui::keyart::Keyarts;
@@ -19,6 +20,7 @@ use pkm_rom_viewer::audio::Sound;
 use pkm_rom_viewer::batch::{self, Progress, Summary};
 use pkm_rom_viewer::export;
 use pkm_rom_viewer::folders::{self, Folders, Stored};
+use pkm_rom_viewer::gamedata::{self, Dataset};
 use pkm_rom_viewer::games::{self, Info, display_name};
 use pkm_rom_viewer::library::{self, Kind, LoadedModel, Source};
 use pkm_rom_viewer::icon::pokeball;
@@ -32,12 +34,14 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::Instant;
 
 /// `pkm-rom-viewer --mcp [--folder <folder>]` or
-/// `pkm-rom-viewer [game] [--select <name>] [--clip <name>] [--place <name>] [--export <group>] [--download] [--agents] [--folder <folder>] [--screenshot <png>]`
+/// `pkm-rom-viewer [game] [--select <name>] [--data <table or record>] [--clip <name>] [--place <name>] [--export <group>] [--download] [--agents] [--folder <folder>] [--screenshot <png>]`
 #[derive(Default)]
 #[cfg_attr(test, derive(Debug, PartialEq))]
 pub struct Args {
     game: Option<PathBuf>,
     select: Option<String>,
+    /// Table or record to show in the tab for data
+    data: Option<String>,
     clip: Option<String>,
     place: Option<String>,
     export: Option<String>,
@@ -58,6 +62,7 @@ impl Args {
         while let Some(s) = it.next() {
             match s.as_str() {
                 "--select" => a.select = it.next(),
+                "--data" => a.data = it.next(),
                 "--clip" => a.clip = it.next(),
                 "--place" => a.place = it.next(),
                 "--export" => a.export = it.next(),
@@ -86,6 +91,7 @@ enum Loaded {
     Textures(Vec<Texture>),
     Sound(Sound),
     World(Box<World>, usize),
+    Data(Arc<Dataset>),
     /// Finished export, or why it failed
     Saved(Result<Saved, String>),
 }
@@ -127,6 +133,7 @@ enum View {
     Texture,
     Sound,
     World,
+    Data,
 }
 
 pub struct App {
@@ -144,6 +151,7 @@ pub struct App {
     textures: TextureView,
     sounds: SoundView,
     worlds: WorldView,
+    data: DataView,
     tx: Sender<Reply>,
     rx: Receiver<Reply>,
     /// Number of the latest request; older replies are ignored.
@@ -187,6 +195,7 @@ impl App {
             textures: TextureView::default(),
             sounds: SoundView::new(),
             worlds: WorldView::new(),
+            data: DataView::default(),
             tx,
             rx,
             job: 0,
@@ -335,6 +344,7 @@ impl App {
         self.sounds.clear();
         self.models.clear();
         self.worlds.clear();
+        self.data.clear();
         self.view = View::Empty;
         self.game = None;
         self.add_game(&path);
@@ -378,6 +388,41 @@ impl App {
             Ok(Saved { text, dir })
         };
         self.spawn(ctx, label, 0, move || Ok(Loaded::Saved(work().map_err(|e| format!("{e:#}")))));
+    }
+
+    /// Reads the data of the game when they are looked at for the first time.
+    fn load_data(&mut self, ctx: &egui::Context) {
+        let Some(source) = self.game.as_ref().map(|g| g.source.clone()).filter(|_| !self.data.is_loaded() && self.busy.is_none()) else { return };
+        self.spawn(ctx, "Daten werden gelesen …".into(), 0, move || {
+            let data = source.data().ok_or_else(|| anyhow::anyhow!("Die Daten dieses Spiels lassen sich nicht lesen."))?;
+            // Prepares the search as well.
+            data.find("pokemon", "x");
+            Ok(Loaded::Data(data))
+        });
+    }
+
+    fn data_action(&mut self, ctx: &egui::Context, action: data_view::Action) {
+        let Some(g) = &mut self.game else { return };
+        match action {
+            data_view::Action::Open(path) => {
+                let assets = g.source.assets();
+                if let Some(i) = assets.iter().position(|a| a.path == path) {
+                    g.browser.select(assets, i);
+                    self.load(ctx, i, 0);
+                }
+            }
+            data_view::Action::Export(table) => {
+                let source = g.source.clone();
+                let Some(dir) = self.export_folder().map(|d| d.join("Daten")) else { return };
+                let work = move || -> anyhow::Result<Saved> {
+                    let data = source.data().ok_or_else(|| anyhow::anyhow!("Die Daten dieses Spiels lassen sich nicht lesen."))?;
+                    let only = table.map(|t| vec![t.to_owned()]);
+                    let files = gamedata::export::export(&data, &source.title(), source.assets(), only.as_deref(), &dir)?;
+                    Ok(Saved { text: format!("Exportiert: {} JSON-Dateien", thousands(files.len())), dir })
+                };
+                self.spawn(ctx, "Daten werden exportiert …".into(), 0, move || Ok(Loaded::Saved(work().map_err(|e| format!("{e:#}")))));
+            }
+        }
     }
 
     fn export_many(&mut self, ctx: &egui::Context, list: Vec<usize>, variant: usize) {
@@ -497,11 +542,17 @@ impl App {
                 Ok(l) => l,
                 Err(e) => {
                     self.fail(e);
+                    // Otherwise they would be read again and again.
+                    if let Some(g) = self.game.as_mut().filter(|g| g.browser.data && !self.data.is_loaded()) {
+                        (g.browser.data, g.browser.has_data) = (false, false);
+                    }
                     continue;
                 }
             };
             if let Loaded::Game(source) = loaded {
-                let browser = Browser::new(source.assets());
+                let mut browser = Browser::new(source.assets());
+                browser.has_data = source.has_data();
+                browser.data = browser.has_data && self.args.data.is_some();
                 let path = self.args.game.clone().unwrap_or_default();
                 let info = self.add_game(&path);
                 self.game = Some(Game { path, info, source: source.into(), browser });
@@ -520,7 +571,7 @@ impl App {
                 continue;
             }
             let Some(g) = &self.game else { continue };
-            let a = &g.source.assets()[r.asset];
+            let Some(a) = g.source.assets().get(r.asset) else { continue };
             match loaded {
                 Loaded::Model(m, variant) => {
                     self.models.set(*m, a.name.clone(), a.path.clone(), variant);
@@ -543,6 +594,15 @@ impl App {
                         self.worlds.visit(&p);
                     }
                     self.view = View::World;
+                }
+                Loaded::Data(d) => {
+                    self.data.set(d, &*g.source);
+                    if let Some(what) = self.args.data.take() {
+                        self.data.find(&what);
+                        if let Some(p) = self.args.place.take() {
+                            self.data.focus(&p);
+                        }
+                    }
                 }
                 Loaded::Game(_) | Loaded::Saved(_) => {}
             }
@@ -693,7 +753,8 @@ impl App {
         let kinds = [(Kind::Model, "Modelle"), (Kind::Texture, "Texturen"), (Kind::Sound, "Sounds"), (Kind::World, "Karten")];
         let counts: Vec<_> = kinds.iter().map(|(k, l)| (*k, *l, assets.iter().filter(|a| a.kind == *k).count())).filter(|c| c.2 > 0).collect();
         let tile = egui::vec2(128.0, 76.0);
-        let width = (counts.len() as f32 * (tile.x + 12.0) - 12.0).max(420.0);
+        let tiles = counts.len() + usize::from(g.browser.has_data);
+        let width = (tiles as f32 * (tile.x + 12.0) - 12.0).max(420.0);
         let area = egui::Rect::from_center_size(rect.center(), egui::vec2(width.min(rect.width() - 24.0), 300.0));
         ui.scope_builder(egui::UiBuilder::new().max_rect(area), |ui| {
             ui.horizontal(|ui| {
@@ -711,18 +772,22 @@ impl App {
             ui.add_space(18.0);
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 12.0;
-                for (kind, label, n) in counts {
+                let data = g.browser.has_data.then(|| (None, "Tabellen, Skripte", "Daten".to_owned()));
+                for (kind, label, n) in counts.into_iter().map(|(k, l, n)| (Some(k), l, thousands(n))).chain(data) {
                     let (r, resp) = ui.allocate_exact_size(tile, egui::Sense::click());
                     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{n} {label}")));
-                    let on = g.browser.kind == kind;
+                    let on = kind == (!g.browser.data).then_some(g.browser.kind);
                     let line = egui::Stroke::new(1.0, if on || resp.hovered() { theme::ACCENT } else { theme::LINE });
                     let fill = if resp.hovered() { theme::CARD } else { theme::PANEL };
                     ui.painter().rect(r, egui::CornerRadius::same(10), fill, line, egui::StrokeKind::Inside);
                     let at = |y: f32| egui::pos2(r.left() + 14.0, r.top() + y);
-                    ui.painter().text(at(28.0), egui::Align2::LEFT_CENTER, thousands(n), theme::bold(21.0), egui::Color32::WHITE);
+                    ui.painter().text(at(28.0), egui::Align2::LEFT_CENTER, n, theme::bold(21.0), egui::Color32::WHITE);
                     ui.painter().text(at(54.0), egui::Align2::LEFT_CENTER, label, egui::FontId::proportional(13.0), theme::MUTED);
                     if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-                        g.browser.show_kind(kind);
+                        match kind {
+                            Some(k) => g.browser.show_kind(k),
+                            None => g.browser.data = true,
+                        }
                     }
                 }
             });
@@ -855,10 +920,16 @@ impl eframe::App for App {
 
         let mut picked = None;
         let mut marked = None;
+        let mut data_action = None;
         if let Some(g) = &mut self.game {
             egui::Panel::left("browser").default_size(330.0).size_range(260.0..=560.0).frame(theme::panel(theme::PANEL, 12)).show(
                 ui,
-                |ui| picked = g.browser.show(ui, g.source.assets()),
+                |ui| {
+                    picked = g.browser.show(ui, g.source.assets());
+                    if g.browser.data {
+                        data_action = self.data.show_list(ui);
+                    }
+                },
             );
             marked = g.browser.export.take();
         }
@@ -872,15 +943,23 @@ impl eframe::App for App {
         let mut action = None;
         let mut world_action = None;
         let mut output = None;
-        if matches!(self.view, View::Model | View::Texture | View::World) {
+        // Going back to the other tabs shows what was there before.
+        let source = self.game.as_ref().filter(|g| g.browser.data).map(|g| g.source.clone());
+        let view = if source.is_some() { View::Data } else { self.view };
+        if source.is_some() && !self.data.is_loaded() {
+            self.load_data(&ctx);
+        }
+        if matches!(view, View::Model | View::Texture | View::World) || view == View::Data && self.data.is_loaded() {
             let side = egui::Panel::right("details").default_size(330.0).size_range(260.0..=560.0);
-            side.frame(theme::panel(theme::PANEL, 12)).show(ui, |ui| match self.view {
+            side.frame(theme::panel(theme::PANEL, 12)).show(ui, |ui| match view {
+                View::Data => data_action = data_action.take().or(source.as_ref().and_then(|s| self.data.show_side(ui, s))),
                 View::Model => action = self.models.show_side(ui),
                 View::World => world_action = self.worlds.show_side(ui),
                 _ => output = self.textures.show_side(ui),
             });
         }
-        egui::CentralPanel::default().frame(theme::panel(theme::BG, 0)).show(ui, |ui| match self.view {
+        egui::CentralPanel::default().frame(theme::panel(theme::BG, 0)).show(ui, |ui| match view {
+            View::Data => data_action = data_action.take().or(source.as_ref().and_then(|s| self.data.show(ui, s))),
             View::Empty if self.game.is_none() && self.busy.is_none() => self.at_home = true,
             View::Empty => self.overview(ui),
             View::Model => {
@@ -896,6 +975,9 @@ impl eframe::App for App {
             View::Texture => self.textures.show(ui),
             View::Sound => output = self.sounds.show(ui),
         });
+        if let Some(a) = data_action {
+            self.data_action(&ctx, a);
+        }
         let action = match world_action {
             Some(world_view::Action::Variant(v)) => Some(Action::Variant(v)),
             Some(world_view::Action::Save(o)) => Some(Action::Save(o)),

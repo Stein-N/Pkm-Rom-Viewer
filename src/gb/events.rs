@@ -439,6 +439,7 @@ fn second(rom: &Rom, maps: &Maps, map: &Map, scripts: &mut Scripts) -> Value {
         (out["scenes"], out["callbacks"]) = (scenes.into(), callbacks.into());
     }
     let Some(mut at) = in_bank(map.more + 9) else { return out };
+    let own = at;
     at += 2;
     let mut warps = Vec::new();
     for i in 0..byte(at).min(64) as usize {
@@ -528,7 +529,8 @@ fn second(rom: &Rom, maps: &Maps, map: &Map, scripts: &mut Scripts) -> Value {
                 }
                 v["script"] = in_bank(t + 10).map_or(Value::Null, |s| scripts.second(rom, s, &place, &who));
             }
-            (0, Some(s)) => v["script"] = scripts.second(rom, s, &place, &who),
+            // People without a script point to this very list.
+            (0, Some(s)) if s != own => v["script"] = scripts.second(rom, s, &place, &who),
             _ => {}
         }
         people.push(v);

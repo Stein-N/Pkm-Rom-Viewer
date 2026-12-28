@@ -397,6 +397,20 @@ Auswahl der Variante wechselt zwischen zwei Frisuren mit passender Uniform.
 - Die Hautfarbe legt das Spiel erst zur Laufzeit fest, der Viewer nimmt einen
   festen Ton.
 
+## Reiter „Daten“
+
+Für die Spiele für Game Boy gibt es neben Texturen und Sounds den Reiter „Daten“:
+
+- Links stehen die Tabellen. Die Suche darüber gilt für alle zugleich und findet auch, was auf den
+  gesuchten Namen verweist: „Pikachu“ zeigt unter „Wilde Pokémon“ alle Fundorte.
+- Ein Klick auf eine Spalte sortiert. Rechts steht alles zur gewählten Zeile, rote Namen führen zum
+  jeweiligen Eintrag, „Zurück“ wieder dorthin, woher man kam.
+- Karten zeigen ihr Bild mit Personen, Warps, Schildern, versteckten Items und Auslösern. Jede Ebene
+  lässt sich ausblenden, „Begehbarkeit“ färbt die Felder ein. Ein Klick auf einen Warp zeigt die
+  Zielkarte mit der Zielposition, die Namen am Rand führen zu den Nachbarkarten.
+- Skripte stehen als lesbare Befehle da, mit den Texten, die sie zeigen.
+- „Alle Daten exportieren“ schreibt JSON-Dateien nach `Export/<Spielname>/Daten`.
+
 ## Spieldaten im JSON-Format
 
 Aus den Spielen für Game Boy liest der Viewer auch Werte, Karten, Texte und Skripte. Jeder
