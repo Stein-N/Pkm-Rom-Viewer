@@ -674,7 +674,8 @@ Woher die Daten kommen:
 - Skripte: `script/<Ereignis>.<Funktion>`. `command` ist die aufgerufene Funktion, `arguments` ihre Werte,
   `result` der Name des Ergebnisses für spätere Befehle. `set`, `if`, `goto`, `for` und `return` geben den
   Ablauf wieder. Das Spiel speichert Namen nur als Prüfsumme. Etwa 61 Prozent der Aufrufe sind benannt,
-  die übrigen tragen die Prüfsumme und `"unknown": "name"`. `"unknown": "machine_code"` sind Funktionen
+  die übrigen tragen die Prüfsumme und `"unknown": "name"`. Bei `"unknown": "class"` ist nur
+  die Klasse unbekannt, der Name der Funktion steht da. Der Hinweis im Viewer zählt diese nicht mit. `"unknown": "machine_code"` sind Funktionen
   des Programms selbst.
 - 15 Räume haben Türen, deren Gegenstück im Spiel fehlt. In diese Räume führt auch keine Tür hinein.
 - Nicht enthalten: Musik der Gebiete als Datei (nur `music_name`), die Wege der Passanten, die Kleidung
