@@ -8,6 +8,7 @@ pub mod files;
 pub mod flat;
 pub mod gallery;
 pub mod havok;
+pub mod hisui;
 pub mod look;
 pub mod lumiose;
 pub mod model;

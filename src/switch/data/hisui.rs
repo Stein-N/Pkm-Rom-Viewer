@@ -18,18 +18,29 @@ use std::path::Path;
 
 const RESIDENT: &str = "bin/field/param/placement/";
 /// Tables the game always keeps in memory
-const TABLES: &str = "bin/archive/field/resident_release.gfpak";
+pub const TABLES: &str = "bin/archive/field/resident_release.gfpak";
 /// Names that conditions, triggers and actions have as checksums
 const WORDS: &str = include_str!("hisui.txt");
 const CATEGORIES: [&str; 3] = ["status", "physical", "special"];
 /// The checksum of an empty name
 const NOTHING: u64 = 0xCBF2_9CE4_8422_2645;
 
+/// Tables whose names are not known, only the hashes of their paths
+const AREAS: u64 = 0x9b7c_eefe_cc80_ee88;
+const DOORS: u64 = 0xffd9_498d_d73c_fd55;
+pub const PARTS: u64 = 0xb3de_5d7e_8a81_c756;
+
+/// A table by its hash or, in another version, by something that is in it
+pub fn table(tree: &Tree, hash: u64, probe: &str) -> Vec<u8> {
+    let is = |d: &Vec<u8>| d.windows(probe.len()).any(|w| w == probe.as_bytes());
+    tree.read_hash(hash).filter(is).or_else(|| tree.all(TABLES).into_iter().filter(is).max_by_key(Vec::len)).unwrap_or_default()
+}
+
 /// Names by their checksums
-struct Words(HashMap<u64, &'static str>);
+pub struct Words(HashMap<u64, &'static str>);
 
 impl Words {
-    fn new() -> Self {
+    pub fn new() -> Self {
         Self(WORDS.lines().filter(|l| !l.is_empty()).map(|w| (hash_path(w), w)).collect())
     }
 
@@ -38,7 +49,7 @@ impl Words {
     }
 
     /// "work_condition" of WPHA_STORY 100 -> "work(WPHA_STORY,equal,100)"
-    fn condition(&self, t: &Table) -> Option<String> {
+    pub fn condition(&self, t: &Table) -> Option<String> {
         let kind = hash(t, 0);
         if kind == 0 || kind == NOTHING {
             return None;
@@ -59,7 +70,7 @@ impl Words {
     }
 }
 
-fn hash(t: &Table, i: usize) -> u64 {
+pub fn hash(t: &Table, i: usize) -> u64 {
     t.field(i).and_then(|p| t.buf.u64_at(p).ok()).unwrap_or(0)
 }
 
@@ -103,7 +114,7 @@ impl Reader<'_> {
     }
 }
 
-fn rows(d: &[u8]) -> Vec<Table<'_>> {
+pub fn rows(d: &[u8]) -> Vec<Table<'_>> {
     flat::root(d).map(|r| r.vec(0).tables().collect()).unwrap_or_default()
 }
 
@@ -284,24 +295,23 @@ fn slot(s: &Table, levels: [i64; 2], words: &Words) -> Value {
 }
 
 /// Files of an area by the row that lists them
-struct Area {
-    name: String,
-    part_of: String,
-    files: Vec<String>,
+pub struct Area {
+    pub name: String,
+    /// The large area it belongs to, or itself
+    pub part_of: String,
+    pub files: Vec<String>,
 }
 
 impl Area {
     /// The file in a folder: "npc" -> ".../ha_area01/npc/npc.bin"
-    fn file(&self, end: &str) -> Option<&String> {
+    pub fn file(&self, end: &str) -> Option<&String> {
         self.files.iter().find(|f| f.starts_with(RESIDENT) && f.ends_with(&format!("/{end}.bin")))
     }
 }
 
-fn areas(tree: &Tree) -> Vec<Area> {
+pub fn areas(tree: &Tree) -> Vec<Area> {
     // The table names the files of all areas, among them those of this one.
-    let probe = b"bin/field/param/placement/ha_area01/npc/npc.bin";
-    let has = |d: &[u8]| d.windows(probe.len()).any(|w| w == probe);
-    let Some(data) = tree.all(TABLES).into_iter().find(|d| has(d)) else { return Vec::new() };
+    let data = table(tree, AREAS, "bin/field/param/placement/ha_area01/npc/npc.bin");
     let mut out: Vec<Area> = rows(&data).iter().filter_map(|t| {
         let files = (0..60).filter_map(|k| t.str(k)).filter(|s| s.starts_with("bin/")).map(str::to_owned).collect();
         Some(Area { name: t.str(0)?.to_owned(), part_of: t.str(1)?.to_owned(), files })
@@ -310,7 +320,7 @@ fn areas(tree: &Tree) -> Vec<Area> {
     out
 }
 
-pub(super) fn read(tree: &Tree, game: &Path, pictures: &Pictures, icon: &dyn Fn(usize, usize) -> Option<String>, texts: &mut Texts, out: &mut Dataset) {
+pub(super) fn read(tree: &Tree, game: &Path, worlds: &dyn Fn(&str) -> bool, pictures: &Pictures, icon: &dyn Fn(usize, usize) -> Option<String>, texts: &mut Texts, out: &mut Dataset) {
     let numbers = tree.data("bin/pml/item/item_hash_to_index.dat");
     let count = numbers.u32_at(0).unwrap_or(0) as usize;
     let item = |i: usize| Some((numbers.u64_at(4 + 16 * i).ok()?, i64::from(numbers.u32_at(12 + 16 * i).ok()?)));
@@ -324,7 +334,7 @@ pub(super) fn read(tree: &Tree, game: &Path, pictures: &Pictures, icon: &dyn Fn(
     trainers(&r, texts, out);
     shops(&r, texts, out);
     let mut scripts = scripts(tree);
-    let mut users = places(&r, texts, out);
+    let mut users = places(&r, worlds, texts, out);
     triggers(&r, &mut scripts, &mut users, texts, out);
     quests(&r, texts, out);
     scripts.finish(texts, out);
@@ -356,7 +366,7 @@ fn scripts(tree: &Tree) -> Scripts {
     Scripts::read_named(files.par_iter().filter_map(|p| Scripts::own(&tree.data(p))).collect())
 }
 
-fn places(r: &Reader, texts: &mut Texts, out: &mut Dataset) -> HashMap<String, Users> {
+fn places(r: &Reader, worlds: &dyn Fn(&str) -> bool, texts: &mut Texts, out: &mut Dataset) -> HashMap<String, Users> {
     let mut users: HashMap<String, Users> = HashMap::new();
     let areas = areas(r.tree);
     let mut maps: BTreeMap<String, (String, Value)> = BTreeMap::new();
@@ -419,6 +429,9 @@ fn places(r: &Reader, texts: &mut Texts, out: &mut Dataset) -> HashMap<String, U
                 }
             }
         }
+        if worlds(&format!("area/{}", a.name)) {
+            (v["world_view"], v["picture"]) = (json!(format!("area/{}", a.name)), json!(format!("map/{}", a.name)));
+        }
         // Names of places in the area
         let d = get("location/location");
         for t in rows(&d) {
@@ -480,11 +493,9 @@ fn places(r: &Reader, texts: &mut Texts, out: &mut Dataset) -> HashMap<String, U
     users
 }
 
-/// Doors name the one they lead to. The table is known by them.
+/// Doors name the one they lead to.
 fn doors(r: &Reader, maps: &mut BTreeMap<String, (String, Value)>) {
-    let probe = b"DOOR_AREA00_S01_1_TO_AREA00";
-    let has = |d: &[u8]| d.windows(probe.len()).any(|w| w == probe);
-    let Some(data) = r.tree.all(TABLES).into_iter().find(|d| has(d)) else { return };
+    let data = table(r.tree, DOORS, "DOOR_AREA00_S01_1_TO_AREA00");
     let list = rows(&data);
     let at = |t: &Table| spots(t, 23, &r.words).into_iter().next();
     let by: HashMap<&str, &Table> = list.iter().filter_map(|t| Some((t.str(0)?, t))).collect();

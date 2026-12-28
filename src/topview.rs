@@ -42,8 +42,16 @@ fn wrap(v: f32, size: u32, mode: Wrap) -> u32 {
 
 pub fn draw(world: &World, view: View) -> Texture {
     let (w, h) = ((view.size[0] * view.scale).round().max(1.0) as usize, (view.size[1] * view.scale).round().max(1.0) as usize);
-    let mut rgba = vec![0u8; 4 * w * h];
+    // The ground is there first, everything else stands on it.
+    let ground = !world.terrain.tiles.is_empty();
+    let mut rgba = if ground { terrain(&world.terrain, view, f32::MIN).rgba } else { vec![0u8; 4 * w * h] };
     let mut depth = vec![f32::MIN; w * h];
+    if ground {
+        depth.par_chunks_mut(w).enumerate().for_each(|(row, line)| {
+            let z = view.corner[1] + (row as f32 + 0.5) / view.scale;
+            line.iter_mut().enumerate().for_each(|(x, d)| *d = world.terrain.at(view.corner[0] + (x as f32 + 0.5) / view.scale, z).unwrap_or(f32::MIN));
+        });
+    }
     // Rows are independent of each other.
     const BAND: usize = 32;
     let bands = rgba.par_chunks_mut(4 * w * BAND).zip(depth.par_chunks_mut(w * BAND)).enumerate();
@@ -51,6 +59,8 @@ pub fn draw(world: &World, view: View) -> Texture {
         // What lets something shine through comes last.
         for blended in [false, true] {
             triangles(world, view, blended, &mut |t, material| band(world, t, material, w, n * BAND, pixels, depth, blended));
+            let rows = (n * BAND) as f32..((n + 1) * BAND) as f32;
+            props(world, view, blended, rows, &mut |t, material| band(world, t, material, w, n * BAND, pixels, depth, blended));
         }
     });
     Texture { name: world.name.clone(), width: w as u32, height: h as u32, rgba, format: "Draufsicht".into() }
@@ -78,6 +88,48 @@ fn triangles(world: &World, view: View, blended: bool, f: &mut dyn FnMut(&[Corne
             }
         }
     }
+}
+
+/// Models that stand in many places, as far as they reach into some rows
+fn props(world: &World, view: View, blended: bool, rows: std::ops::Range<f32>, f: &mut dyn FnMut(&[Corner; 3], usize)) {
+    for p in &world.props {
+        // Coarser models are good enough where few pixels are left for one.
+        let small = p.radius * view.scale < 12.0;
+        let Some(level) = (if small { p.levels.last() } else { p.levels.first() }) else { continue };
+        for at in &p.spots {
+            let size = at.x_axis.length().max(at.y_axis.length()).max(at.z_axis.length()) * p.radius * view.scale;
+            let row = (at.transform_point3(p.middle).z - view.corner[1]) * view.scale;
+            if row + size < rows.start || row - size > rows.end || size < 0.4 {
+                continue;
+            }
+            for (material, indices) in &level.batches {
+                let Some(m) = world.materials.get(*material).filter(|m| !m.hidden && (m.alpha == Alpha::Blend) == blended) else { continue };
+                let corner = |i: u32| {
+                    let v = level.vertices.get(i as usize)?;
+                    let pos = at.transform_point3(v.pos.into());
+                    let uv = [m.uv.x, m.uv.y].map(|r| r[0] * v.uv[0] + r[1] * v.uv[1] + r[2]);
+                    let color = std::array::from_fn(|k| v.color[k] * m.color[k]);
+                    Some(Corner { x: (pos.x - view.corner[0]) * view.scale, y: (pos.z - view.corner[1]) * view.scale, height: pos.y, uv, color })
+                };
+                for t in level.indices.get(indices.start as usize..indices.end as usize).unwrap_or(&[]).as_chunks::<3>().0 {
+                    if let [Some(a), Some(b), Some(c)] = t.map(corner) {
+                        f(&[a, b, c], *material);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// A world with everything in it, as large as the bounds of its record
+pub fn of_world(world: &World, bounds: &serde_json::Value) -> anyhow::Result<Texture> {
+    use anyhow::Context;
+    /// Width of the picture in pixels, at most
+    const SIZE: f32 = 2048.0;
+    let side = |end: &str, k: usize| bounds[end][k].as_f64().map(|v| v as f32).context("size of the map");
+    let (corner, end) = ([side("min", 0)?, side("min", 2)?], [side("max", 0)?, side("max", 2)?]);
+    let size = [end[0] - corner[0], end[1] - corner[1]].map(|v| v.max(1.0));
+    Ok(draw(world, View { corner, size, scale: (SIZE / size[0].max(size[1])).min(64.0), open: true }))
 }
 
 /// Draws the part of a triangle that lies in some rows of the picture.

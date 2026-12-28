@@ -125,7 +125,7 @@ pub fn read_hisui(tree: &crate::switch::tree::Tree, assets: &[Asset]) -> Dataset
         .filter_map(|(n, f)| Some(((n, f), texts.name(&format!("ZKN_FORM_{n:03}_{f:03}"))?.to_owned()))).collect();
     let icon = |number: usize, form: usize| pictures.icon(number, form, forms.get(&(number, form)).map(String::as_str));
     let game = tree.root.parent().unwrap_or(&tree.root).to_owned();
-    hisui::read(tree, &game, &pictures, &icon, &mut texts, &mut out);
+    hisui::read(tree, &game, &|p| assets.iter().any(|a| a.path == p), &pictures, &icon, &mut texts, &mut out);
     texts.finish(|_| None, &mut out);
     out
 }

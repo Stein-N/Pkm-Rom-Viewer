@@ -43,14 +43,14 @@ pub fn from_blocks(name: String, [width, height]: [u32; 2], format: u32, src: &[
     let (bw, bh) = (width.div_ceil(f.bw) as usize, height.div_ceil(f.bh) as usize);
     src.sub(0, bw * bh * f.bpb)?;
     let data = deswizzle(src, bw, bh, f.bpb, 16, true);
-    decode(Raw { name, width, height, format, data, swizzle: [2, 3, 4, 5] })
+    decode(Raw { name, width, height, format, data, swizzle: [2, 3, 4, 5], is_float: false })
 }
 
 /// A picture from another container, already in rows of pixels or blocks.
 pub fn from_rows(name: String, [width, height]: [u32; 2], format: u32, src: &[u8]) -> Result<Texture> {
     let f = Format::from_id(format).with_context(|| format!("{name}: format {format:#x}"))?;
     let data = src.sub(0, width.div_ceil(f.bw) as usize * height.div_ceil(f.bh) as usize * f.bpb)?.to_vec();
-    decode(Raw { name, width, height, format, data, swizzle: [2, 3, 4, 5] })
+    decode(Raw { name, width, height, format, data, swizzle: [2, 3, 4, 5], is_float: false })
 }
 
 /// A texture before decoding, in rows of pixels or compression blocks.
@@ -62,6 +62,8 @@ pub struct Raw {
     pub format: u32,
     pub data: Vec<u8>,
     swizzle: [u8; 4],
+    /// Whether its numbers are fractions with an exponent
+    pub is_float: bool,
 }
 
 /// The first texture of a file without decoding, e.g. for height maps.
@@ -152,7 +154,7 @@ fn read(d: &[u8], o: usize, level: u32, layer: u32) -> Result<Raw> {
     } else {
         deswizzle(src, bw, bh, f.bpb, block_height, false)
     };
-    Ok(Raw { name, width, height, format: format >> 8, data, swizzle })
+    Ok(Raw { name, width, height, format: format >> 8, data, swizzle, is_float: format & 0xFF == 5 })
 }
 
 fn texture(d: &[u8], o: usize) -> Result<Texture> {
@@ -257,6 +259,8 @@ impl Format {
                 let v = u32::from_le_bytes([p[0], p[1], p[2], p[3]]);
                 [(v >> 2) as u8, (v >> 12) as u8, (v >> 22) as u8, (v >> 30) as u8 * 85]
             }),
+            // Heights as fractions
+            0x14 => raw("R32F", 4, |p| { let v = (f32::from_le_bytes([p[0], p[1], p[2], p[3]]).clamp(0.0, 1.0) * 255.0) as u8; [v, v, v, 255] }),
             0x15 => bright("RGBA16F", 8, |p| std::array::from_fn(|i| half(u16::from_le_bytes([p[2 * i], p[2 * i + 1]])))),
             0x19 => bright("RGBA32F", 16, |p| {
                 std::array::from_fn(|i| f32::from_le_bytes([p[4 * i], p[4 * i + 1], p[4 * i + 2], p[4 * i + 3]]))

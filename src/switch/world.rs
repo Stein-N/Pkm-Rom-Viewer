@@ -3,8 +3,9 @@
 //! The ground consists of square terrain tiles with a height map. Everything
 //! else is placed by scene files, split by place and by viewing distance.
 
+use super::files::Files;
 use super::flat::{self, Table};
-use super::trpfs::{Trpfs, hash_path};
+use super::trpfs::Trpfs;
 use super::{bntx, havok, model};
 use crate::bytes::Bytes;
 use crate::scene::Cull;
@@ -321,6 +322,19 @@ pub fn wanted(model: &str) -> bool {
     !["skybox", "fade_outside", "collision", "searchlight", "laserbeam", "bridgelight", "c01water01"].iter().any(|w| model.contains(w))
 }
 
+/// Plants that a tile of the ground lists
+pub fn plants(fs: &dyn Files, dir: &str, t: &Table) -> Vec<Placement> {
+    let mut out = Vec::new();
+    for kind in t.vec(4).tables() {
+        let Some(m) = kind.str(0) else { continue };
+        for file in kind.vec(1).strs() {
+            let at = matrices(fs, &format!("{dir}{file}")).unwrap_or_default();
+            out.extend(at.into_iter().map(|at| Placement { model: model::join(dir, m), at }));
+        }
+    }
+    out
+}
+
 /// Ground of a tile and the trees that belong to it.
 fn tile(fs: &Trpfs, path: &str) -> Result<(Tile, Vec<Placement>)> {
     let data = fs.read(&format!("{path}.trtrr"))?;
@@ -333,14 +347,7 @@ fn tile(fs: &Trpfs, path: &str) -> Result<(Tile, Vec<Placement>)> {
         bail!("{path}: height map");
     }
     let dir = &path[..path.rfind('/').map_or(0, |i| i + 1)];
-    let mut trees = Vec::new();
-    for kind in t.vec(4).tables() {
-        let Some(m) = kind.str(0) else { continue };
-        for file in kind.vec(1).strs() {
-            let at = matrices(fs, &format!("{dir}{file}")).unwrap_or_default();
-            trees.extend(at.into_iter().map(|at| Placement { model: model::join(dir, m), at }));
-        }
-    }
+    let trees = plants(fs, dir, &t);
     let tile = Tile {
         corner: Vec2::new(x, z),
         samples: height.width,
@@ -452,8 +459,8 @@ fn placed(scale: [f32; 3], [x, y, z]: [f32; 3], at: [f32; 3]) -> Mat4 {
 }
 
 /// A list of instances: 4 × 4 matrices.
-pub fn matrices(fs: &Trpfs, path: &str) -> Result<Vec<Mat4>> {
-    let data = fs.read_hash(hash_path(path))?;
+pub fn matrices(fs: &dyn Files, path: &str) -> Result<Vec<Mat4>> {
+    let data = fs.read(path)?;
     let list = flat::root(&data)?.table(4).context("instances")?.vec(0);
     let floats: Vec<f32> = (0..list.len / 4).map(|i| list.f32(i)).collect();
     Ok(floats.as_chunks::<16>().0.iter().map(Mat4::from_cols_array).collect())

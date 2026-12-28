@@ -6,12 +6,14 @@ use super::gallery::Names;
 use super::look::{Look, Tint};
 use super::model::{self, dir_of, join};
 use super::tree::{Tree, walk, words};
-use super::{bntx, events, flat, people, sarc, trpfs::hash_path, wwise};
+use super::data::{self, hisui::Area};
+use super::{bntx, events, flat, hisui, people, sarc, trpfs::hash_path, wwise};
 use crate::audio::Sound;
 use crate::cast::readable;
 use crate::library::{Asset, Kind, LoadedModel, Source};
 use crate::scene::*;
-use crate::text;
+use crate::world::{Collision, World};
+use crate::{text, topview};
 use anyhow::{Context, Result};
 use rayon::prelude::*;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -91,12 +93,17 @@ pub struct ArceusSource {
     scenes: HashMap<String, Vec<String>>,
     audio: wwise::Banks,
     data: OnceLock<Arc<Dataset>>,
+    areas: Vec<Area>,
 }
 
 /// Lines of a text file, and the same by label.
 fn texts(tree: &Tree, name: &str) -> (Vec<String>, HashMap<String, String>) {
+    texts_in(tree, "common", name)
+}
+
+fn texts_in(tree: &Tree, folder: &str, name: &str) -> (Vec<String>, HashMap<String, String>) {
     let read = |language: &str| {
-        let get = |ext: &str| std::fs::read(tree.root.join(format!("bin/message/{language}/common/{name}.{ext}")));
+        let get = |ext: &str| std::fs::read(tree.root.join(format!("bin/message/{language}/{folder}/{name}.{ext}")));
         let lines = text::lines(&get("dat").ok()?).ok()?;
         let labels = get("tbl").ok().and_then(|d| text::labels(&d).ok()).unwrap_or_default();
         Some((lines.clone(), labels.into_iter().zip(lines).collect()))
@@ -444,6 +451,21 @@ fn sound_words(tree: &Tree) -> Vec<String> {
 }
 
 impl ArceusSource {
+    /// The area of a world or of its picture
+    fn area(&self, path: &str) -> Result<&Area> {
+        self.areas.iter().find(|a| path.rsplit('/').next() == Some(&a.name)).context("no such area")
+    }
+
+    /// An area from above, as large as its record says
+    fn picture(&self, path: &str) -> Result<Texture> {
+        let data = self.data().context("no data")?;
+        let bounds = &data.get(path).context("no such map")?.value["bounds"];
+        let world = hisui::load(&self.tree, self.area(path)?)?;
+        let mut picture = topview::of_world(&world, bounds)?;
+        picture.name = path.trim_start_matches("map/").to_owned();
+        Ok(picture)
+    }
+
     /// The `romfs` folder, if this is such a game
     pub fn find(dir: &Path) -> Option<PathBuf> {
         let romfs = dir.join("romfs");
@@ -500,7 +522,16 @@ impl ArceusSource {
             }
         }
         let people = people.into_iter().map(|p| (p.path.clone(), p)).collect();
-        Ok(Self { title, tree, assets, people, dyes, scenes, audio, data: OnceLock::new() })
+        let areas = data::hisui::areas(&tree);
+        let named = texts_in(&tree, "script", "place_name").1;
+        for a in &areas {
+            let number: String = a.name.trim_start_matches("ha_area").chars().take_while(char::is_ascii_digit).collect();
+            let main = named.get(&format!("PLACENAME_AREA{number}")).filter(|n| readable(n)).unwrap_or(&a.name);
+            let (group, name) = if a.name == a.part_of { ("Overworld", main.clone()) } else { ("Innenräume", format!("{main} · {}", a.name)) };
+            assets.push(Asset { kind: Kind::World, group: group.into(), name: name.clone(), path: format!("area/{}", a.name) });
+            assets.push(Asset { kind: Kind::Texture, group: "Karten · Draufsicht".into(), name, path: format!("map/{}", a.name) });
+        }
+        Ok(Self { title, tree, assets, people, dyes, scenes, audio, data: OnceLock::new(), areas })
     }
 
     /// Paths without extension of the animations of a model that is no person.
@@ -590,11 +621,28 @@ impl Source for ArceusSource {
     }
 
     fn data(&self) -> Option<Arc<Dataset>> {
-        self.has_data().then(|| self.data.get_or_init(|| Arc::new(super::data::read_hisui(&self.tree, &self.assets))).clone())
+        self.has_data().then(|| self.data.get_or_init(|| Arc::new(data::read_hisui(&self.tree, &self.assets))).clone())
+    }
+
+    fn load_world(&self, asset: usize, _: usize) -> Result<World> {
+        let a = self.assets.get(asset).context("asset")?;
+        let area = self.area(&a.path)?;
+        let mut world = hisui::load(&self.tree, area)?;
+        (world.name, world.map) = (a.name.clone(), Some(format!("map/{}", area.name)));
+        let named = texts_in(&self.tree, "script", "place_name").1;
+        world.places = hisui::places(&self.tree, area, &named, &world.terrain);
+        Ok(world)
+    }
+
+    fn load_collision(&self, asset: usize) -> Result<Collision> {
+        Ok(hisui::collision(&self.tree, self.area(&self.assets.get(asset).context("asset")?.path)?))
     }
 
     fn load_textures(&self, asset: usize) -> Result<Vec<Texture>> {
         let path = &self.assets.get(asset).context("asset")?.path;
+        if path.starts_with("map/") {
+            return Ok(vec![self.picture(path)?]);
+        }
         let data = self.tree.read(path)?;
         if path.ends_with(".arc") { sarc::pictures(&data) } else { bntx::load_visible(&data) }
     }

@@ -313,6 +313,8 @@ fn cross(m: &mut Model) {
 
 fn is_water(material: &str) -> bool {
     ["water", "sea01", "lake", "river"].iter().any(|w| material.contains(w)) && !material.contains("cliff")
+        // Houses at the river
+        && !material.contains("side")
 }
 
 #[derive(Default, Clone)]

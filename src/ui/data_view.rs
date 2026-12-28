@@ -670,7 +670,8 @@ pub fn spoken(d: &Dataset, v: &Value) -> Vec<String> {
             out.push(s.to_owned());
         }
     };
-    ["text", "text_before", "text_beaten", "text_after"].iter().for_each(|k| add(&v[*k]));
+    ["text", "text_before", "text_beaten", "text_after", "description_text", "goal_text"].iter().for_each(|k| add(&v[*k]));
+    v["steps"].as_array().into_iter().flatten().for_each(|s| ["description_text", "goal_text"].iter().for_each(|k| add(&s[*k])));
     v["talks"].as_array().into_iter().flatten().for_each(|t| add(&t["text"]));
     if let Some(r) = v["script"].as_str().and_then(|s| d.get(s)) {
         r.value["commands"].as_array().into_iter().flatten().filter_map(Value::as_object).flat_map(|c| c.values()).for_each(&mut add);
