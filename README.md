@@ -672,12 +672,13 @@ Woher die Daten kommen:
   Spielfiguren, `{COUNT:1:|n}` für Einzahl und Mehrzahl, `{EDITION:…|…}` für Karmesin und Purpur.
 - Skripte: `script/<Ereignis>.<Funktion>`. `command` ist die aufgerufene Funktion, `arguments` ihre Werte,
   `result` der Name des Ergebnisses für spätere Befehle. `set`, `if`, `goto`, `for` und `return` geben den
-  Ablauf wieder. Das Spiel speichert Namen nur als Prüfsumme. Etwa 70 Prozent der Aufrufe sind benannt,
+  Ablauf wieder. Das Spiel speichert Namen nur als Prüfsumme. Etwa 61 Prozent der Aufrufe sind benannt,
   die übrigen tragen die Prüfsumme und `"unknown": "name"`. `"unknown": "machine_code"` sind Funktionen
   des Programms selbst.
 - 15 Räume haben Türen, deren Gegenstück im Spiel fehlt. In diese Räume führt auch keine Tür hinein.
 - Nicht enthalten: Musik der Gebiete als Datei (nur `music_name`), die Wege der Passanten, die Kleidung
-  der Läden und das Preisgeld in Pokédollar.
+  der Läden, das Preisgeld in Pokédollar, die Aufgaben, Kollisionsformen ohne Netz (Kugeln, Quader) und
+  Hilfsfunktionen der Skripte, die zu keinem Ereignis gehören.
 
 ## Bekannte Grenzen
 
