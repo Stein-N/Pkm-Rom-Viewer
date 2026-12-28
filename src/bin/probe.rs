@@ -1414,6 +1414,55 @@ fn main() -> Result<()> {
                 }
             }
         }
+        // tr-enums <arc> <type>: enumerations of the schema of a table
+        "tr-enums" => {
+            use pkm_rom_viewer::switch::schema::Sheets;
+            let fs = Trpfs::open(Path::new(arg(1)?))?;
+            let sheets = Sheets::find(&fs, |n| ["data", "param_"].iter().any(|p| n.contains(p)) && !n.contains("message"));
+            for (name, values) in sheets.one(&fs, arg(2)?).context("no such table")?.enums() { println!("{name}: {}", values.iter().map(|(n, w)| format!("{n} {w}")).collect::<Vec<_>>().join(", ")); }
+        }
+        // tr-shapes <arc>: collision files of all scenes with their kinds of shapes and triangles
+        "tr-shapes" => {
+            use pkm_rom_viewer::switch::havok;
+            use rayon::prelude::*;
+            let fs = Trpfs::open(Path::new(arg(1)?))?;
+            let found: Vec<(String, Result<(usize, usize), String>)> = (0..fs.packs.len() as u32).into_par_iter().flat_map_iter(|p| {
+                let files = fs.unpack(p).unwrap_or_default();
+                files.iter().filter(|(_, d)| d.get(4..8) == Some(b"TAG0")).map(|(h, d)| {
+                    let mut kinds = havok::shapes(d).unwrap_or_default();
+                    kinds.sort();
+                    kinds.dedup();
+                    (kinds.join("+"), havok::mesh(d).map(|m| (m.vertices.len(), m.triangles.len())).map_err(|e| format!("{h:016x} {} bytes: {e:#}", d.len())))
+                }).collect::<Vec<_>>()
+            }).collect();
+            let mut by = std::collections::BTreeMap::<&str, (usize, usize, usize, String)>::new();
+            for (k, r) in &found {
+                let e = by.entry(k).or_default();
+                e.0 += 1;
+                match r { Ok((v, t)) => { e.1 += v; e.2 += t; } Err(x) => e.3 = x.clone() }
+            }
+            by.iter().for_each(|(k, e)| println!("{k}: {} files, {} vertices, {} triangles, {} errors {}", e.0, e.1, e.2, found.iter().filter(|f| f.0 == *k && f.1.is_err()).count(), e.3));
+        }
+        // tr-tree <arc>: scenes with the paths of the scenes they include, and whether these exist
+        "tr-tree" => {
+            use rayon::prelude::*;
+            let fs = Trpfs::open(Path::new(arg(1)?))?;
+            let mut found: Vec<String> = (0..fs.packs.len() as u32).into_par_iter().filter(|p| ["scene", "world"].iter().any(|w| fs.packs[*p as usize].name.contains(w))).flat_map_iter(|p| {
+                let files = fs.unpack(p).unwrap_or_default();
+                files.iter().filter_map(|(h, d)| {
+                    let name = pkm_rom_viewer::switch::scene::name(d)?;
+                    fn walk(t: &flat::Table, out: &mut Vec<String>) {
+                        if t.str(0) == Some("SubScene") && let Ok(d) = flat::root(t.vec(1).bytes()) { out.push(d.str(0).unwrap_or("?").to_owned()); }
+                        t.vec(2).tables().for_each(|c| walk(&c, out));
+                    }
+                    let mut subs = Vec::new();
+                    flat::root(d).ok()?.vec(4).tables().for_each(|t| walk(&t, &mut subs));
+                    (!subs.is_empty()).then(|| format!("{name}\t{h:016x}\t{}\t{}", fs.packs[p as usize].name, subs.join(" ")))
+                }).collect::<Vec<_>>()
+            }).collect();
+            found.sort();
+            found.iter().for_each(|f| println!("{f}"));
+        }
         // tr-packs <arc>: names and sizes of all packs
         "tr-packs" => {
             let fs = Trpfs::open(Path::new(arg(1)?))?;
@@ -1500,7 +1549,8 @@ fn main() -> Result<()> {
         }
         "tr-extract" => {
             let fs = Trpfs::open(Path::new(arg(1)?))?;
-            std::fs::write(arg(3)?, &**fs.read(arg(2)?)?)?;
+            let d = match arg(2)?.strip_prefix('#') { Some(h) => fs.read_hash(u64::from_str_radix(h, 16)?)?, None => fs.read(arg(2)?)? };
+            std::fs::write(arg(3)?, &**d)?;
         }
         c => anyhow::bail!("unknown command {c}"),
     }

@@ -1,10 +1,12 @@
 pub mod anim;
 pub mod arceus;
 pub mod bntx;
+pub mod data;
 pub mod events;
 pub mod files;
 pub mod flat;
 pub mod gallery;
+pub mod havok;
 pub mod look;
 pub mod lumiose;
 pub mod model;

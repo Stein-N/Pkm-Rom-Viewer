@@ -55,6 +55,7 @@ struct Object {
 pub struct Schema {
     objects: Vec<Object>,
     enums: Vec<HashMap<i64, String>>,
+    enum_names: Vec<String>,
     root: usize,
 }
 
@@ -95,7 +96,8 @@ impl Schema {
         let values = |e: Table| e.vec(1).tables().filter_map(|v| Some((long(&v, 1), v.str(0)?.to_owned()))).collect();
         let name = r.table(4).and_then(|t| t.str(0)).context("no root type")?;
         let root = objects.iter().position(|o| o.name == name).context("root type")?;
-        Ok(Self { objects, enums: r.vec(1).tables().map(values).collect(), root })
+        let enum_names = r.vec(1).tables().map(|e| e.str(0).unwrap_or_default().to_owned()).collect();
+        Ok(Self { objects, enums: r.vec(1).tables().map(values).collect(), enum_names, root })
     }
 
     /// Name of the type of the whole file
@@ -281,6 +283,15 @@ pub struct Sheet {
 impl Sheet {
     pub fn root(&self) -> Option<Row<'_>> {
         Row::root(&self.schema, &self.data).ok()
+    }
+
+    /// Enumerations by name with their values in order
+    pub fn enums(&self) -> Vec<(&str, Vec<(i64, &str)>)> {
+        self.schema.enum_names.iter().zip(&self.schema.enums).map(|(name, e)| {
+            let mut l: Vec<(i64, &str)> = e.iter().map(|(n, w)| (*n, w.as_str())).collect();
+            l.sort();
+            (name.as_str(), l)
+        }).collect()
     }
 
     /// The rows of a file that is only a list
