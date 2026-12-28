@@ -127,7 +127,7 @@ impl Marks {
 
     /// Learns where the fields of a world are.
     pub fn enter(&mut self, world: &World) {
-        let usual = world.matrix.map(|matrix| FieldGrid { matrix, unit: FIELD, place: Arc::new(|p| p) });
+        let usual = world.matrix.map(|matrix| FieldGrid::alone(matrix, FIELD));
         self.grids = if world.grids.is_empty() { usual.into_iter().collect() } else { world.grids.clone() };
     }
 
@@ -135,7 +135,7 @@ impl Marks {
         if self.matrix != Some(matrix) {
             self.matrix = Some(matrix);
             if self.grids.is_empty() {
-                self.grids.push(FieldGrid { matrix, unit: FIELD, place: Arc::new(|p| p) });
+                self.grids.push(FieldGrid::alone(matrix, FIELD));
             }
             let of = |v: &Value| self.grids.iter().position(|g| v["matrix"]["number"].as_u64() == Some(g.matrix as u64));
             self.spots = d.table("maps").iter().filter_map(|r| Some(Spot { grid: of(&r.value)?, ..spot(&r.id, &r.value)? })).collect();
@@ -324,7 +324,8 @@ impl Marks {
             let at = |x: f32, y: f32, h: f32| project(self.place(s.grid, s.corner[0] + x, s.corner[1] + y, h));
             let quad = |x: f32, y: f32, w: f32, d: f32, h: f32| Some([at(x, y, h)?, at(x + w, y, h)?, at(x + w, y + d, h)?, at(x, y + d, h)?]);
             if self.collision && scale > 5.0 {
-                ways(&p, rect, map, &quad);
+                let shown = |x: f32, y: f32| self.grids.get(s.grid).is_none_or(|g| (g.shown)(self.place(s.grid, s.corner[0] + x, s.corner[1] + y, 0.0)));
+                ways(&p, rect, map, &shown, &quad);
             }
             for (layer, (key, _, color)) in LAYERS.iter().enumerate().filter(|(i, _)| self.layers[*i] && scale > 2.0) {
                 for (n, e) in map[*key].as_array().into_iter().flatten().enumerate() {
@@ -407,13 +408,13 @@ impl Marks {
 }
 
 /// Colors the fields by what they are.
-fn ways(p: &egui::Painter, view: Rect, map: &Value, quad: &dyn Fn(f32, f32, f32, f32, f32) -> Option<[Pos2; 4]>) {
+fn ways(p: &egui::Painter, view: Rect, map: &Value, shown: &dyn Fn(f32, f32) -> bool, quad: &dyn Fn(f32, f32, f32, f32, f32) -> Option<[Pos2; 4]>) {
     let mut mesh = egui::Mesh::default();
     for (y, row) in map["fields"]["rows"].as_array().into_iter().flatten().enumerate() {
         for (x, sign) in row.as_str().unwrap_or_default().chars().enumerate() {
             let Some(color) = paint(sign) else { continue };
             let (x, y) = (x as f32, y as f32);
-            let Some(q) = quad(x + 0.04, y + 0.04, 0.92, 0.92, height(map, x, y)).filter(|q| view.intersects(Rect::from_points(q))) else { continue };
+            let Some(q) = quad(x + 0.04, y + 0.04, 0.92, 0.92, height(map, x, y)).filter(|q| view.intersects(Rect::from_points(q)) && shown(x + 0.5, y + 0.5)) else { continue };
             let first = mesh.vertices.len() as u32;
             q.iter().for_each(|c| mesh.colored_vertex(*c, color.gamma_multiply(0.45)));
             mesh.add_triangle(first, first + 1, first + 2);

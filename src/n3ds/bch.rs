@@ -256,7 +256,7 @@ impl Bch {
     /// contribute.
     fn material(
         &self, p: usize, get: &mut dyn FnMut(&str) -> Option<Texture>, look: Look,
-    ) -> Result<(Material, Option<Texture>, bool)> {
+    ) -> Result<(Material, Option<Texture>, Colors)> {
         let params = self.ptr(p)?;
         // Settings of the textures, then the names
         let (mapper, names) = if self.old { (p + 24, p + 72) } else { (self.ptr(p + 24)?, p + 28) };
@@ -562,7 +562,7 @@ impl Paint {
 
     /// Returns the material, its flattened texture and whether vertex colors
     /// contribute.
-    pub fn bake(mut self, get: &mut dyn FnMut(&str) -> Option<Texture>, look: Look) -> (Material, Option<Texture>, bool) {
+    pub fn bake(mut self, get: &mut dyn FnMut(&str) -> Option<Texture>, look: Look) -> (Material, Option<Texture>, Colors) {
         let mut images: [Option<Texture>; 3] = [None, None, None];
         let mut around = [None; 3];
         let mut uvs = [UvTransform::default(); 3];
@@ -614,7 +614,8 @@ impl Paint {
         if m.alpha == Alpha::Opaque {
             baked.iter_mut().for_each(|t| t.rgba.chunks_exact_mut(4).for_each(|p| p[3] = 255));
         }
-        (m, baked, combiner.uses_vertex_color())
+        let added = blends && self.blend >> 20 & 15 == 1;
+        (m, baked, Colors { whole: combiner.uses_vertex_color(), alpha: combiner.uses_vertex_alpha(), added })
     }
 }
 
@@ -1051,24 +1052,72 @@ struct Dense {
 /// Texture unit with the eyelids in iris materials.
 const IRIS_MASK: usize = 2;
 
-/// Last steps for a model with all its materials and meshes. `colored` says for
-/// which materials vertex colors count, `make` bakes one of them again.
-pub fn finish(out: &mut Model, colored: &[bool], make: &mut dyn FnMut(usize, Look) -> Result<Option<Texture>>) -> Result<()> {
+/// What the colors of the vertices do in a material
+#[derive(Clone, Copy)]
+pub struct Colors {
+    whole: bool,
+    alpha: bool,
+    /// The material is light that is added to what lies behind.
+    added: bool,
+}
+
+/// Keeps of the colors of the vertices what their materials use, and tells which
+/// materials one can look through because of them.
+fn color(out: &mut Model, colors: &[Colors]) -> Vec<bool> {
+    let mut soft = vec![false; out.materials.len()];
+    // Haunter and Gengar fade out, but an unseen copy of their body hides what is inside
+    // of them. Without it one would look into them, so they stay solid.
+    let hidden = out.materials.iter().any(|m| m.name.to_ascii_lowercase().ends_with("_mask"));
     for m in &out.meshes {
-        if colored.get(m.material) == Some(&false) {
-            for &i in &out.indices[m.indices.start as usize..m.indices.end as usize] {
-                out.vertices[i as usize].color = [1.0; 4];
+        let Some(c) = colors.get(m.material) else { continue };
+        let mut done = std::collections::HashSet::new();
+        for &i in &out.indices[m.indices.start as usize..m.indices.end as usize] {
+            if !done.insert(i) {
+                continue;
             }
+            let v = &mut out.vertices[i as usize].color;
+            if !c.whole {
+                v[..3].fill(1.0);
+            }
+            if !c.alpha || hidden || out.materials[m.material].alpha == Alpha::Opaque {
+                v[3] = 1.0;
+            }
+            if c.added {
+                // Dark light covers little.
+                let most = v[0].max(v[1]).max(v[2]);
+                (0..3).for_each(|k| v[k] = if most > 0.0 { v[k] / most } else { 1.0 });
+                v[3] *= most;
+            }
+            soft[m.material] |= v[3] < 0.98 && out.materials[m.material].alpha == Alpha::Blend;
         }
     }
+    // A solid texture tells everyone that nothing shines through, so make it a hair less than solid.
+    for (m, _) in out.materials.iter_mut().zip(&soft).filter(|(_, soft)| **soft) {
+        let Some(t) = m.texture else { continue };
+        if out.textures[t].rgba.chunks_exact(4).all(|p| p[3] >= 250) {
+            let mut copy = out.textures[t].clone();
+            copy.rgba.chunks_exact_mut(4).for_each(|p| p[3] = 249);
+            m.texture = Some(out.textures.iter().position(|x| x.name == copy.name && x.rgba == copy.rgba).unwrap_or_else(|| {
+                out.textures.push(copy);
+                out.textures.len() - 1
+            }));
+        }
+    }
+    soft
+}
+
+/// Last steps for a model with all its materials and meshes. `colored` says for
+/// which materials vertex colors count, `make` bakes one of them again.
+pub fn finish(out: &mut Model, colored: &[Colors], make: &mut dyn FnMut(usize, Look) -> Result<Option<Texture>>) -> Result<()> {
+    let soft = color(out, colored);
     for k in 0..out.materials.len() {
         if let Some(e) = expressions(k, make, out)? {
             out.materials[k].texture = Some(e.textures[0]);
             out.materials[k].expressions = Some(e);
         }
     }
-    // Fully solid textures need no blending.
-    for m in &mut out.materials {
+    // Fully solid textures need no blending, nor do solid vertices.
+    for (m, _) in out.materials.iter_mut().zip(soft).filter(|(_, soft)| !soft) {
         let clear = |t: usize| out.textures[t].rgba.chunks_exact(4).any(|p| p[3] < 250);
         if m.alpha != Alpha::Opaque && !m.texture.is_some_and(clear) && m.color[3] > 0.99 {
             m.alpha = Alpha::Opaque;

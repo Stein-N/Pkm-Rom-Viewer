@@ -86,6 +86,17 @@ impl Combiner {
     pub fn uses_vertex_color(&self) -> bool {
         self.uses(0)
     }
+    /// Whether the opacity of the vertices counts
+    pub fn uses_vertex_alpha(&self) -> bool {
+        self.stages.iter().any(|s| {
+            let inputs = match s.mode >> 16 & 15 {
+                0 => 1,
+                4 | 8 | 9 => 3,
+                _ => 2,
+            };
+            (0..inputs).any(|k| s.source >> (16 + 4 * k) & 15 == 0 && s.operand >> (12 + 4 * k) & 7 < 2)
+        })
+    }
     pub fn uses_unit(&self, unit: usize) -> bool {
         self.uses(3 + unit as u32)
     }
@@ -106,8 +117,8 @@ impl Combiner {
                 _ => 0.0,
             };
             // Light in a channel of the vertex color: full where it scales
-            // something, none where it is added.
-            let vertex = |mode: u32, k: usize| if matches!((mode, k), (2 | 8, _) | (9, 0 | 1)) { 0.0 } else { 1.0 };
+            // something, none where it is added or fades to the color of the edge.
+            let vertex = |mode: u32, k: usize| if matches!((mode, k), (2 | 8, _) | (9, 0 | 1) | (4, 2)) { 0.0 } else { 1.0 };
             let input = |shift: usize, mode: u32, k: usize| -> [f32; 4] {
                 match s.source >> shift & 15 {
                     0 | 1 => [1.0; 4],
@@ -299,7 +310,11 @@ mod tests {
         let unit = Unit { image: &image, wrap: [Wrap::Repeat; 2], uv: UvTransform::default() };
         let out = c.bake(&[Some(unit), None, None], 0, [0; 2]).unwrap();
         assert_eq!(out.rgba, [255, 128, 0, 128]);
-        assert!(c.uses_unit(0) && !c.uses_unit(1) && !c.uses_vertex_color());
+        assert!(c.uses_unit(0) && !c.uses_unit(1) && !c.uses_vertex_color() && !c.uses_vertex_alpha());
+        // Opacity of the texture times the one of the vertices
+        c.register(0xC0, 0x0303_0F03);
+        c.register(0xC2, 0x0001_0000);
+        assert!(c.uses_vertex_alpha());
     }
 
     #[test]

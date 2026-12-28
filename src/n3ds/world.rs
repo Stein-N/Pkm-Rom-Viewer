@@ -75,6 +75,8 @@ pub struct Atlas {
     grids: Vec<Grid>,
     /// X and Y use the same few rooms for the gates between their maps.
     gates: bool,
+    /// Ground of the grids with curved ways, whose own fields are all empty
+    curved: HashMap<usize, Vec<Option<bool>>>,
     names: Vec<String>,
     /// Internal name of every map piece, like "world01_02_01"
     pieces: Vec<String>,
@@ -149,8 +151,9 @@ impl Exit {
     }
 }
 
-/// Finds the places of exits that are given along a curve.
-fn place_on_curves(rom: &Rom, files: Places, zones: &Vec<Vec<u8>>, grids: &[Vec<u8>], out: &mut [Zone]) {
+/// Finds the places of exits that are given along a curve, and what one can
+/// walk on in the grids that have nothing else.
+fn place_on_curves(rom: &Rom, files: Places, zones: &Vec<Vec<u8>>, grids: &[Vec<u8>], out: &mut [Zone]) -> HashMap<usize, Vec<Option<bool>>> {
     let zones = layout::Zone::all(zones);
     let grids: Vec<layout::Grid> = grids.iter().map(|d| layout::Grid::parse(d).unwrap_or_default()).collect();
     let rails = rails(rom, &zones, &grids, files.pieces);
@@ -165,6 +168,7 @@ fn place_on_curves(rom: &Rom, files: Places, zones: &Vec<Vec<u8>>, grids: &[Vec<
             (e.at, e.step) = (s.at.into(), step);
         });
     }
+    rails.iter().filter(|(g, r)| r.covers(&grids[**g])).map(|(g, r)| (*g, r.fields(&grids[*g]))).collect()
 }
 
 impl Grid {
@@ -205,9 +209,7 @@ impl Atlas {
         let files_of_grids = all(files.grids)?;
         let grids = files_of_grids.iter().map(|d| Grid::parse(d)).collect::<Result<_>>()?;
         let gates = pair == Pair::XY;
-        if gates {
-            place_on_curves(rom, files, &files_of_zones, &files_of_grids, &mut zones);
-        }
+        let curved = if gates { place_on_curves(rom, files, &files_of_zones, &files_of_grids, &mut zones) } else { HashMap::new() };
         let g = archive(rom, files.pieces)?;
         let read = |i: usize| {
             let d = g.get(i);
@@ -230,7 +232,7 @@ impl Atlas {
             let g = archive(rom, p).ok()?;
             (0..g.members.len()).filter_map(|i| text::lines(&g.get(i)).ok()).find(is_places)
         });
-        Ok(Self { files, zones, grids, gates, names: names.unwrap_or_default(), pieces, tiles, region: OnceLock::new() })
+        Ok(Self { files, zones, grids, gates, curved, names: names.unwrap_or_default(), pieces, tiles, region: OnceLock::new() })
     }
 
     /// Test maps without a place of their own use the first grid, if it is a room.
@@ -260,6 +262,10 @@ impl Atlas {
         let g = &self.grids[grid];
         let (width, height) = (g.width * SIDE, g.pieces.len() / g.width * SIDE);
         let middle = |i: usize| Vec3::new((i % width) as f32 + 0.5, 0.0, (i / width) as f32 + 0.5) * TILE;
+        if let Some(fields) = self.curved.get(&grid) {
+            // Everything near the ways belongs to them, such as the houses beside a street.
+            return Ground::new(width, &fields.iter().map(|f| Some(*f == Some(true))).collect::<Vec<_>>());
+        }
         let tiles = (0..width * height).map(|i| self.tile(grid, middle(i)).map(|t| t & BLOCKED == 0));
         Ground::new(width, &tiles.collect::<Vec<_>>())
     }
@@ -417,6 +423,7 @@ impl Atlas {
         if let Some(id) = grids.iter().find(|g| self.first_piece(**g).starts_with("c105_")) {
             cells.push((*id, self.bridges(rom, *id).unwrap_or_default()));
         }
+        let mut owners = None;
         if let Some(r) = whole {
             let claims = r.grids.iter().map(|(g, sheet)| {
                 let name = self.first_piece(*g);
@@ -430,7 +437,7 @@ impl Atlas {
                 };
                 Claim { id: *g as u16, sheet, ground: &r.grounds[g], lead, limit }
             });
-            let owners = Owners::new(&claims.collect::<Vec<_>>(), TILE);
+            let owners = Arc::clone(owners.insert(Arc::new(Owners::new(&claims.collect::<Vec<_>>(), TILE))));
             cells.par_iter_mut().flat_map(|(g, list)| list.par_iter_mut().map(|p| (*g, p))).for_each(|(g, p)| {
                 p.bake();
                 let sheet = &r.grids[&g];
@@ -445,16 +452,16 @@ impl Atlas {
         let mut b = Builder::default();
         cells.into_iter().for_each(|c| b.cell(c.1));
         let mut world = b.finish();
-        let field = |matrix: usize, place| FieldGrid { matrix, unit: TILE, place };
         world.grids = match whole {
             Some(r) => {
                 world.places = self.places(r);
                 r.grids.iter().map(|(g, sheet)| {
-                    let sheet = sheet.clone();
-                    field(*g, Arc::new(move |p| sheet.place(p)))
+                    let (sheet, owners, id) = (sheet.clone(), owners.clone(), *g as u16);
+                    let shown = Arc::new(move |p| owners.as_ref().is_none_or(|o: &Arc<Owners>| o.shows(p, id)));
+                    FieldGrid { matrix: *g, unit: TILE, place: Arc::new(move |p| sheet.place(p)), shown }
                 }).collect()
             }
-            None => vec![field(grid, Arc::new(|p| p))],
+            None => vec![FieldGrid::alone(grid, TILE)],
         };
         world.matrix = Some(grid);
         Ok(world)

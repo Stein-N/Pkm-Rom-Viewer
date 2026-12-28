@@ -203,6 +203,12 @@ impl Owners {
         ((p.x / self.tile).floor() as i32, (p.z / self.tile).floor() as i32)
     }
 
+    /// Whether a map is the one to be seen at a position in the world
+    pub fn shows(&self, p: Vec3, id: u16) -> bool {
+        let (x, z) = self.tile_of(p);
+        self.at(x, z) == id
+    }
+
     fn free(&self, x: i32, z: i32, id: u16) -> bool {
         let who = self.at(x, z);
         who == id || (who == NOBODY && !self.limited.contains(&id))
