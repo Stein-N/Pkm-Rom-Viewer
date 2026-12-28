@@ -1191,6 +1191,51 @@ fn main() -> Result<()> {
             }).reduce(std::collections::BTreeMap::new, |mut a, b| { a.extend(b); a });
             found.iter().for_each(|(w, p)| println!("{w} {}", fs.packs[*p as usize].name));
         }
+        // tr-schemas <arc>: binary schemas (BFBS) in all packs with the fields of their tables
+        "tr-schemas" => {
+            use rayon::prelude::*;
+            let fs = Trpfs::open(Path::new(arg(1)?))?;
+            let mut found: Vec<String> = (0..fs.packs.len() as u32).into_par_iter().flat_map_iter(|p| {
+                let files = fs.unpack(p).unwrap_or_default();
+                files.iter().filter(|(_, d)| d.get(4..8) == Some(b"BFBS")).map(|(h, d)| {
+                    let Ok(root) = flat::root(d) else { return format!("{h:016x} broken") };
+                    let mut out = format!("{} {h:016x} root {} files {}\n", fs.packs[p as usize].name, root.table(4).and_then(|t| t.str(0)).unwrap_or("-"), files.len());
+                    for o in root.vec(0).tables() {
+                        let mut fields: Vec<(u32, String)> = o.vec(1).tables().map(|f| {
+                            let t = f.table(1);
+                            let base = |i| t.map_or(0, |t| t.u8(i, 0));
+                            (f.field(2).map_or(0, |p| u32::from(d[p]) | u32::from(d[p + 1]) << 8), format!("{}:{}/{}", f.str(0).unwrap_or("?"), base(0), base(1)))
+                        }).collect();
+                        fields.sort();
+                        out += &format!("  {}: {}\n", o.str(0).unwrap_or("?"), fields.iter().map(|f| format!("{} {}", f.0, f.1)).collect::<Vec<_>>().join(", "));
+                    }
+                    out
+                }).collect::<Vec<_>>()
+            }).collect();
+            found.sort();
+            println!("{} schemas", found.len());
+            found.iter().for_each(|f| println!("{f}"));
+        }
+        // tr-tables <arc> [type] [first] [count]: files with a schema by type, or the rows of one
+        "tr-tables" => {
+            use pkm_rom_viewer::switch::schema::Sheets;
+            let fs = Trpfs::open(Path::new(arg(1)?))?;
+            let sheets = Sheets::find(&fs, |n| ["data", "param_"].iter().any(|p| n.contains(p)) && !n.contains("message"));
+            let num = |i: usize, d: usize| args.get(i).and_then(|s| s.parse().ok()).unwrap_or(d);
+            match args.get(2) {
+                Some(name) => for s in sheets.all(&fs, name).iter().take(num(5, 1)) {
+                    let rows = s.rows();
+                    println!("{:016x} {} rows", s.hash, rows.len());
+                    if rows.is_empty() { println!("{}", s.root().map_or(serde_json::Value::Null, |r| r.json())); }
+                    for r in rows.iter().skip(num(3, 0)).take(num(4, 3)) { println!("{}", r.json()); }
+                },
+                None => {
+                    let mut names: Vec<&str> = sheets.names().collect();
+                    names.sort();
+                    for n in names { let all = sheets.all(&fs, n); println!("{n}: {} files, {:?} rows", all.len(), all.iter().take(4).map(|s| s.rows().len()).collect::<Vec<_>>()); }
+                }
+            }
+        }
         // tr-packs <arc>: names and sizes of all packs
         "tr-packs" => {
             let fs = Trpfs::open(Path::new(arg(1)?))?;

@@ -10,6 +10,7 @@ pub mod lumiose;
 pub mod model;
 pub mod people;
 pub mod sarc;
+pub mod schema;
 pub mod source;
 pub mod tree;
 pub mod trpfs;

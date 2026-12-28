@@ -36,6 +36,11 @@ pub fn extend_hash(hash: u64, s: &str) -> u64 {
     s.bytes().fold(hash, fnv_step)
 }
 
+/// Hash of the same path with another ending
+pub fn other_ending(hash: u64, old: &str, new: &str) -> u64 {
+    extend_hash(old.bytes().rev().fold(hash, fnv_back), new)
+}
+
 /// Legends: Z-A puts this in front of the names of most top folders. Paths go
 /// without it everywhere else.
 const MARK: &str = "ik_";

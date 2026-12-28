@@ -205,3 +205,112 @@ fn plausible(t: &Table) -> bool {
         && n < 64
         && (0..n).all(|i| t.buf.u16_at(vt + 4 + 2 * i).is_ok_and(|o| o < obj && (o == 0 || o >= 4)))
 }
+
+/// Writes small files for tests.
+#[cfg(test)]
+pub mod build {
+    #[derive(Clone)]
+    pub enum V {
+        /// A field that is not stored
+        None,
+        U8(u8),
+        U16(u16),
+        I32(i32),
+        U64(u64),
+        F32(f32),
+        Text(String),
+        Table(Vec<V>),
+        List(Vec<V>),
+        /// Bytes that lie in the table or list itself
+        Struct(Vec<u8>),
+    }
+
+    impl V {
+        pub fn text(s: &str) -> V {
+            V::Text(s.to_owned())
+        }
+
+        /// Bytes in the table, or none for what is only referred to
+        fn inline(&self) -> Option<Vec<u8>> {
+            Some(match self {
+                V::U8(v) => vec![*v],
+                V::U16(v) => v.to_le_bytes().to_vec(),
+                V::I32(v) => v.to_le_bytes().to_vec(),
+                V::U64(v) => v.to_le_bytes().to_vec(),
+                V::F32(v) => v.to_le_bytes().to_vec(),
+                V::Struct(b) => b.clone(),
+                _ => return None,
+            })
+        }
+    }
+
+    pub fn file(v: &V) -> Vec<u8> {
+        let mut d = vec![0; 4];
+        put(&mut d, 0, v);
+        d
+    }
+
+    /// Writes a value behind everything else and refers to it from `at`.
+    fn put(d: &mut Vec<u8>, at: usize, v: &V) {
+        d.resize(d.len().next_multiple_of(8), 0);
+        let mut later = Vec::new();
+        let start = match v {
+            V::Table(fields) => {
+                let layout = d.len();
+                let mut offsets = Vec::new();
+                let mut body = vec![0; 4];
+                for f in fields {
+                    if matches!(f, V::None) {
+                        offsets.push(0);
+                        continue;
+                    }
+                    let bytes = f.inline();
+                    body.resize(body.len().next_multiple_of(bytes.as_ref().map_or(4, |b| b.len().min(8)).max(1)), 0);
+                    offsets.push(body.len() as u16);
+                    match bytes {
+                        Some(b) => body.extend(b),
+                        None => {
+                            later.push((body.len(), f));
+                            body.extend([0; 4]);
+                        }
+                    }
+                }
+                d.extend((4 + 2 * offsets.len() as u16).to_le_bytes());
+                d.extend((body.len() as u16).to_le_bytes());
+                offsets.iter().for_each(|o| d.extend(o.to_le_bytes()));
+                d.resize(d.len().next_multiple_of(8), 0);
+                let start = d.len();
+                body[..4].copy_from_slice(&((start - layout) as i32).to_le_bytes());
+                d.extend(body);
+                start
+            }
+            V::List(list) => {
+                let start = d.len();
+                d.extend((list.len() as u32).to_le_bytes());
+                for v in list {
+                    match v.inline() {
+                        Some(b) => d.extend(b),
+                        None => {
+                            later.push((d.len() - start, v));
+                            d.extend([0; 4]);
+                        }
+                    }
+                }
+                start
+            }
+            V::Text(s) => {
+                let start = d.len();
+                d.extend((s.len() as u32).to_le_bytes());
+                d.extend(s.as_bytes());
+                d.push(0);
+                start
+            }
+            _ => return,
+        };
+        let distance = (start - at) as u32;
+        d[at..at + 4].copy_from_slice(&distance.to_le_bytes());
+        for (offset, v) in later {
+            put(d, start + offset, v);
+        }
+    }
+}
