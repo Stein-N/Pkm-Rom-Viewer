@@ -6,6 +6,7 @@ use super::rom::Rom;
 use super::{backdrops, data, figures, objects, names, sappy, screens};
 use crate::audio::Sound;
 use crate::gamedata::Dataset;
+use crate::games;
 use crate::library::{Asset, Kind, LoadedModel, Source};
 use crate::scene::Texture;
 use crate::species;
@@ -34,6 +35,7 @@ enum Loc {
 }
 
 pub struct GbaSource {
+    title: String,
     rom: Rom,
     atlas: Option<Atlas>,
     assets: Vec<Asset>,
@@ -69,7 +71,7 @@ impl GbaSource {
         let known: HashSet<usize> = list.iter().flat_map(|e| e.picture.data()).collect();
         list.extend(screens::list(&rom, &known));
         number_namesakes(&mut list);
-        let mut source = Self { rom, atlas, assets: Vec::new(), locs: Vec::new(), data: OnceLock::new() };
+        let mut source = Self { title: games::identify(path).title, rom, atlas, assets: Vec::new(), locs: Vec::new(), data: OnceLock::new() };
         for e in list {
             source.assets.push(e.asset);
             source.locs.push(Loc::Picture(e.picture));
@@ -140,7 +142,7 @@ impl Source for GbaSource {
         1.0
     }
     fn title(&self) -> String {
-        format!("{} [{}]", self.rom.title, self.rom.code)
+        self.title.clone()
     }
     fn platform(&self) -> &'static str {
         "Game Boy Advance"

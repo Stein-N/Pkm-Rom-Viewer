@@ -279,7 +279,7 @@ impl WorldView {
 
         let mut action = None;
         floating(ui, rect, "world_options", egui::Align2::RIGHT_TOP, &mut |ui| {
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 let o = &mut self.options;
                 theme::toggle(ui, &mut o.objects, "Objekte").on_hover_text("Einzeln platzierte Gebäude, Türen und Gegenstände");
                 if c.world.has_backdrop() {

@@ -187,7 +187,7 @@ impl ModelView {
 
         let mut action = None;
         floating(ui, rect, "view_options", egui::Align2::RIGHT_TOP, &mut |ui| {
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 let o = &mut self.options;
                 theme::toggle(ui, &mut o.textures, "Texturen");
                 theme::toggle(ui, &mut o.wireframe, "Drahtgitter");

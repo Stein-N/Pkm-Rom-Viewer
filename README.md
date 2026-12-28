@@ -544,6 +544,8 @@ aus dem Arbeitsspeicher.
   Blattgrün Personen der Nachbarkarte am Rand.
 - `event_hides` ist der Schalter, bei dem eine Person fehlt. `triggers` starten, wenn `variable`
   den Wert `value` hat, oder ändern das `weather`.
+- `callstd` mit `obtain_item` oder `find_item` nennt in `item` und `quantity`, was man bekommt.
+- Was nur im Programmcode steht, fehlt, zum Beispiel die Angelplätze von Barschwa auf Route 119.
 - Warps mit `set_by_program` haben ein Ziel, das ein Skript vorher setzt (`setdynamicwarp`). In
   Rubin, Saphir und Smaragd liegen einige Ankunftsfelder am Hafen ein Feld außerhalb der Karte.
   So stehen sie in der ROM.

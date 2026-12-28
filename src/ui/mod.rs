@@ -47,7 +47,11 @@ pub fn floating(ui: &Ui, rect: Rect, id: &str, align: egui::Align2, add: &mut dy
         .constrain_to(rect)
         .pivot(align)
         .fixed_pos(align.pos_in_rect(&rect) + offset)
-        .show(ui.ctx(), |ui| theme::overlay().show(ui, |ui| add(ui)));
+        .show(ui.ctx(), |ui| {
+            // With large letters, rows of buttons may need a second line.
+            ui.set_max_width((rect.width() - 48.0).max(120.0));
+            theme::overlay().show(ui, |ui| add(ui))
+        });
 }
 
 /// Moving and zooming a picture with the mouse

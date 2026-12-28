@@ -536,7 +536,7 @@ impl<'a> Scripts<'a> {
                 at = p;
             }
         }
-        let list: Vec<Value> = commands
+        let mut list: Vec<Value> = commands
             .into_iter()
             .map(|(at, mut v)| {
                 if labels.contains(&at) {
@@ -545,6 +545,7 @@ impl<'a> Scripts<'a> {
                 v
             })
             .collect();
+        self.name_items(&mut list);
         // Everybody who uses the script says its texts.
         let texts = list.iter().filter_map(Value::as_object).flat_map(|c| c.values()).filter_map(|v| v.as_str()?.strip_prefix("text/"));
         let texts: Vec<usize> = texts.filter_map(|t| usize::from_str_radix(t, 16).ok()?.checked_sub(0x0800_0000)).collect();
@@ -552,6 +553,23 @@ impl<'a> Scripts<'a> {
             texts.iter().for_each(|t| _ = self.text(*t, place, who));
         }
         (list, broken)
+    }
+
+    /// The scripts that hand out items get them in two variables.
+    fn name_items(&self, list: &mut [Value]) {
+        let (mut item, mut quantity) = (Value::Null, Value::Null);
+        for c in list {
+            match (c["variable"].as_str(), c["standard_script"].as_str()) {
+                (Some("VAR_0x8000"), _) => item = c["value"].clone(),
+                (Some("VAR_0x8001"), _) => quantity = c["value"].clone(),
+                (_, Some("obtain_item" | "find_item")) => {
+                    if let Some(n) = item.as_u64().filter(|n| !self.index.item(*n as usize).is_null()) {
+                        (c["item"], c["quantity"]) = (self.index.item(n as usize), quantity.clone());
+                    }
+                }
+                _ => {}
+            }
+        }
     }
 
     /// Reads an argument into the fields of a command. Returns its size and

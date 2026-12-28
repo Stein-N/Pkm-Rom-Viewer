@@ -121,20 +121,12 @@ fn people_from_scripts(out: &mut Dataset) {
         for p in people.as_array_mut().into_iter().flatten() {
             let Some(s) = p["script"].as_str().and_then(|s| out.get(s)) else { continue };
             let commands = s.value["commands"].as_array().into_iter().flatten();
-            let mut item = Value::Null;
             for c in commands {
                 if c["command"] == "trainerbattle" && p["trainer"].is_null() && c["trainer"].as_str().is_some_and(|t| t.starts_with("trainer/")) {
                     p["trainer"] = c["trainer"].clone();
                 }
-                // The item goes into a variable, then the standard script runs.
-                if c["variable"] == "VAR_0x8000" {
-                    item = c["value"].clone();
-                }
-                if c["standard_script"] == "find_item"
-                    && let Some(n) = item.as_u64()
-                    && out.get(&format!("item/{n}")).is_some()
-                {
-                    p["item"] = json!(format!("item/{n}"));
+                if c["standard_script"] == "find_item" && c["item"].is_string() {
+                    p["item"] = c["item"].clone();
                 }
             }
         }
