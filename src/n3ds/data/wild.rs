@@ -18,10 +18,7 @@ const HEAD: usize = 14;
 fn slot(e: &[u8], chance: u32) -> Value {
     let word = u16::from_le_bytes([e[0], e[1]]);
     let mut v = json!({"pokemon": pokemon_id((word & 0x7FF) as usize), "min_level": e[2], "max_level": e[3], "chance": chance});
-    // The Pokémon that one finds with the DexNav have the level of the others.
-    if e[2] == 0 {
-        (v["min_level"], v["max_level"]) = (Value::Null, Value::Null);
-    }
+
     match word >> 11 {
         0 => {}
         31 => v["form"] = json!("varies"),
@@ -79,12 +76,12 @@ mod tests {
             d[HEAD + 4 * at..HEAD + 4 * at + 4].copy_from_slice(&[pokemon as u8, (pokemon >> 8) as u8, low, high]);
         };
         put(0, 265, 2, 3);
-        put(24, 506, 0, 0);
+        put(24, 506, 2, 2);
         put(27, 278 | 1 << 11, 5, 10);
         put(46, 300, 7, 7);
         let a = areas(&d, Pair::Oras);
         assert_eq!(a.iter().map(|a| a["method"].as_str().unwrap()).collect::<Vec<_>>(), ["grass", "dexnav", "water", "horde"]);
         assert_eq!(a[0]["slots"][0], json!({"pokemon": "pokemon/265", "min_level": 2, "max_level": 3, "chance": 10}));
-        assert_eq!((&a[1]["slots"][0]["min_level"], &a[2]["slots"][0]["form"], &a[3]["chance"]), (&Value::Null, &json!(1), &json!(60)));
+        assert_eq!((&a[1]["slots"][0]["min_level"], &a[2]["slots"][0]["form"], &a[3]["chance"]), (&json!(2), &json!(1), &json!(60)));
     }
 }

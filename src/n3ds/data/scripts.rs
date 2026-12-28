@@ -494,7 +494,13 @@ impl Scripts {
                     // Several arguments may be of the same kind, such as two texts to choose from.
                     let mut found: BTreeMap<&str, Vec<Value>> = BTreeMap::new();
                     for (i, k) in kinds.into_iter().filter(|(_, k)| *k != Kind::Line || !elsewhere && n.common.is_none()) {
-                        let Some(number) = arguments.get(i).and_then(|a| int(a)) else { continue };
+                        let Some(number) = arguments.get(i).and_then(|a| int(a)) else {
+                            // The usual shop depends on the number of badges.
+                            if k == Kind::Shop && arguments.get(i).is_some_and(|a| argument(a).is_none()) && out.get("shop/general").is_some() {
+                                found.insert("shop", vec![json!("shop/general")]);
+                            }
+                            continue;
+                        };
                         let Some((key, x)) = self.resolve(k, number, self.files[n.file].texts, texts, out) else { continue };
                         if k == Kind::Line {
                             lines.insert(number as usize);

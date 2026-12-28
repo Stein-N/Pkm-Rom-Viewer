@@ -245,7 +245,7 @@ fn moves(files: &Files, texts: &Texts, index: &Index, out: &mut Dataset) {
         }
         if word(8) != 0 {
             v["condition"] = CONDITIONS.iter().find(|c| c.0 == word(8)).map_or_else(|| json!(word(8)), |c| json!(c.1));
-            v["effect_chance"] = json!(if at(10) == 0 { 100 } else { at(10) });
+            v["effect_chance"] = json!(at(10));
         }
         for (k, name) in [(14, "critical_stage"), (15, "flinch_chance"), (18, "drain_percent"), (19, "heal_percent")] {
             if at(k) != 0 {

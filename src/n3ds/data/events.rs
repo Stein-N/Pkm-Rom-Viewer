@@ -210,9 +210,16 @@ pub fn places(out: &mut Dataset) {
         }
     }
     for (id, users) in found {
+        // Shops have no name in the game, but often stand in one town only.
+        let maps: Vec<&str> = users.iter().filter_map(|u| Some(out.get(u.0.as_str()?)?.name.split(" · ").next()?)).collect();
+        let town = maps.first().filter(|t| maps.iter().all(|m| m == *t)).map(|t| (*t).to_owned());
         if let Some(r) = out.get_mut(&id) {
             r.value["used_by"] = users.iter().map(|(map, by)| json!({"map": map, "by": by})).collect();
             r.value["place"] = users[0].0.clone();
+            if let Some(t) = town.filter(|_| id.starts_with("shop/")) {
+                r.name = format!("{} · {t}", r.name);
+                r.value["name"] = json!(r.name);
+            }
         }
     }
 }
