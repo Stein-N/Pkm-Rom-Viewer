@@ -101,6 +101,22 @@ pub fn name(d: &[u8]) -> Option<&str> {
     r.str(0)
 }
 
+/// Names of the scenes that a scene includes
+pub fn included(d: &[u8]) -> Vec<&str> {
+    fn walk<'a>(t: &Table<'a>, out: &mut Vec<&'a str>) {
+        if t.str(0) == Some("SubScene") {
+            let path = flat::root(t.vec(1).bytes()).ok().and_then(|d| d.str(0));
+            out.extend(path.map(|p| p.rsplit('/').next().unwrap_or(p)).and_then(|p| p.rsplit_once('.')).map(|p| p.0));
+        }
+        t.vec(2).tables().for_each(|c| walk(&c, out));
+    }
+    let mut out = Vec::new();
+    if let Ok(r) = flat::root(d) {
+        r.vec(4).tables().for_each(|t| walk(&t, &mut out));
+    }
+    out
+}
+
 /// Calls `f` for all entries that have a place, parents first, with the final
 /// place and the names of the objects above.
 pub fn walk<'a>(list: impl Iterator<Item = Entry<'a>>, parent: Mat4, above: &mut Vec<&'a str>, f: &mut impl FnMut(&Entry<'a>, Mat4, &[&'a str])) {
@@ -174,6 +190,13 @@ mod tests {
 
     fn property(name: &str, kind: u8, value: V) -> V {
         V::Table(vec![V::text(name), V::U8(kind), V::Table(vec![value])])
+    }
+
+    #[test]
+    fn scenes_name_what_they_include() {
+        let sub = |p: &str| entry("SubScene", V::Table(vec![V::text(p)]), vec![]);
+        let d = file(&V::Table(vec![V::text("list"), V::None, V::None, V::None, V::List(vec![sub("../a_/a_1.trscn"), entry("ti_X", V::Table(vec![V::text("x")]), vec![sub("b.trsog")])])]));
+        assert_eq!(included(&d), ["a_1", "b"]);
     }
 
     #[test]

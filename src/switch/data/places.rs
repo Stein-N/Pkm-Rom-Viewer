@@ -38,6 +38,8 @@ struct Scene {
     shapes: Vec<(String, String, Mat4)>,
     /// All objects, for doors that lead to them
     spots: Vec<(String, Mat4)>,
+    /// Names of the scenes it loads, for lists of events
+    includes: Vec<String>,
 }
 
 /// Endings of the two editions for all kinds of scene files
@@ -232,9 +234,12 @@ fn read(fs: &Trpfs, edition: usize) -> Vec<Scene> {
         let files = fs.unpack(p).unwrap_or_default();
         let scene = |(h, d): (&u64, &Arc<Vec<u8>>)| {
             let name = scene::name(d).filter(|n| own(fs, *h, n, edition))?;
-            let mut s = Scene { name: name.to_owned(), things: Vec::new(), shapes: Vec::new(), spots: Vec::new() };
+            let mut s = Scene { name: name.to_owned(), things: Vec::new(), shapes: Vec::new(), spots: Vec::new(), includes: Vec::new() };
+            if name.ends_with("_scenario") || name.starts_with("a_") {
+                s.includes = scene::included(d).into_iter().map(str::to_owned).collect();
+            }
             scene::walk(scene::entries(d), Mat4::IDENTITY, &mut Vec::new(), &mut |e, at, above| things(e, at, above, &mut s));
-            (!s.spots.is_empty()).then_some((*h, s))
+            (!s.spots.is_empty() || !s.includes.is_empty()).then_some((*h, s))
         };
         files.iter().filter_map(scene).collect::<Vec<_>>()
     }).collect();
@@ -242,6 +247,47 @@ fn read(fs: &Trpfs, edition: usize) -> Vec<Scene> {
     found.sort_by(|a, b| (&a.1.name, a.0).cmp(&(&b.1.name, b.0)));
     found.dedup_by_key(|s| s.0);
     found.into_iter().map(|s| s.1).collect()
+}
+
+/// Where the events of a list take place
+#[derive(Clone, Debug, PartialEq)]
+enum Home {
+    Region(usize),
+    Room(String),
+}
+
+/// Phases of an event, each of which has a scene
+const PHASES: [&str; 5] = ["_pre_start", "_main", "_always", "_post_end", "_post_start"];
+
+fn event_of(scene: &str) -> &str {
+    PHASES.iter().find_map(|p| scene.strip_suffix(p)).unwrap_or(scene)
+}
+
+/// Every world loads the events that happen in it with a list of its own. The
+/// lists of a room begin with its name. Another list has the events of all worlds.
+fn homes<'a>(lists: impl Iterator<Item = (&'a str, &'a [String])>, room: &dyn Fn(&str) -> Option<String>) -> HashMap<&'a str, Vec<Home>> {
+    let mut out: HashMap<&str, Vec<Home>> = HashMap::new();
+    for (name, events) in lists {
+        let has = |start: &str| events.iter().any(|e| e.starts_with(start));
+        let home = match room(name) {
+            Some(r) => Home::Room(r),
+            // The stories of Kitakami and the academy
+            _ if name == "event_scenario" => match (has("sdc01"), has("sdc02")) {
+                (true, true) => continue,
+                (true, false) => Home::Region(1),
+                (false, true) => Home::Region(2),
+                (false, false) => Home::Region(0),
+            },
+            _ => continue,
+        };
+        for e in events {
+            let list = out.entry(e.as_str()).or_default();
+            if !list.contains(&home) {
+                list.push(home.clone());
+            }
+        }
+    }
+    out
 }
 
 /// Region of a scene by its name: 1 for Kitakami, 2 for the terrarium
@@ -331,12 +377,38 @@ pub fn maps(fs: &Trpfs, edition: usize, areas: &Areas, fixed: &HashMap<String, V
         let room = room(scene);
         Some(known.filter(|k| k.len() >= room.len() || areas.get(*k).is_some_and(|a| a.kind == "inside" || a.kind == "dungeon")).cloned().unwrap_or_else(|| room.to_owned()))
     };
+    // Rooms reach as far as the things in their own scenes. Models with their
+    // place in the vertices are at zero and say nothing.
+    let mut extents: HashMap<String, (Vec3, Vec3)> = HashMap::new();
+    for s in scenes.iter().filter(|s| s.name.starts_with("a_")) {
+        let points = s.spots.iter().map(|(_, at)| at.w_axis.truncate()).filter(|p| p.is_finite() && *p != Vec3::ZERO);
+        if let (Some((lo, hi)), Some(id)) = (points.map(|p| (p, p)).reduce(|a, b| (a.0.min(b.0), a.1.max(b.1))), named(&s.name)) {
+            extents.entry(id).and_modify(|e| *e = (e.0.min(lo), e.1.max(hi))).or_insert((lo, hi));
+        }
+    }
+    let homes = homes(scenes.iter().map(|s| (s.name.as_str(), s.includes.as_slice())), &named);
     let place = |s: &Scene, p: Vec3| -> String {
         if let Some(room) = named(&s.name) {
             return room;
         }
-        let region = region_of(&s.name);
         let event = || format!("scene.{}", s.name);
+        let own = homes.get(event_of(&s.name)).map_or(&[][..], Vec::as_slice);
+        // One of the rooms that load the event, if it is the only one there
+        let mut inside = own.iter().filter_map(|h| match h {
+            Home::Room(r) => extents.get(r).filter(|e| holds(e, p)).map(|_| r),
+            Home::Region(_) => None,
+        });
+        if let (Some(r), None) = (inside.next(), inside.next()) {
+            return r.clone();
+        }
+        let mut regions = own.iter().filter_map(|h| if let Home::Region(r) = h { Some(*r) } else { None });
+        let region = match (regions.next(), regions.next()) {
+            // Paldea needs no care for overlaps, its rooms do.
+            (Some(0), None) if p.length() >= NEAR => return around(Some(0), p).map_or(WORLDS[0].0, |a| a.0).to_owned(),
+            (Some(0), None) => None,
+            (Some(r), None) => Some(r),
+            _ => region_of(&s.name),
+        };
         // Events in rooms have coordinates of their own. Around the origin of
         // Paldea there is only water.
         if region.is_none() && p.length() < NEAR {
@@ -346,6 +418,9 @@ pub fn maps(fs: &Trpfs, edition: usize, areas: &Areas, fixed: &HashMap<String, V
         let found = around(region.or(Some(0)), p);
         let found = match (region, found) {
             (None, None) => around(None, p),
+            // A name of the story of a region, but a place in Paldea. Near the
+            // origin it is in a room.
+            (Some(_), None) if p.length() >= NEAR => around(Some(0), p),
             // Nobody stands on the open sea if there is land in another region.
             (None, Some((name, _))) if SEAS.contains(&name) => (1..WORLDS.len()).find_map(|r| around(Some(r), p)).or(found),
             _ => found,
@@ -498,18 +573,15 @@ pub fn maps(fs: &Trpfs, edition: usize, areas: &Areas, fixed: &HashMap<String, V
         }
     }
     fly_points(flights, &|scene, name| spots.get(&(scene, name)).map(|s| s.1.w_axis.truncate()), &mut maps);
-    // Without a shape, the things in a room tell how large it is.
-    let mut extents: HashMap<String, (Vec3, Vec3)> = HashMap::new();
-    for s in scenes.iter().filter(|s| s.name.starts_with("a_")) {
-        let points = s.spots.iter().map(|(_, at)| at.w_axis.truncate()).filter(|p| p.is_finite());
-        if let (Some((lo, hi)), Some(id)) = (points.map(|p| (p, p)).reduce(|a, b| (a.0.min(b.0), a.1.max(b.1))), named(&s.name)) {
-            extents.entry(id).and_modify(|e| *e = (e.0.min(lo), e.1.max(hi))).or_insert((lo, hi));
-        }
-    }
-    for (id, (lo, hi)) in extents {
-        if let Some(v) = maps.get_mut(&id).filter(|v| v["bounds"].is_null()) {
-            v["bounds"] = json!({"min": point(lo - MARGIN), "max": point(hi + MARGIN)});
-        }
+    // The outline of a room may leave out some of the things in it, such as
+    // the edges of a cave, and some rooms have none.
+    for (id, (lo, hi)) in &extents {
+        let Some(v) = maps.get_mut(id).filter(|v| v["part_of"].is_null()) else { continue };
+        let (lo, hi) = match corners(&v["bounds"]) {
+            Some((a, b)) => (a.min(*lo), b.max(*hi)),
+            None => (*lo - MARGIN, *hi + MARGIN),
+        };
+        v["bounds"] = json!({"min": point(lo), "max": point(hi)});
     }
     // Maps inside of others, and where they are
     for (id, mut v) in maps {
@@ -535,6 +607,16 @@ pub fn maps(fs: &Trpfs, edition: usize, areas: &Areas, fixed: &HashMap<String, V
     }
 }
 
+/// Whether a point lies in a box, with some room for walls
+fn holds((lo, hi): &(Vec3, Vec3), p: Vec3) -> bool {
+    p.cmpge(*lo - 2.0 * MARGIN).all() && p.cmple(*hi + 2.0 * MARGIN).all()
+}
+
+fn corners(bounds: &Value) -> Option<(Vec3, Vec3)> {
+    let end = |k: &str| Some(Vec3::new(bounds[k][0].as_f64()? as f32, bounds[k][1].as_f64()? as f32, bounds[k][2].as_f64()? as f32));
+    Some((end("min")?, end("max")?))
+}
+
 fn push(map: &mut Value, list: &str, e: Value) {
     match map[list].as_array_mut() {
         Some(l) => l.push(e),
@@ -557,6 +639,24 @@ fn fly_points(points: Vec<FlyPoint>, spot: &dyn Fn(&str, &str) -> Option<Vec3>, 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn events_belong_to_the_world_that_loads_them() {
+        let list = |l: &[&str]| l.iter().map(|e| (*e).to_owned()).collect::<Vec<_>>();
+        let (all, paldea) = (list(&["sdc01_0010", "sdc02_0010", "s1_sub_004", "s2_sub_013"]), list(&["s1_sub_004", "s2_sub_013"]));
+        let (kitakami, zero) = (list(&["sdc01_0010", "s1_sub_010"]), list(&["s2_sub_013"]));
+        let lists = [("event_scenario", all.as_slice()), ("event_scenario", &paldea), ("event_scenario", &kitakami), ("a_w23_field_scenario", &zero), ("other", &all)];
+        let found = homes(lists.into_iter(), &|n| n.starts_with("a_").then(|| "a_w23_field".to_owned()));
+        assert_eq!(found.get("s1_sub_004"), Some(&vec![Home::Region(0)]));
+        assert_eq!(found.get("s1_sub_010"), Some(&vec![Home::Region(1)]));
+        assert_eq!(found.get("s2_sub_013"), Some(&vec![Home::Region(0), Home::Room("a_w23_field".into())]));
+        // Only in the list of everything
+        assert_eq!(found.get("sdc02_0010"), None);
+        let room = (Vec3::ZERO, Vec3::splat(10.0));
+        assert!(holds(&room, Vec3::new(12.0, 0.0, -3.0)) && !holds(&room, Vec3::new(20.0, 0.0, 0.0)));
+        assert_eq!(corners(&json!({"min": [0, 1, 2], "max": [3, 4, 5]})), Some((Vec3::new(0.0, 1.0, 2.0), Vec3::new(3.0, 4.0, 5.0))));
+        assert_eq!((event_of("s1_sub_004_pre_start"), event_of("world_npc")), ("s1_sub_004", "world_npc"));
+    }
 
     #[test]
     fn fly_points_use_the_icon_or_an_object() {
