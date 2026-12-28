@@ -201,7 +201,8 @@ steht am Ende unter „Weitere“.
   `0011 Klammer · ew0011_hasami`.
 - Omega Rubin und X: Die Namen der Sound-Effekte stammen aus dem Soundarchiv des Spiels.
 - Sonne und Mond: Sound-Effekte haben im Spiel keinen Namen mehr, nur eine Nummer. Die Rufe tragen die Namen der
-  Pokémon, Mega-Entwicklungen und Formen eingeschlossen. Pikachus gesprochene Stimme steht in einer eigenen Gruppe.
+  Pokémon, Mega-Entwicklungen und Formen eingeschlossen. 22 Rufe ohne Namen sind leer oder gleichen dem von Bisasam.
+  Pikachus gesprochene Stimme steht in einer eigenen Gruppe.
 - Karmesin: Welches Pokémon ein Modell zeigt, steht im Katalog des Spiels. Die
   Nummer im Dateinamen (`pm0720`) ist nicht die Pokédex-Nummer.
 - Pokopia: Pokémon tragen ihre deutschen Namen, Möbel und Bauteile nur, wenn das
@@ -358,7 +359,7 @@ X, Y, Omega Rubin und Alpha Saphir haben dieselben Einblendungen, auch auf der z
 dort als Punkt, ihr Modell steht unter „Charaktere“.
 
 Sonne und Mond zeigen die Inseln Mele-Mele, Akala, Ula-Ula und Poni und 208 Räume, Höhlen und Sonderkarten. Dort gibt es kein Raster
-mehr, alles steht frei in Metern. Die Kollision färbt grün, worauf man stehen kann.
+mehr, alles steht frei in Metern. Die Kollision färbt grün, worauf man steht, und rot die Wände bis 2,5 Meter über dem Boden.
 
 Die Spiele für die Switch haben dieselbe Reihe. Dazu kommen Items, wilde Pokémon mit festem Platz,
 Raid-Kristalle, Flugpunkte und die Kollision: grün, worauf man steht, rot, woran man hängen bleibt.
@@ -393,8 +394,8 @@ Die Kollision liest der Viewer erst, wenn man sie einschaltet.
 - X und Y: Zwischen den Teilkarten liegen Torhäuser, sie fehlen in der Overworld und hinterlassen Lücken.
   Cromlexia und Frescora erscheinen so, wie sie am Anfang des Spiels sind, ihre späteren Fassungen sind eigene
   Karten. Schwarze Flächen am Rand einer Karte gehören zur Kulisse.
-- Sonne und Mond: Jedes Gebiet einer Insel bringt sein eigenes Land mit, dazu grob das seiner Nachbarn. Der Viewer zeigt jede Fläche
-  vom Gebiet, zu dem sie gehört, und füllt den Rest mit dem der Nachbarn. Was von keinem Weg aus zu sehen ist, gibt es im Spiel
+- Sonne und Mond: Jedes Gebiet einer Insel bringt sein eigenes Land mit, dazu grob das seiner Nachbarn. Der Viewer schneidet das Land
+  an der Grenze der Gebiete und zeigt dahinter das des Nachbarn. Was von keinem Weg aus zu sehen ist, gibt es im Spiel
   nicht: Im Inneren von Ula-Ula und Poni und an einigen Stellen im Meer bleiben Lücken. Die Haina-Wüste, der Mount Lanakila und
   die Städte mit eigenem Eingang sind eigene Karten.
 - „Kulisse“ blendet den gemalten Himmel und die Fernsicht ein.
@@ -747,6 +748,8 @@ Beide Spiele haben denselben Aufbau. Auch hier heißen die Archive nur `a/<Nr>/<
 - Attacken: `z_move` ist die Z-Attacke, zu der eine Attacke wird, `z_power` ihre Stärke, `z_effect` der Zusatz bei Status-Attacken.
   `own_z_move` bei Pokémon nennt Kristall, nötige Attacke und Z-Attacke, die nur dieses Pokémon hat.
 - Trainer: Im Team stehen `nature`, `ev` und `iv` je Wert, wenn sie sich unterscheiden. `trainer/tree.…` sind die Gegner im Kampfbaum.
+  `battle` ist bei allen `single`, so steht es im Spiel. Doppelkämpfe startet das Skript mit zwei Trainern, zu erkennen an der Zeile
+  `first_needs_two_pokemon` in `lines`.
   Den Kampf um den Champtitel gegen Professor Kukui gibt es dreimal, je nach dem eigenen Starter.
 - Händler: `trials` ist die Zahl der bestandenen Prüfungen, ab der der Pokémon-Supermarkt ein Item führt.
 - Chinesisch: Die Zeichen der Pokémon-Namen haben im Spiel eigene Nummern. Der Viewer übersetzt sie über eine Tabelle in übliche Zeichen.
