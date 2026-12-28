@@ -70,6 +70,8 @@ pub struct Islands {
     pub places: Vec<String>,
     /// Names of the maps as in their records
     pub names: Vec<String>,
+    /// Maps without anything in them, which the game keeps for tests
+    pub empty: Vec<bool>,
 }
 
 impl Archives {
@@ -191,7 +193,15 @@ impl Islands {
         });
         let places = places.unwrap_or_default();
         let names = names(&zones, &places);
-        Some(Self { at, zones, worlds, places, names })
+        let areas = Garc::parse(rom.data(at.areas)).ok()?;
+        let ground = |z: &Zone| Some(z.area * PER_AREA + GROUND).filter(|n| z.area != usize::MAX && *n < areas.members.len());
+        let empty = zones.iter().map(|z| ground(z).is_none_or(|n| areas.get(n).len() <= 8)).collect();
+        Some(Self { at, zones, worlds, places, names, empty })
+    }
+
+    /// Worlds with something in them
+    pub fn used(&self) -> impl Iterator<Item = usize> {
+        (0..self.worlds.len()).filter(|w| self.zones.iter().zip(&self.empty).any(|(z, empty)| z.world == *w && !empty))
     }
 
     /// Record of the data with everything in a world: its only zone, or one for all of them

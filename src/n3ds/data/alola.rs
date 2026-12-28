@@ -233,7 +233,11 @@ pub fn write(c: &Context, scripts: &mut Scripts, texts: &mut Texts, out: &mut Da
         used.entry(zone.area).or_default().extend(tables_of(of(zone.area), zone.part).into_iter().map(|t| t.0));
     }
 
-    for (z, zone) in c.islands.zones.iter().enumerate() {
+    let empty = c.islands.empty.iter().filter(|e| **e).count();
+    if empty > 0 {
+        out.notes.push(format!("{empty} Karten ohne jeden Inhalt sind Platzhalter des Spiels und fehlen."));
+    }
+    for (z, zone) in c.islands.zones.iter().enumerate().filter(|z| !c.islands.empty[z.0]) {
         let own = of(zone.area);
         let word = |e: &[u8], at: usize| e.u32_at(at).unwrap_or(0);
         let script = |e: &[u8], at: usize| u16::try_from(word(e, at)).unwrap_or(0);
@@ -362,9 +366,9 @@ pub fn write(c: &Context, scripts: &mut Scripts, texts: &mut Texts, out: &mut Da
         out.add("maps", id, c.islands.names[z].clone(), v);
     }
     // Worlds with several zones have a record of their own.
-    for w in 0..c.islands.worlds.len() {
+    for w in c.islands.used() {
         let id = c.islands.map(w);
-        if !id.starts_with("map/world.") || !c.islands.zones.iter().any(|z| z.world == w) {
+        if !id.starts_with("map/world.") {
             continue;
         }
         let mut v = json!({"unit": "meters", "environment": "world", "signs": [], "people": [], "warps": [], "triggers": [], "items": [], "hidden_items": []});

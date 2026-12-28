@@ -691,10 +691,11 @@ fn main() -> Result<()> {
             // "what:x,z" names the textures around a position
             if let Some((x, z)) = args.get(5).and_then(|n| n.strip_prefix("what:")).and_then(|n| n.split_once(',')) {
                 let (x, z): (f32, f32) = (x.parse()?, z.parse()?);
+                let reach: f32 = std::env::var("REACH").ok().and_then(|r| r.parse().ok()).unwrap_or(200.0);
                 for b in w.cells.iter().flat_map(|c| c.batches.iter().map(move |b| (c, b))) {
-                    let near: Vec<f32> = b.1.indices.clone().map(|i| b.0.vertices[b.0.indices[i as usize] as usize].pos).filter(|p| (p[0] - x).abs() < 200.0 && (p[2] - z).abs() < 200.0).map(|p| p[1]).collect();
+                    let near: Vec<f32> = b.1.indices.clone().map(|i| b.0.vertices[b.0.indices[i as usize] as usize].pos).filter(|p| (p[0] - x).abs() < reach && (p[2] - z).abs() < reach).map(|p| p[1]).collect();
                     let (lo, hi) = near.iter().fold((f32::MAX, f32::MIN), |a, y| (a.0.min(*y), a.1.max(*y)));
-                    if !near.is_empty() { println!("  {:?} {} y {lo:.0}..{hi:.0}", b.1.layer, w.materials[b.1.material].texture.map_or("-", |t| &w.textures[t].name)); }
+                    if !near.is_empty() { println!("  {:?} {} {} y {lo:.1}..{hi:.1} {} corners", b.1.layer, w.materials[b.1.material].name, w.materials[b.1.material].texture.map_or("-", |t| &w.textures[t].name), near.len()); }
                 }
             }
             let mut cam = Camera::frame(w.bounds(), 1.5);

@@ -159,7 +159,7 @@ impl N3dsSource {
             locs.push(Loc::Island(e.world));
         }
         for i in islands.iter() {
-            for w in (0..i.worlds.len()).filter(|w| i.zones.iter().any(|z| z.world == *w)) {
+            for w in i.used() {
                 assets.push(Asset { kind: Kind::Texture, group: TOP_VIEWS.into(), name: format!("{w:03} {}", i.title(w)).trim_end().to_owned(), path: i.map(w) });
                 locs.push(Loc::IslandView(w));
             }
