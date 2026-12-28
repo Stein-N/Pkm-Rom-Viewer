@@ -316,6 +316,10 @@ impl WorldView {
         }
     }
 
+    pub fn is_loading(&self) -> bool {
+        self.marks.is_loading()
+    }
+
     /// Flies to the first place containing `name`, or shows a map with
     /// everything on it: `map/3` or `map/3:warps/0`.
     pub fn visit(&mut self, name: &str) {

@@ -97,6 +97,11 @@ impl Marks {
         self.collision || self.layers.contains(&true)
     }
 
+    /// Whether the collision is still being read
+    pub fn is_loading(&self) -> bool {
+        self.collision && self.shapes.is_none() && self.reading.is_some()
+    }
+
     pub fn switch(&mut self, on: bool) {
         self.layers = [on; LAYERS.len()];
         self.collision = false;
