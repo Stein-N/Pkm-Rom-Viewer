@@ -415,6 +415,11 @@ fn main() -> Result<()> {
             let twice: Vec<_> = lib.assets().iter().filter(|a| !seen.insert((a.kind, &a.path))).map(|a| &a.path).collect();
             if !twice.is_empty() { println!("{} paths are not unique: {:?}", twice.len(), &twice[..twice.len().min(5)]); }
         }
+        // assets <game>: kind, group, name and path of everything, to compare two versions
+        "assets" => {
+            let lib = library::open(Path::new(arg(1)?))?;
+            for a in lib.assets() { println!("{:?}\t{}\t{}\t{}", a.kind, a.group, a.name, a.path); }
+        }
         // view <game> <model name part> <out> [clip name part] [frame] [variant]
         "view" => {
             let lib = library::open(Path::new(arg(1)?))?;
