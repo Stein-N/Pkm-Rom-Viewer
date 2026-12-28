@@ -187,15 +187,14 @@ pub fn read(fs: &Arc<Trpfs>, game: &Path, assets: &[Asset]) -> Dataset {
     p.rewards(&mut out);
     p.shops(&texts, &mut out);
     p.gifts(&texts, &mut out);
-    let fixed = p.fixed();
+    let (fixed, flights) = (p.fixed(), p.fly_points(&texts));
     let script = |name: &&str| fs.read(&format!("script/lua/bin/release/{name}/{name}.blua")).ok();
     let files: Vec<_> = ["main", "main_dynamic"].iter().filter_map(script).collect();
     let mut scripts = scripts::Scripts::read(&files.iter().map(|d| d.as_slice()).collect::<Vec<_>>());
     if scripts.is_none() {
         out.notes.push("Die Skripte wurden nicht gefunden.".into());
     }
-    places::maps(fs, edition, &areas, &fixed, scripts.as_mut(), &|path| assets.iter().any(|a| a.kind == Kind::Texture && a.path == path), &mut texts, &mut out);
-    places::fly_points(p.fly_points(&texts).into_iter(), &mut out);
+    places::maps(fs, edition, &areas, &fixed, scripts.as_mut(), &|path| assets.iter().any(|a| a.kind == Kind::Texture && a.path == path), flights, &mut texts, &mut out);
     if let Some(s) = scripts {
         s.finish(&mut texts, &mut out);
     }

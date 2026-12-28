@@ -1,7 +1,7 @@
 //! Maps of Scarlet and Violet: areas of the open worlds and rooms, with
 //! everything that the scenes place in them.
 
-use super::paldea::{Areas, shop_of};
+use super::paldea::{Areas, FlyPoint, shop_of};
 use super::scripts::Scripts;
 use super::tables::item_id;
 use super::texts::Texts;
@@ -12,7 +12,7 @@ use crate::switch::trpfs::{Trpfs, hash_path, other_ending};
 use crate::switch::world::{REGIONS, room, room_scene};
 use glam::{Mat4, Vec3};
 use rayon::prelude::*;
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
@@ -279,7 +279,7 @@ pub const WORLDS: [(&str, &str); 3] = [("paldea", "Paldea"), ("kitakami", "Kitak
 
 #[allow(clippy::too_many_arguments)]
 /// Reads all maps. `fixed` are the Pokémon that stand at certain points.
-pub fn maps(fs: &Trpfs, edition: usize, areas: &Areas, fixed: &HashMap<String, Value>, mut scripts: Option<&mut Scripts>, pictures: &dyn Fn(&str) -> bool, texts: &mut Texts, out: &mut Dataset) {
+pub fn maps(fs: &Trpfs, edition: usize, areas: &Areas, fixed: &HashMap<String, Value>, mut scripts: Option<&mut Scripts>, pictures: &dyn Fn(&str) -> bool, flights: Vec<FlyPoint>, texts: &mut Texts, out: &mut Dataset) {
     let scenes = read(fs, edition);
     let grounds: Vec<Ground> = scenes.par_iter().filter(|s| s.name == "resident_area_collision").flat_map_iter(|s| {
         let region = match () {
@@ -497,6 +497,7 @@ pub fn maps(fs: &Trpfs, edition: usize, areas: &Areas, fixed: &HashMap<String, V
             v["bounds"] = json!({"min": point(lo), "max": point(hi)});
         }
     }
+    fly_points(flights, &|scene, name| spots.get(&(scene, name)).map(|s| s.1.w_axis.truncate()), &mut maps);
     // Without a shape, the things in a room tell how large it is.
     let mut extents: HashMap<String, (Vec3, Vec3)> = HashMap::new();
     for s in scenes.iter().filter(|s| s.name.starts_with("a_")) {
@@ -541,18 +542,31 @@ fn push(map: &mut Value, list: &str, e: Value) {
     }
 }
 
-/// Points of the map of the world to fly to
-pub fn fly_points(rows: impl Iterator<Item = (usize, Map<String, Value>, Vec3)>, out: &mut Dataset) {
-    for (region, mut v, at) in rows {
-        let Some(map) = WORLDS.get(region).and_then(|w| out.get_mut(&format!("map/{}", w.0))) else { continue };
-        v.insert("position".into(), point(at));
-        push(&mut map.value, "fly_points", Value::Object(v));
+/// Adds the places one can fly to. An icon may be at an object of a scene,
+/// and without either its place stays open.
+fn fly_points(points: Vec<FlyPoint>, spot: &dyn Fn(&str, &str) -> Option<Vec3>, maps: &mut BTreeMap<String, Value>) {
+    for p in points {
+        let Some(map) = WORLDS.get(p.region).and_then(|w| maps.get_mut(w.0)) else { continue };
+        let object = p.object.as_ref().and_then(|(scene, name)| spot(scene, name)).map(|v| v + p.offset);
+        let mut v = p.value;
+        v.insert("position".into(), p.at.or(object).map_or(Value::Null, point));
+        push(map, "fly_points", Value::Object(v));
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fly_points_use_the_icon_or_an_object() {
+        let point = |at, object: Option<&str>| FlyPoint { region: 0, value: Default::default(), at, object: object.map(|o| ("landing".to_owned(), o.to_owned())), offset: Vec3::Y };
+        let mut maps = BTreeMap::from([("paldea".to_owned(), json!({}))]);
+        let points = vec![point(Some(Vec3::new(1.0, 2.0, -3.0)), Some("a")), point(None, Some("a")), point(None, None)];
+        fly_points(points, &|s, n| (s == "landing" && n == "a").then_some(Vec3::new(5.0, 0.0, -6.0)), &mut maps);
+        let list: Vec<&Value> = maps["paldea"]["fly_points"].as_array().unwrap().iter().map(|p| &p["position"]).collect();
+        assert_eq!(list, [&json!([1.0, 2.0, -3.0]), &json!([5.0, 1.0, -6.0]), &Value::Null]);
+    }
 
     #[test]
     fn scenes_belong_to_rooms_and_regions() {

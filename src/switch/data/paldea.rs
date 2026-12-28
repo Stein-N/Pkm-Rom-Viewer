@@ -492,13 +492,16 @@ impl Paldea<'_> {
         }
     }
 
-    /// Places on the map to fly to: region, what is known, position
-    pub fn fly_points(&self, texts: &Texts) -> Vec<(usize, Map<String, Value>, glam::Vec3)> {
+    /// Places on the map to fly to
+    pub fn fly_points(&self, texts: &Texts) -> Vec<FlyPoint> {
         let mut out = Vec::new();
         for (table, region) in [("EventSkyFlyArray", 0), ("EventSudachiOneSkyFlyArray", 1), ("EventSudachi2SkyFlyArray", 2)] {
             for r in self.sheet(table).iter().flat_map(Sheet::rows) {
                 let Some(p) = r.row("iconPosition") else { continue };
-                let at = glam::Vec3::new(p.float("x") as f32, p.float("y") as f32, p.float("z") as f32);
+                let vector = |r: Row| glam::Vec3::new(r.float("x") as f32, r.float("y") as f32, r.float("z") as f32);
+                let at = icon_place(vector(p));
+                let object = r.text("followSceneName").zip(r.text("followObjectName")).map(|(s, o)| (s.to_owned(), o.to_owned()));
+                let offset = r.row("followPositionOffset").map(vector).unwrap_or_default();
                 let name = r.text("pointName").and_then(|l| texts.name(l));
                 let mut v = Map::new();
                 v.insert("inner_name".into(), json!(r.text("ID")));
@@ -506,7 +509,7 @@ impl Paldea<'_> {
                 v.insert("kind".into(), json!(r.word("mapIconKind").map(snake)));
                 v.insert("can_fly".into(), json!(r.flag("isIncludeSkyFly")));
                 v.insert("shown_by_flag".into(), json!(r.text("releasePointFlagStr")));
-                out.push((region, v, at));
+                out.push(FlyPoint { region, value: v, at, object, offset });
             }
         }
         out
@@ -611,6 +614,22 @@ pub struct Area {
     pub value: Value,
 }
 
+pub struct FlyPoint {
+    pub region: usize,
+    pub value: Map<String, Value>,
+    /// Place of the icon, if the table has one
+    pub at: Option<glam::Vec3>,
+    /// Scene and object that the icon is at instead
+    pub object: Option<(String, String)>,
+    pub offset: glam::Vec3,
+}
+
+/// The table of the map counts z to the south, the scenes to the north. Icons
+/// without a place are at zero.
+fn icon_place(v: glam::Vec3) -> Option<glam::Vec3> {
+    (v != glam::Vec3::ZERO).then(|| glam::Vec3::new(v.x, v.y, -v.z))
+}
+
 /// Areas by their inner names
 pub type Areas = BTreeMap<String, Area>;
 
@@ -654,6 +673,13 @@ mod tests {
         assert_eq!((tera(0), tera(1), tera(101), tera(2)), (Value::Null, json!("random"), json!("stellar"), json!("type/0")));
         assert_eq!((area_name(0, 4), area_name(1, 10), area_name(2, 3)), ("a_w04".into(), "a_su0110".into(), "a_su0203".into()));
         assert_eq!((condition(Some("NONE"), Some("x")), condition(Some("BADGE"), Some("1"))), (Value::Null, json!("badge: 1")));
+    }
+
+    #[test]
+    fn icons_of_the_map_are_mirrored() {
+        use glam::Vec3;
+        assert_eq!(icon_place(Vec3::new(1484.5, 208.0, 2541.0)), Some(Vec3::new(1484.5, 208.0, -2541.0)));
+        assert_eq!(icon_place(Vec3::ZERO), None);
     }
 
     #[test]
