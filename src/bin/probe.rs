@@ -1312,6 +1312,49 @@ fn main() -> Result<()> {
             let (classes, code) = pkm_rom_viewer::switch::data::scripts::Scripts::own(&d).context("no such file")?;
             println!("{} functions, {classes:?}", code.functions.len());
         }
+        // amx <folder or file> [function]: translates all scripts and counts, or shows one function
+        "amx" => {
+            use pkm_rom_viewer::{lua::flow::{self, Action}, pawn};
+            let path = Path::new(arg(1)?);
+            let native = |h: u32| format!("native_{h:08x}");
+            if path.is_file() {
+                let s = pawn::read(&std::fs::read(path)?)?;
+                let list = s.functions()?;
+                let f = list[args.get(2).and_then(|n| n.parse::<usize>().ok()).unwrap_or(0)];
+                let steps = s.steps(f.0, f.1, &|_| None, &native)?;
+                let results = flow::results(&steps);
+                let e = |e: &std::rc::Rc<flow::Expr>| e.show(&|n| n.to_owned(), &results);
+                let l = |l: &[std::rc::Rc<flow::Expr>]| l.iter().map(e).collect::<Vec<_>>().join(", ");
+                println!("{} functions, this one at {}", list.len(), f.0);
+                for s in &steps {
+                    let label = if s.target { format!("{:>5}: ", s.at) } else { "       ".into() };
+                    println!("{label}{}", match &s.action {
+                        Action::Call { function, arguments, position } => format!("{}{}({})", results.get(position).map_or(String::new(), |r| format!("r{r} = ")), e(function), l(arguments)),
+                        Action::Set { target, value } => format!("{} = {}", e(target), e(value)),
+                        Action::If { condition, to } => format!("if {} goto {to}", e(condition)),
+                        Action::Goto(to) => format!("goto {to}"),
+                        Action::Return(v) => format!("return {}", l(v)),
+                        other => format!("{other:?}"),
+                    });
+                }
+                return Ok(());
+            }
+            let t = Instant::now();
+            let (mut files, mut functions, mut steps, mut bad, mut calls) = (0, 0, 0, Vec::new(), 0);
+            for f in std::fs::read_dir(path)?.flatten() {
+                let Ok(s) = pawn::read(&std::fs::read(f.path())?) else { bad.push(format!("{:?}: not read", f.file_name())); continue };
+                files += 1;
+                for g in s.functions().unwrap_or_default() {
+                    functions += 1;
+                    match s.steps(g.0, g.1, &|_| None, &native) {
+                        Ok(l) => { steps += l.len(); calls += l.iter().filter(|s| matches!(s.action, Action::Call { .. })).count(); }
+                        Err(e) => bad.push(format!("{:?} {}: {e:#}", f.file_name(), g.0)),
+                    }
+                }
+            }
+            println!("{files} files, {functions} functions, {steps} steps, {calls} calls, {} errors in {:?}", bad.len(), t.elapsed());
+            bad.iter().take(12).for_each(|b| println!("  {b}"));
+        }
         // lua <file>: tree of the functions of a compiled script with their constants
         "lua" => {
             use pkm_rom_viewer::lua::chunk::{self, Constant, Function};

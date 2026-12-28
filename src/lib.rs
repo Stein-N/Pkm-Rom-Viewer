@@ -14,6 +14,7 @@ pub mod games;
 pub mod keyart;
 pub mod library;
 pub mod lua;
+pub mod pawn;
 pub mod lz4;
 pub mod masters;
 pub mod mcp;
