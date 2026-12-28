@@ -1,0 +1,840 @@
+noop
+dummy
+end
+wait_time hr frames,counter
+load_local_byte bb value,value2
+load_local_word bw value,value2
+load_local_byte_from_address bw value,value2
+store_local_byte_to_address wb value,value2
+store_byte_to_address wb value,value2
+copy_local bb value,value2
+copy_byte ww value,value2
+compare_local_to_local bb value,value2
+compare_local_to_value bb value,value2
+compare_local_to_address bw value,value2
+compare_address_to_local wb value,value2
+compare_address_to_value wb value,value2
+compare_address_to_address ww value,value2
+compare_var_to_value rh var,value
+compare_var_to_var rr var,with
+start_script h script
+call_common_script h script
+return_common_script
+go_to w to
+go_to_if_person bw person,to
+go_to_if_sign bw sign,to
+go_to_if_facing bw facing,to
+call w call
+return
+go_to_if bw condition,to
+call_if bw condition,call
+set_flag h flag
+clear_flag h flag
+check_flag h flag
+check_flag_from_var rr var,result
+set_flag_from_var r var
+set_trainer_flag v trainer
+clear_trainer_flag v trainer
+check_trainer_flag v trainer
+add_var rv var,value
+sub_var rv var,value
+set_var_from_value rh var,value
+set_var_from_var rr var,from
+set_var rv var,value
+message_instant b text
+message b text
+message_var v text
+message_no_skip v text
+message_synchronized b text
+wait_ab_press
+wait_button
+wait_ab_pad_press
+open_message
+close_message
+close_message_without_erasing
+draw_signpost_instant_message bbhh text,kind,map_picture,unused
+draw_signpost_text_box bh kind,map_picture
+set_signpost_command b action
+wait_for_signpost_done
+draw_signpost_scrolling_message bh text,result
+get_signpost_input h result
+show_start_menu
+scroll_bg3 bbbbbb value,value2,value3,value4,value5,value6
+show_yes_no_menu h result
+?
+init_global_text_menu bbbbr x,y,cursor,can_cancel,result
+init_local_text_menu bbbbr x,y,cursor,can_cancel,result
+add_menu_entry_imm bb text_choice,value
+show_menu
+init_global_text_list_menu bbbbr x,y,cursor,can_cancel,result
+init_local_text_list_menu bbbbr x,y,cursor,can_cancel,result
+add_list_menu_entry vvv text_choice,text_help,value
+show_list_menu
+show_menu_multi_column b columns
+play_se v sound
+stop_se v sound
+wait_se v sound
+play_cry vv pokemon,kind
+wait_cry
+play_fanfare h sound
+wait_fanfare
+play_music h music
+stop_music h music
+play_default_music
+set_special_bgm h music
+fade_out_bgm hh volume,frames
+fade_in_bgm h frames
+set_bgm_player_paused bb value,value2
+set_bgm h music
+set_bgm_fixed b value
+check_recorded_chatot_cry_is_playable r result
+try_record_chatot_cry r result
+stop_recording_chatot_cry
+store_recorded_chatot_cry
+set_sub_scene63
+apply_movement vw person,movement
+wait_movement
+lock_all
+release_all
+lock_object h person
+release_object h person
+add_object v person
+remove_object v person
+add_free_camera vv x,y
+restore_camera
+face_player
+get_player_map_pos rr result_x,result_y
+get_object_pos vrr person,result_x,result_y
+move_camera vvv value,value2,value3
+set_object_flag_is_persistent vb person,value
+set_movement_type vh person,movement_type
+?
+give_money w amount
+remove_money w amount
+check_money rw result,amount
+show_money vv x,y
+hide_money
+update_money_display
+show_coins vv x,y
+hide_coins
+update_coin_display
+get_coins_amount r result
+add_coins v amount
+subtract_coins_from_value v amount
+add_item vvr item,count,result
+remove_item vvr item,count,result
+can_fit_item vvr item,count,result
+check_item vvr item,count,result
+is_item_tmhm vr item,result
+get_item_pocket vr item,result
+dummy081
+dummy082
+send_good_to_pc vvr good,count,result
+dummy084 vvr value,value2,result
+check_has_room_for_goods_in_pc vvr good,count,result
+dummy086 vvr value,value2,result
+give_trap vvr trap,count,result
+dummy088 vvr value,value2,result
+dummy089 vvr value,value2,result
+dummy08_a vvr value,value2,result
+dummy08_b vvr value,value2,result
+dummy08_c vvr value,value2,result
+dummy08_d vvr value,value2,result
+dummy08_e vvr value,value2,result
+give_sphere vvr sphere,size,result
+dummy090 vvr value,value2,result
+dummy091 vvr value,value2,result
+dummy092 vvr value,value2,result
+count_seal_occurence vr seal,result
+give_or_take_seal vv seal,count
+get_party_mon_form vr slot,result
+give_pokemon vvvr pokemon,level,item,result
+give_egg vv pokemon,met_at
+reset_party_mon_move_slot vvv slot,move_slot,move
+check_party_mon_has_move rvv result,move,slot
+find_party_slot_with_move rv result,move
+get_rematch_trainer_id vr result,trainer
+?
+?
+?
+?
+dummy0_a0
+return_to_field
+?
+?
+? r result
+?
+? vrv value,result,value2
+show_dress_up_photo hr value,result
+? hr value,result
+open_seal_capsule_editor
+open_region_map
+open_pokemon_storage b value
+?
+open_union_room_trainer_case
+?
+?
+clear_game
+open_pc_hall_of_fame_screen
+try_start_gts_app vr value,result
+? r result
+start_choose_starter_scene
+save_chosen_starter
+start_approaching_trainer_task v value
+check_is_approaching_trainer_task_done vr value,result
+get_approaching_trainer_type r result
+get_approaching_trainer_id vr value,result
+? r result
+open_pokemon_naming_screen vr slot,result
+fade_screen hhhh steps,frames,kind,color
+wait_fade_screen
+warp vhvvv map,warp,x,y,facing
+use_rock_climb v slot
+use_surf v slot
+use_waterfall v slot
+use_fly hvv map,x,y
+?
+?
+play_hm_cut_in v slot
+change_into_contest_attire
+check_player_on_bike r result
+set_player_bike b value
+force_bicycling b value
+get_player_state r result
+set_player_state h state
+change_player_state
+buffer_player_name b buffer
+buffer_rival_name b buffer
+buffer_counterpart_name b buffer
+buffer_party_mon_species bv buffer,slot
+buffer_item_name bv buffer,item
+buffer_pocket_name bv buffer,pocket
+buffer_tmhm_move_name bv buffer,item
+buffer_move_name bv buffer,move
+buffer_number bv buffer,value
+buffer_party_mon_nickname bv buffer,slot
+buffer_poketch_app_name bv buffer,app
+buffer_trainer_class_name bv buffer,trainer_class
+buffer_trainer_class_from_appearance b buffer
+buffer_species_name_from_var bvhb buffer,pokemon,unused,unused2
+buffer_player_starter_species_name b buffer
+buffer_rival_starter_species_name b buffer
+buffer_player_counterpart_starter_species_name b buffer
+get_player_starter_species r result
+buffer_underground_goods_name bv buffer,good
+buffer_underground_trap_name bv buffer,trap
+buffer_underground_item_name bv buffer,treasure
+buffer_map_name bv buffer,map
+get_swarm_map_and_species rr result_map,result_pokemon
+get_trainer_id r result
+start_trainer_battle vv trainer,trainer2
+print_trainer_dialogue vv trainer,kind
+get_trainer_message_types rrr result,result2,result3
+get_trainer_rematch_message_types rrr result,result2,result3
+check_is_trainer_double_battle r result
+play_trainer_encounter_bgm v trainer
+black_out_from_battle
+check_won_battle r result
+check_lost_battle r result
+check_has_two_alive_mons r result
+start_dummy_trainer_battle
+set_target_trainer_defeated
+go_to_if_target_trainer_defeated w to
+start_battle_client vvvh value,value2,value3,value4
+start_battle_server vvvh value,value2,value3,value4
+? h value
+? h value
+start_link_battle
+?
+start_contest_comm_sync v value
+wait_for_comm_sync_state v value
+new_contest vvvv value,value2,value3,value4
+end_contest v value
+buffer_judge_name vv value,value2
+buffer_contestant_trainer_name vv value,value2
+buffer_contestant_mon_name vv value,value2
+buffer_contest_registration_entry_number vv value,value2
+wait_for_link_contest_setup
+run_contest_application
+buffer_contest_rank v value
+buffer_contest_type v value
+buffer_winning_contestant_trainer_name v value
+set_true r result
+buffer_winning_contestant_mon_name v value
+get_player_contest_placement r result
+get_winning_contestant_entry_num r result
+get_contest_registration_entry_num r result
+get_contestant_obj_event_gfx vr value,result
+get_contestant_mon_contest_fame vr value,result
+get_contest_mode r result
+check_player_mon_has_ribbon r result
+set_ribbon_name v value
+get_first_time_victory_accessory r result
+get_contest_info rrrr result,result2,result3,result4
+start_contest_camera_flash_task v value
+wait_for_contest_camera_flash_task
+stop_h_blank
+start_h_blank
+get_should_skip_award_ceremony r result
+show_link_contest_records
+lock_auto_scroll_for_link_contests
+lock_text_speed
+check_party_pokerus r result
+get_party_mon_gender vr slot,result
+set_special_location vvvvv map,warp,x,y,facing
+get_floors_above r result
+show_current_floor bbrv x,y,result,floor
+get_local_dex_seen_count r result
+get_local_dex_caught_count r result
+get_national_dex_seen_count r result
+get_national_dex_caught_count r result
+?
+load_pokedex_rating br value,result
+start_wild_battle vv pokemon,level
+start_first_battle v value
+start_catching_tutorial
+slather_honey_tree
+get_honey_tree_status r result
+start_honey_tree_battle
+stop_honey_tree_shaking
+start_signature_app
+check_save_type r result
+try_save_game r result
+dress_up_photo_has_data hr slot,result
+contest_photo_has_data hr slot,result
+set_dress_up_photo_title v value
+enable_poketch
+check_poketch_enabled r result
+register_poketch_app v app
+check_poketch_app_registered vr app,result
+? v value
+clear_received_temp_data_all_players
+? r result
+get_union_room_teala_message r result
+? h value
+?
+?
+do_union_room_greeting h value
+init_comm_field_cmd
+?
+get_union_room_message hr value,result
+? r result
+? h value
+?
+? vv value,value2
+? h value
+? h value
+? vr value,result
+poke_mart_common v unused
+poke_mart_specialties v shop
+poke_mart_decor v shop
+poke_mart_seal v shop
+black_out_from_battle2
+set_black_out_warp_id v warp
+get_player_gender r result
+heal_party
+dummy14_f
+end_communication
+field_comm_enter_battle_room
+set_comm_player_dir h value
+?
+load_trainer_appearances
+get_trainer_info_trainer_class vr value,result
+set_trainer_info_appearance v value
+check_pokedex_acquired r result
+give_pokedex
+check_running_shoes_acquired r result
+give_running_shoes
+check_badge_acquired vr badge,result
+give_badge v badge
+count_badges_acquired r result
+check_bag_acquired r result
+give_bag
+check_has_partner r result
+set_has_partner
+clear_has_partner
+check_step_flag r result
+set_step_flag
+clear_step_flag
+check_game_completed r result
+set_game_completed
+load_door_animation hhvvb piece_x,piece_y,x,y,animation
+wait_for_animation b animation
+unload_animation b animation
+play_door_open_animation b animation
+play_door_close_animation b animation
+buffer_daycare_mon_nicknames
+get_daycare_state r result
+init_persisted_map_features_for_pastoria_gym
+press_pastoria_gym_button
+init_persisted_map_features_for_hearthome_gym
+move_hearthome_gym_dp_lift
+init_persisted_map_features_for_canalave_gym
+init_persisted_map_features_for_veilstone_gym
+init_persisted_map_features_for_sunyshore_gym b value
+press_sunyshore_gym_button b value
+get_party_count r result
+open_bag b value
+get_selected_item r result
+check_pocket_has_items vr pocket,result
+buffer_berry_name bvv buffer,item,count
+buffer_nature_name bv buffer,nature
+get_berry_growth_stage r result
+get_berry_item_id r result
+get_berry_mulch_type r result
+get_berry_moisture r result
+get_berry_yield r result
+set_berry_mulch v item
+plant_berry v item
+set_berry_watering_state h value
+harvest_berry
+set_object_event_pos vvv person,x,y
+set_position vvvvv person,x,height,y,facing
+set_object_event_movement_type vv person,movement_type
+set_object_event_dir vv person,facing
+set_warp_event_pos vvv warp,x,y
+set_bg_event_pos vvv sign,x,y
+? vv person,facing
+show_saving_icon
+hide_saving_icon
+store_save_result v value
+wait_ab_press_time v frames
+select_move_tutor_pokemon
+open_party_menu_for_union_room_battle
+get_selected_party_slot r result
+open_party_menu_for_contest vvvv value,value2,value3,value4
+get_contest_party_menu_result rr result,result2
+set_mon_summary v value
+get_mon_party_slot r result
+get_party_mon_species rr slot,result
+check_is_party_mon_outsider rr slot,result
+count_party_non_eggs r result
+count_alive_mons_except rv result,slot
+count_alive_mons_and_box_mons r result
+count_party_eggs r result
+dummy19_e vh value,value2
+underground_npc_message v value
+close_underground_npc_message
+buffer_treasure_name_for_underground_vendor bv value,value2
+buffer_trap_name_for_underground_vendor bv value,value2
+remove_money2 v amount
+move_mon_to_party_from_daycare_slot rv result,daycare_slot
+dummy1_a5 r result
+dummy1_a6
+dummy1_a7
+reset_daycare_personality_and_step_counter
+give_egg_from_daycare
+buffer_daycare_price_by_slot rv result,daycare_slot
+check_money2 rv result,amount
+hatch_egg
+dummy1_ad r result
+buffer_daycare_gained_levels_by_slot rv result,daycare_slot
+buffer_party_mon_nickname_return_species hvr value,value2,result
+store_party_mon_into_daycare v slot
+show_object v person
+hide_object v person
+?
+count_mail_in_mailbox r result
+start_rankings_machine v value
+get_time_of_day r result
+get_random rv result,limit
+get_random2 rv result,limit
+get_party_mon_friendship rv result,slot
+increase_party_mon_friendship vv amount,slot
+decrease_party_mon_friendship vv amount,slot
+buffer_daycare_nickname_level_gender vvvv value,value2,value3,value4
+get_player_dir r result
+get_daycare_compatibility_level r result
+check_daycare_has_egg r result
+check_party_has_species rv result,pokemon
+calc_size_contest_result rv result,value
+update_size_contest_record v value
+buffer_party_pokemon_size vvv value,value2,value3
+buffer_size_contest_record vvv value,value2,value3
+init_size_contest_record
+select_party_mon_move v slot
+get_selected_party_mon_move r result
+get_party_mon_move_count rv result,slot
+clear_party_mon_move_slot vv slot,move_slot
+get_party_mon_move rvv result,slot,move_slot
+buffer_party_move_name bvv buffer,slot,move_slot
+give_journal
+create_journal_event vvvvv value,value2,value3,value4,value5
+?
+do_strength_func br action,result
+do_flash_func br action,result
+do_defog_func br action,result
+add_accessory vv accessory,count
+can_fit_accessory vvr accessory,count,result
+? vvr value,value2,result
+add_contest_backdrop v backdrop
+check_backdrop vr backdrop,result
+open_poffin_cooking h result
+check_can_cook_poffin r result
+open_battle_tower_records_app vv value,value2
+set_battle_tower_null
+init_battle_tower hh value,value2
+free_battle_tower
+call_battle_tower_function hvr action,value,result
+get_battle_tower_partner_species_and_move vvrr value,value2,result,result2
+? r result
+? r result
+battle_tower_send_comm_message vvr value,value2,result
+? vh value,value2
+get_battle_tower_match_indices rr result,result2
+battle_tower_check_has_match_list_data r result
+increment_game_record h record
+? hrr value,result,result2
+? hhhb value,value2,value3,value4
+check_local_dex_completed r result
+check_national_dex_completed r result
+show_diploma_sinnoh
+show_diploma_national_dex
+add_trophy_garden_mon
+get_trophy_garden_slot1_species r result
+get_party_mon_held_item rv result,slot
+? r result
+delete_party_mon_held_item v value
+get_fossil_count r result
+dummy1_f2
+dummy1_f3
+get_species_from_fossil rv result,item
+find_fossil_at_threshold rrv result,result2,value
+count_party_mons_below_level_threshold rv result,level
+survive_poison rv result,slot
+wait_for_transition
+dummy1_f9 v value
+message_from_bank_instant vv bank,text
+message_from_bank vv bank,text
+sentence_instant hhhh value,value2,value3,value4
+sentence hhhh value,value2,value3,value4
+print_battle_tower_intro_message b value
+message_seen_banlist_species bvhb value,value2,value3,value4
+get_previous_map_id r result
+get_current_map_id r result
+start_end_safari_game b value
+warp_to_colosseum hhvvh map,warp,x,y,facing
+?
+?
+start_great_marsh_lookout
+get_cur_net_id r result
+draw_pokemon_preview vv pokemon,gender
+remove_pokemon_preview
+start_vs_seeker r result
+set_move_code_for_facing_direction
+message_from_trainer_type
+? br value,result
+init_great_marsh_tram
+move_great_marsh_tram rh from,to_stop
+check_great_marsh_tram_location hr stop,result
+set_player_height_calculation_enabled b value
+get_party_mon_nature rv result,slot
+find_party_slot_with_nature rv result,nature
+get_spiritomb_counter r result
+clear_amity_square_step_count
+get_amity_square_step_count r result
+calc_amity_square_found_accessory rv slot,result
+get_random_seen_species r result
+set_news_press_deadline v days
+get_news_press_deadline r result
+enable_swarms
+activate_roaming_pokemon b roamer
+do_group_connection_action hhh action,argument,argument2
+dummy21_e
+check_has_learnable_reminder_moves rv result,slot
+?
+open_move_reminder_menu v slot
+?
+check_learned_reminder_move r result
+open_move_tutor_menu vv slot,move
+check_learned_tutor_move r result
+init_npc_trade b trade
+get_npc_trade_species r result
+get_npc_trade_requested_species r result
+start_npc_trade v slot
+finish_npc_trade
+turn_on_pokedex_language_detection
+turn_on_pokedex_form_detection
+get_set_national_dex_enabled br action,result
+count_party_mon_ribbons rv result,slot
+count_party_ribbons r result
+get_party_mon_ribbon rvv result,slot,ribbon
+set_party_mon_ribbon vv slot,ribbon
+buffer_ribbon_name bv buffer,ribbon
+get_party_mon_ev_total rv result,slot
+get_day_of_week r result
+call_tv_broadcast hhhh action,argument,argument2,argument3
+save_tv_segment_hidden_item v value
+call_tv_interview hhhh value,value2,value3,value4
+check_tv_interview_eligible vr interview,result
+open_battle_regulation_menu r result
+get_party_mon_footprint_type rrv result,result2,value
+play_pokecenter_healing_animation v count
+play_elevator_animation vv value,value2
+play_boat_cutscene bbhhh travel_direction,player_direction,map,x,y
+mystery_gift hhh action,argument,argument2
+dummy23_f
+dummy240
+dummy241
+dummy242
+choose_custom_message_word vrr value,result,result2
+choose_two_custom_message_words vrrr value,result,result2,result3
+buffer_custom_message_word vv value,value2
+get_game_version r result
+get_first_non_egg_in_party r result
+get_party_mon_type rrv result,result2,slot
+get_wallpaper_from_custom_message_words rvvvv result,value,value2,value3,value4
+get_captured_flag_count r result
+load_pc_animation b animation
+play_pc_boot_up_animation b animation
+play_pc_shut_down_animation b animation
+get_jubilife_lottery_trainer_id r result
+check_for_jubilife_lottery_winner rrrv result,result2,result3,value
+randomize_jubilife_lottery
+buffer_mon_nickname_from_pc bv value,value2
+get_pc_boxes_free_slot_count r result
+set_clear_in_catching_show_flag v value
+check_has_enough_mon_for_catching_show r result
+move_catching_show_mons_to_pc_boxes
+calc_catching_show_points vr value,result
+show_accessory_shop
+?
+?
+play_hall_of_fame_healing_animation v count
+init_persisted_map_features_for_platform_lift
+trigger_platform_lift
+check_platform_lift_not_used_when_entered_map r result
+init_lake_guardian_containment_units
+deactivate_lake_guardian_containment_units
+increment_trainer_score2 h score
+buffer_accessory_name bv buffer,accessory
+check_party_has_species2 vr pokemon,result
+change_deoxys_form v form
+check_party_combee_gender_count r result
+hide_poketch
+show_poketch
+? v value
+get_hour r result
+shake_object vvvvv person,count,speed,x,y
+flicker_object vvv person,count,frames
+check_has_all_legendary_titans_in_party r result
+try_get_random_massage_girl_accessory r result
+message_unown h text
+get_gba_cartridge_version r result
+clear_spiritomb_counter
+set_hidden_location vb location,value
+open_shaymin_tablet_naming_screen r result
+buffer_tablet_name b buffer
+buffer_contest_backdrop_name bv buffer,backdrop
+has_coins_from_value rw result,amount
+check_bonus_round_streak r result
+check_can_add_coins rv result,amount
+get_daily_random_level r result
+get_party_mon_level rv result,slot
+remove_accessory vv accessory,count
+use_vista_lighthouse_binoculars
+init_daily_random_level
+? hh value,value2
+try_buffer_and_unlock_random_tough_word rv result,value
+check_is_department_store_regular r result
+check_all_tough_words_unlocked r result
+buffer_var_padding_digits bvbb buffer,value,padding,digits
+get_party_mon_contest_stat vvr slot,stat,result
+check_is_today_player_birthday r result
+set_initial_volume_for_sequence vv sound,volume
+get_unown_forms_seen_count r result
+init_turnback_cave vv value,value2
+get_underground_items_given_away r result
+get_underground_fossils_unearthed r result
+get_underground_traps_set r result
+give_poffin rvvvvvv result,flavor1,flavor2,flavor3,flavor4,flavor5,smoothness
+check_has_empty_poffin_case_slot r result
+check_distribution_event br event,result
+draw_pokemon_preview_from_party_slot v slot
+set_pokemon_preview_anim
+wait_pokemon_preview_anim h result
+get_league_victories r result
+open_party_menu_for_daycare v value
+get_day_care_party_menu_result rr result,result2
+check_should_show_ghost br ghost,result
+get_underground_talk_counter r result
+show_battle_points bb x,y
+hide_battle_points
+update_bp_display
+get_battle_points r result
+give_battle_points v amount
+remove_battle_points v amount
+check_battle_points vr amount,result
+get_exchange_service_corner_item_and_cost vvrr shop,index,result_item,result_price
+calculate_trainer_info_appearance vr value,result
+add_menu_entry vv text_choice,value
+start_destroy_obstacle_animation vr kind,slot
+? v value
+start_tag_battle vvv partner_trainer,trainer,trainer2
+? vvv value,value2,value3
+try_set_unused_collected_orb_flag v value
+check_has_wifi_list_valid_login r result
+get_wi_f_list_valid_friends_count r result
+open_party_menu_for_trade
+get_game_corner_prize_data vrr index,result_item,result_price
+check_item_is_plate vr item,result
+subtract_coins_from_var r amount
+has_coins_from_var rr result,amount
+check_is_mystery_gift_phrase rvvvv result,value,value2,value3,value4
+count_unique_seals_in_seal_case r result
+unlock_mystery_gift
+get_movement_type rv person,result
+is_sequence_playing hr sound,result
+get_trainer_case_player_message r result
+?
+destroy_network_icon
+?
+buffer_ball_seal_name bv buffer,seal
+lock_last_talked
+? vvv value,value2,value3
+? vb value,value2
+check_party_has_bad_egg r result
+? v value
+show_union_room_menu
+? r result
+?
+check_did_not_capture r result
+start_legendary_battle vv pokemon,level
+get_trainer_card_level r result
+set_cycling_bgm
+message_auto_scroll v text
+open_save_info
+close_save_info
+? b value
+launch_battle_frontier_scene b scene
+delete_active_battle_factory_streak vv value,value2
+?
+is_comm_game_code_platinum r result
+open_frontier_records_app vvv value,value2,value3
+init_persisted_map_features_for_eterna_gym
+advance_eterna_gym_clock
+count_repeated_species_in_party rv result,pokemon
+call_battle_hall_lobby_function hvr action,argument,result
+?
+?
+check_battle_hall_partner_uses_different_species vr pokemon,result
+get_battle_hall_selected_slots rr result,result2
+delete_active_battle_hall_streak v challenge
+call_battle_castle_lobby_function hvr action,argument,result
+check_battle_castle_partner_uses_different_species vvr pokemon,pokemon2,result
+get_battle_castle_selected_slots rrr result,result2,result3
+delete_active_battle_castle_streak v challenge
+save_extra_data
+check_is_misc_save_init r result
+poke_mart_frontier b shop
+call_battle_arcade_lobby_function hvr action,argument,result
+check_battle_arcade_partner_uses_different_species vvr pokemon,pokemon2,result
+get_battle_arcade_selected_slots rrr result,result2,result3
+delete_active_battle_arcade_streak v challenge
+find_party_slot_with_species rv result,pokemon
+show_battle_hall_record_mon_selection_menu vvhhr challenge,letters,position,cursor,result
+calc_amity_square_berry_and_accessory_man_option_id r result
+check_amity_square_man_gift_is_accessory vr gift,result
+get_amity_square_berry_or_accessory_id_from_man vr gift,result
+open_scratch_off_cards_app
+free_scratch_off_cards_args
+get_scratch_off_cards_won_item vrr index,result_item,result_count
+check_has_learnable_tutor_moves vvr slot,tutor,result
+show_move_tutor_move_selection_menu vvr slot,tutor,result
+open_summary_screen_teach_move vv slot,move
+get_summary_selected_move_slot r result
+reset_move_slot vvv slot,move,move_slot
+check_can_afford_move vr move,result
+pay_shard_cost v move
+show_shard_cost bbvr x,y,move,result
+close_shard_cost_window
+judge_stats vrrr slot,result,result2,result3
+buffer_stat_name bv buffer,stat
+init_persisted_map_features_for_villa
+? vv value,value2
+init_persisted_map_features_for_distortion_world
+buffer_trainer_name bv buffer,trainer
+get_random_battleground_trainers rrrr result,result2,result3,result4
+buffer_value_padding_digits bwbb buffer,value,padding,digits
+? vvr value,value2,result
+? r result
+set_scene_play_bgm_music_box
+set_field_scene v music
+get_current_bgm r result
+?
+check_ab_press r result
+buffer_type_name bv buffer,type
+get_item_quantity vr item,result
+calc_hidden_power_type vr slot,result
+set_favorite_mon
+get_favorite_mon rrr result_pokemon,result_form,result_egg
+get_rotom_forms_in_save rrrrr result,result2,result3,result4,result5
+get_party_rotom_count_and_first rr result,result_slot
+set_rotom_form vvvv slot,move_slot,unused,form
+get_party_mon_form2 vr slot,result
+show_list_menu_remember_cursor rr result_offset,result_cursor
+get_empty_poffin_case_slot_count r result
+add_camera_override_object vv x,y
+remove_camera_override_object
+increment_trainer_score h score
+save_tv_segment_pokemon_storage_bulletin
+save_tv_segment_home_and_manor_no_furniture
+save_tv_segment_home_and_manor v furniture
+open_intro_message_screen r result
+check_met_furniture_requirements vr furniture,result
+start_library_tv
+add_distortion_world_map_object v person
+delete_distortion_world_map_object v person
+check_heap_memory v value
+get_battle_result r result
+get_overworld_weather r result
+dummy316
+get_player3_d_pos rrr result_x,result_height,result_y
+start_fateful_encounter vv pokemon,level
+start_giratina_origin_battle vv pokemon,level
+set_species_seen v pokemon
+get_current_safari_game_caught_num r result
+find_party_slot_with_fateful_encounter_species rv result,pokemon
+try_revert_party_pokemon_forms r result
+try_revert_pokemon_form vr slot,result
+reset_distortion_world_persisted_camera_angles
+do_dw_warp
+start_distortion_world_giratina_shadow_event v event
+finish_distortion_world_giratina_shadow_event
+check_no_wifi_plaza_cooldown r result
+get_battle_hall_record_keeper_stats bbbbrr value,value2,value3,value4,result,result2
+get_num_species_with_battle_hall_records r result
+get_battle_hall_total_singles_record r result
+show_list_menu_set_width v width
+set_party_giratina_form v form
+get_battle_frontier_reporter_position rrrr result_x,result_y,result_facing,result_movement
+check_if_battle_hall_streak_is50 r result
+check_party_has_fateful_encounter_regigigas r result
+activate_regi_ruins_dot rvvv result,kind,x,y
+?
+?
+check_party_has_held_item vr item,result
+log_link_info_in_wifi_history
+?
+?
+set_player_volume v volume
+add_to_game_record hv record,value
+add_to_game_record_big_value hw record,value
+check_is_hall_of_fame_corrupted r result
+check_has_seen_species vr pokemon,result
+?
+?
+set_menu_x_origin_side b right
+set_menu_y_origin_side b bottom
+buffer_item_name_with_article bv buffer,item
+buffer_item_name_plural bv buffer,item
+buffer_underground_goods_name_with_article bv buffer,good
+buffer_underground_trap_name_with_article bv buffer,trap
+buffer_underground_item_name_with_article bv buffer,treasure
+buffer_species_name_with_article bvhb buffer,pokemon,unused,unused2
+buffer_player_counterpart_starter_species_name_with_article b buffer
+buffer_accessory_name_with_article bv buffer,accessory
+buffer_trainer_class_name_with_article bv buffer,trainer_class
+buffer_ball_seal_name_plural bv buffer,seal
+capitalize_first_letter b buffer
+buffer_floor_number bb buffer,floor

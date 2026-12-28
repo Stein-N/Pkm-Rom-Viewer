@@ -1,5 +1,6 @@
 pub mod anim;
 pub mod buildings;
+pub mod data;
 pub mod g2d;
 pub mod gallery;
 pub mod gen4;

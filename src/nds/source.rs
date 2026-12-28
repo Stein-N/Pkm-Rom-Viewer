@@ -3,10 +3,11 @@
 use super::nitro::{self, TexSet};
 use super::rom::{Rom, decompress, embedded, narc};
 use super::buildings::Buildings;
-use super::roles;
+use super::{data, roles};
 use super::gallery::{Colors, Guide};
 use super::{anim, g2d::{self, Layout}, gen4, sdat::Sdat, world::{self, Atlas}};
 use crate::audio::Sound;
+use crate::gamedata::Dataset;
 use crate::library::{Asset, Kind, LoadedModel, Source};
 use crate::scene::{NamedClip, Texture};
 use crate::sorting;
@@ -15,7 +16,7 @@ use anyhow::{Context, Result, bail};
 use rayon::prelude::*;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 /// Where an asset's data lives.
 #[derive(Clone, Debug)]
@@ -40,6 +41,8 @@ pub struct NdsSource {
     /// Texture name -> texture sets containing it.
     texture_index: HashMap<String, Vec<(usize, usize, usize)>>,
     atlas: Option<Atlas>,
+    /// Values, maps, texts and scripts, read when first needed
+    data: OnceLock<Arc<Dataset>>,
 }
 
 /// What a scan of one archive found.
@@ -157,7 +160,7 @@ impl NdsSource {
             assets.push(Asset { kind: Kind::World, group: e.group.into(), name: e.name, path });
             locs.push(Loc::World(e.matrix));
         }
-        let mut source = Self { rom, assets, locs, sounds, texture_index, atlas };
+        let mut source = Self { rom, assets, locs, sounds, texture_index, atlas, data: OnceLock::new() };
         source.keep_unique_models();
         source.name_buildings();
         Ok(source)
@@ -248,6 +251,20 @@ impl NdsSource {
         self.atlas.as_ref()?;
         let (_, textures) = BW_BUILDINGS.iter().find(|(p, _)| *p == self.rom.files[file].role)?;
         self.rom.find_role(textures)
+    }
+
+    /// What the records of the game data refer to
+    fn data_assets(&self) -> data::Assets {
+        let mut out = data::Assets::default();
+        self.assets.iter().for_each(|a| out.add(&a.group, &a.name, &a.path));
+        // The game counts its songs through the first of its sound archives.
+        let own = |s: usize| self.sounds.get(s).is_some_and(|x| x.sequences.iter().any(|q| q.number > 1000));
+        for (a, l) in self.assets.iter().zip(&self.locs) {
+            if let &Loc::Sequence(s, i) = l && own(s) && !a.path.starts_with("pbr/") {
+                out.songs.entry(self.sounds[s].sequences[i].number).or_insert_with(|| a.path.clone());
+            }
+        }
+        out
     }
 
     fn texture_set(&self, file: usize, member: usize, emb: usize) -> Option<TexSet> {
@@ -452,6 +469,13 @@ impl Source for NdsSource {
     }
     fn assets(&self) -> &[Asset] {
         &self.assets
+    }
+
+    fn has_data(&self) -> bool {
+        data::known(&self.rom)
+    }
+    fn data(&self) -> Option<Arc<Dataset>> {
+        self.has_data().then(|| self.data.get_or_init(|| Arc::new(data::read(&self.rom, self.data_assets()))).clone())
     }
 
     fn load_model(&self, asset: usize, _variant: usize) -> Result<LoadedModel> {

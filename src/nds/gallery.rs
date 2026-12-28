@@ -390,7 +390,7 @@ pub fn item_table(program: &[u8], count: usize, stride: usize, valid: impl Fn(us
 
 /// Class of the trainer with a picture. Two classes have no picture, and the
 /// last pictures belong to special opponents.
-fn trainer_class(picture: usize) -> usize {
+pub fn trainer_class(picture: usize) -> usize {
     match picture {
         0..47 => picture,
         47..91 => picture + 1,

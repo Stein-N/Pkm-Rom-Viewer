@@ -65,8 +65,16 @@ pub mod field {
     pub const CUT_TREE: char = 't';
     pub const WATERFALL: char = 'f';
     pub const WHIRLPOOL: char = 'o';
+    pub const ROCK_CLIMB: char = 'r';
+    pub const MARSH: char = 'm';
+    pub const DEEP_SNOW: char = 's';
+    pub const DEEP_SAND: char = 'a';
+    /// Two wild Pokémon at once are possible here.
+    pub const DARK_GRASS: char = 'G';
+    /// Part of the rectangle around the map that belongs to another one
+    pub const OUTSIDE: char = ' ';
 
-    pub const LEGEND: [(char, &str); 14] = [
+    pub const LEGEND: [(char, &str); 20] = [
         (FREE, "free"),
         (BLOCKED, "blocked"),
         (WATER, "water"),
@@ -81,6 +89,12 @@ pub mod field {
         (CUT_TREE, "cut_tree"),
         (WATERFALL, "waterfall"),
         (WHIRLPOOL, "whirlpool"),
+        (ROCK_CLIMB, "rock_climb"),
+        (MARSH, "marsh"),
+        (DEEP_SNOW, "deep_snow"),
+        (DEEP_SAND, "deep_sand"),
+        (DARK_GRASS, "dark_grass"),
+        (OUTSIDE, "outside"),
     ];
 }
 
