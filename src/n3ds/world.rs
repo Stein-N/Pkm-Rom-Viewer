@@ -144,8 +144,9 @@ impl Grid {
 /// Outdoor grids by the name of their pieces: regions, towns, routes and the
 /// few open "dungeons" between them.
 fn outdoors(piece: &str) -> bool {
-    // Variants for events and single stories of Mauville
-    const NOT: [&str; 7] = ["world13", "world14", "r110b", "c103_", "c103b", "c103c", "c108"];
+    // Variants for events and single stories of Mauville, and of Geosenge Town and
+    // Anistar City in X and Y
+    const NOT: [&str; 10] = ["world13", "world14", "r110b", "c103_", "c103b", "c103c", "c108", "t04a", "t04b", "t05a"];
     // Mt. Chimney is part of the region as a smaller model already.
     const ALSO: [&str; 2] = ["d106r0101", "kinomi"];
     let place = piece.split('_').next().unwrap_or_default();
@@ -191,6 +192,11 @@ impl Atlas {
         Ok(Self { files, zones, grids, names: names.unwrap_or_default(), pieces, tiles, region: OnceLock::new() })
     }
 
+    /// Test maps without a place of their own use the first grid, if it is a room.
+    fn placeholder(&self, grid: usize) -> bool {
+        grid == 0 && !outdoors(self.first_piece(0))
+    }
+
     fn first_piece(&self, grid: usize) -> &str {
         let id = self.grids.get(grid).and_then(|g| g.pieces.iter().find(|p| **p != EMPTY));
         id.and_then(|i| self.pieces.get(*i as usize)).map_or("", String::as_str)
@@ -225,7 +231,7 @@ impl Atlas {
         for z in &self.zones {
             for a in z.exits.iter().filter(|e| e.open) {
                 let Some((to, b)) = self.zones.get(a.zone).and_then(|t| Some((t, t.exits.get(a.index)?))) else { continue };
-                if to.grid == z.grid || z.grid == 0 || to.grid == 0 {
+                if to.grid == z.grid || self.placeholder(z.grid) || self.placeholder(to.grid) {
                     continue;
                 }
                 let outside = outdoors(self.first_piece(z.grid)) && outdoors(self.first_piece(to.grid));
@@ -250,7 +256,7 @@ impl Atlas {
     /// Puts the outdoor grids together.
     fn join(&self) -> Region {
         let links = self.links();
-        let start = (0..self.grids.len()).find(|&g| self.first_piece(g).starts_with("world01"));
+        let start = (0..self.grids.len()).find(|&g| self.first_piece(g).starts_with("world01") || self.first_piece(g).starts_with("map01"));
         let Some(start) = start else { return Region { grids: BTreeMap::new(), grounds: BTreeMap::new() } };
         let mut at = solve(start, &links);
         at.retain(|g, _| outdoors(self.first_piece(*g)));
@@ -297,12 +303,12 @@ impl Atlas {
 
     pub fn entries(&self) -> Vec<Entry> {
         let mut out = Vec::new();
-        let outside = (1..self.grids.len()).filter(|&g| outdoors(self.first_piece(g)));
+        let outside = (0..self.grids.len()).filter(|&g| outdoors(self.first_piece(g)));
         let count: usize = outside.map(|g| self.count(g)).sum();
         if count > 1 {
             out.push(Entry { grid: REGION, group: "Overworld", name: format!("Gesamte Overworld ({count} Teile)") });
         }
-        for g in 1..self.grids.len() {
+        for g in (0..self.grids.len()).filter(|g| !self.placeholder(*g)) {
             let mut names: Vec<&str> = Vec::new();
             for z in self.zones.iter().filter(|z| z.grid == g) {
                 names.extend(self.name(z).filter(|n| !names.contains(n)));
