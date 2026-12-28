@@ -685,19 +685,23 @@ fn main() -> Result<()> {
             std::fs::create_dir_all(arg(3)?)?;
             for (h, d) in fs.unpack(p as u32)?.iter() { std::fs::write(Path::new(arg(3)?).join(format!("{h:016x}")), &**d)?; }
         }
-        // tr-scene <arc> <path or #hash> [entries]: objects of a scene with their data
+        // tr-scene <arc> <path or #hash> [entries] [part of a name]: objects of a scene with their data
         "tr-scene" => {
             let fs = Trpfs::open(Path::new(arg(1)?))?;
             let d = match arg(2)?.strip_prefix('#') { Some(h) => fs.read_hash(u64::from_str_radix(h, 16)?)?, None => fs.read(arg(2)?)? };
             fn walk(t: &flat::Table, depth: usize) {
                 println!("{}{}", "  ".repeat(depth), t.str(0).unwrap_or("?"));
-                for l in flat::dump(t.vec(1).bytes(), 6, 6).lines() { println!("{}| {l}", "  ".repeat(depth)); }
+                for l in flat::dump(t.vec(1).bytes(), 6, 12).lines() { println!("{}| {l}", "  ".repeat(depth)); }
+                if t.str(0) == Some("trinity_ObjectTemplate") && let Ok(d) = flat::root(t.vec(1).bytes()) {
+                    for l in flat::dump(d.vec(5).bytes(), 6, 12).lines() { println!("{}: {l}", "  ".repeat(depth)); }
+                }
                 t.vec(2).tables().for_each(|c| walk(&c, depth + 1));
             }
             let n = args.get(3).and_then(|s| s.parse().ok()).unwrap_or(1);
             let r = flat::root(&d)?;
             println!("{} objects", r.vec(4).len);
-            r.vec(4).tables().take(n).for_each(|t| walk(&t, 0));
+            let part = args.get(4).map_or("", |s| s.as_str());
+            r.vec(4).tables().filter(|t| part.is_empty() || memchr(t.vec(1).bytes(), part.as_bytes()).is_some()).take(n).for_each(|t| walk(&t, 0));
         }
         // tr-bntx <arc> <path> [out.png]: format and value range of a texture
         "tr-bntx" => {
@@ -1234,6 +1238,101 @@ fn main() -> Result<()> {
                     names.sort();
                     for n in names { let all = sheets.all(&fs, n); println!("{n}: {} files, {:?} rows", all.len(), all.iter().take(4).map(|s| s.rows().len()).collect::<Vec<_>>()); }
                 }
+            }
+        }
+        // tr-scenes <arc>: scenes in all packs with their name, size and kinds of components
+        "tr-scenes" => {
+            use rayon::prelude::*;
+            let fs = Trpfs::open(Path::new(arg(1)?))?;
+            fn walk(t: &flat::Table, out: &mut std::collections::BTreeMap<String, usize>) {
+                let mut kind = t.str(0).unwrap_or("?").to_owned();
+                if kind == "trinity_ObjectTemplate" && let Ok(d) = flat::root(t.vec(1).bytes()) { kind = format!("{} <- {} {}", d.str(4).unwrap_or("?"), d.str(1).unwrap_or("-"), d.str(0).unwrap_or("-")); }
+                *out.entry(kind).or_default() += 1;
+                t.vec(2).tables().for_each(|c| walk(&c, out));
+            }
+            let mut found: Vec<String> = (0..fs.packs.len() as u32).into_par_iter().filter(|p| ["scene", "world"].iter().any(|w| fs.packs[*p as usize].name.contains(w))).flat_map_iter(|p| {
+                let files = fs.unpack(p).unwrap_or_default();
+                files.iter().filter(|(_, d)| !d.starts_with(b"BNTX")).filter_map(|(h, d)| {
+                    let r = flat::root(d).ok()?;
+                    let first = r.vec(4).table(0)?;
+                    if !first.str(0)?.starts_with("trinity_") { return None; }
+                    let mut kinds = std::collections::BTreeMap::new();
+                    r.vec(4).tables().for_each(|t| walk(&t, &mut kinds));
+                    Some(format!("{}\t{h:016x}\t{}\t{}\t{}\t{kinds:?}", r.str(0).unwrap_or("-"), d.len(), r.vec(4).len, fs.packs[p as usize].name))
+                }).collect::<Vec<_>>()
+            }).collect();
+            found.sort();
+            found.iter().for_each(|f| println!("{f}"));
+        }
+        // tr-sheets <arc> [name of a sheet]: property sheets of all scenes with examples, or all of one
+        "tr-sheets" => {
+            use rayon::prelude::*;
+            use pkm_rom_viewer::switch::scene;
+            let fs = Trpfs::open(Path::new(arg(1)?))?;
+            let found: Vec<(String, String)> = (0..fs.packs.len() as u32).into_par_iter().filter(|p| ["scene", "world"].iter().any(|w| fs.packs[*p as usize].name.contains(w))).flat_map_iter(|p| {
+                let files = fs.unpack(p).unwrap_or_default();
+                let mut out = Vec::new();
+                for d in files.values().filter(|d| !d.starts_with(b"BNTX")) {
+                    let Some(name) = scene::name(d) else { continue };
+                    scene::walk(scene::entries(d), glam::Mat4::IDENTITY, &mut Vec::new(), &mut |e, m, above| {
+                        for (sheet, v) in e.sheets() { out.push((sheet.to_owned(), format!("{name} {} [{}] <- {} {:?} {v}", above.join("/"), e.name(), e.template.unwrap_or("-"), m.transform_point3(glam::Vec3::ZERO)))); }
+                    });
+                }
+                out
+            }).collect();
+            let mut all = std::collections::BTreeMap::<&str, Vec<&str>>::new();
+            found.iter().for_each(|(s, l)| all.entry(s).or_default().push(l));
+            match args.get(2) {
+                Some(name) => all.get(name.as_str()).into_iter().flatten().for_each(|l| println!("{l}")),
+                None => for (s, l) in all { println!("{s}: {} e.g. {}", l.len(), l[l.len() / 2]); },
+            }
+        }
+        // lua <file>: tree of the functions of a compiled script with their constants
+        "lua" => {
+            use pkm_rom_viewer::lua::chunk::{self, Constant, Function};
+            fn walk(f: &Function, path: &str, depth: usize) {
+                let words: Vec<&str> = f.constants.iter().filter_map(|c| match c { Constant::Text(s) => Some(&**s), _ => None }).take(14).collect();
+                println!("{}{path} line {} params {} code {} constants {} outer {:?} locals {} {words:?}", "  ".repeat(depth), f.first_line, f.params, f.code.len(), f.constants.len(), f.outer.len(), f.locals.len());
+                f.functions.iter().enumerate().for_each(|(i, f)| walk(f, &format!("{path}.{i}"), depth + 1));
+            }
+            walk(&chunk::read(&std::fs::read(arg(1)?)?)?, "0", 0);
+        }
+        // lua-steps <file> <function, like 0.12.3> [names]: steps of a function; "all" counts them for every function
+        "lua-steps" => {
+            use pkm_rom_viewer::lua::{chunk, flow::{self, Action}};
+            use rayon::prelude::*;
+            let main = chunk::read(&std::fs::read(arg(1)?)?)?;
+            let words: std::collections::HashMap<String, String> = args.get(3).and_then(|f| std::fs::read_to_string(f).ok()).unwrap_or_default().lines().filter_map(|l| l.split_once(' ')).map(|(a, b)| (a.to_owned(), b.to_owned())).collect();
+            if args[2] == "all" {
+                fn gather<'a>(f: &'a chunk::Function, path: String, out: &mut Vec<(String, &'a chunk::Function)>) {
+                    out.push((path.clone(), f));
+                    f.functions.iter().enumerate().for_each(|(i, f)| gather(f, format!("{path}.{i}"), out));
+                }
+                let mut all = Vec::new();
+                gather(&main, "0".into(), &mut all);
+                let t = Instant::now();
+                let counts: Vec<(String, Result<usize, String>)> = all.par_iter().map(|(p, f)| (p.clone(), flow::steps(f, &[], false).map(|s| s.len()).map_err(|e| format!("{e:#}")))).collect();
+                println!("{} functions, {} steps in {:?}", counts.len(), counts.iter().filter_map(|c| c.1.as_ref().ok()).sum::<usize>(), t.elapsed());
+                counts.iter().filter_map(|c| Some((&c.0, c.1.as_ref().err()?))).take(20).for_each(|e| println!("ERR {e:?}"));
+                return Ok(());
+            }
+            let mut f = &main;
+            for i in args[2].split('.').skip(1) { f = &f.functions[i.parse::<usize>()?]; }
+            let steps = flow::steps(f, &["_G".to_owned()], true)?;
+            let results = flow::results(&steps);
+            let e = |e: &std::rc::Rc<flow::Expr>| e.show(&|n| words.get(n).cloned().unwrap_or_else(|| n.to_owned()), &results);
+            let list = |l: &[std::rc::Rc<flow::Expr>]| l.iter().map(e).collect::<Vec<_>>().join(", ");
+            for s in &steps {
+                let label = if s.target { format!("{:>4}: ", s.at) } else { "      ".into() };
+                println!("{label}{}", match &s.action {
+                    Action::Call { function, arguments, position } => format!("{}{}({})", results.get(position).map_or(String::new(), |r| format!("r{r} = ")), e(function), list(arguments)),
+                    Action::Set { target, value } => format!("{} = {}", e(target), e(value)),
+                    Action::If { condition, to } => format!("if {} goto {to}", e(condition)),
+                    Action::Goto(to) => format!("goto {to}"),
+                    Action::Return(l) => format!("return {}", list(l)),
+                    Action::For { variable, from, to, step, end } => format!("for {} = {}, {}, {} else {end}", e(variable), e(from), e(to), e(step)),
+                    Action::Each { variables, function, arguments, end } => format!("each {} in {}({}) else {end}", list(variables), e(function), list(arguments)),
+                });
             }
         }
         // tr-packs <arc>: names and sizes of all packs

@@ -13,6 +13,7 @@ pub mod gamedata;
 pub mod games;
 pub mod keyart;
 pub mod library;
+pub mod lua;
 pub mod lz4;
 pub mod masters;
 pub mod mcp;
