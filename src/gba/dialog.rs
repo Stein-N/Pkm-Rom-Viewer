@@ -88,8 +88,19 @@ pub fn read(rom: &Rom, at: usize) -> Option<String> {
 /// Whether data that nothing explains is a text: mostly letters, and in
 /// words
 pub fn likely(text: &str) -> bool {
-    let count = |f: fn(char) -> bool| text.chars().filter(|c| f(*c)).count();
-    let (all, letters) = (text.chars().count(), count(char::is_alphabetic));
+    if ["{DYNAMIC", "{PLACEHOLDER", "{SYMBOL"].iter().any(|w| text.contains(w)) {
+        return false;
+    }
+    let mut inside = false;
+    let plain: String = text
+        .chars()
+        .filter(|c| {
+            inside = *c == '{' || inside && *c != '}';
+            !inside && *c != '}'
+        })
+        .collect();
+    let count = |f: fn(char) -> bool| plain.chars().filter(|c| f(*c)).count();
+    let (all, letters) = (plain.chars().count(), count(|c| c.is_ascii_alphabetic()));
     all >= 4 && letters * 10 >= all * 6 && count(|c| "aeiouyAEIOUY".contains(c)) * 7 >= letters
 }
 
@@ -108,6 +119,6 @@ mod tests {
         r.data[0x104] = 1;
         r.data[0x105] = 0x70;
         assert_eq!(read(&r, 0x105), None);
-        assert!(likely("Hello there") && !likely("Kxrt") && !likely("A1"));
+        assert!(likely("Hello there") && !likely("Kxrt") && !likely("A1") && !likely("tea{DYNAMIC_28}") && !likely("ÁÎÈÀ"));
     }
 }

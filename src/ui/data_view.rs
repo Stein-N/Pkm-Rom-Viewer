@@ -6,7 +6,7 @@ use super::pictures::Pictures;
 use super::theme;
 use eframe::egui::{self, Align2, Color32, FontId, Rect, RichText, Sense, Ui, pos2, vec2};
 use pkm_rom_viewer::gamedata::table::{self, Table};
-use pkm_rom_viewer::gamedata::{Dataset, Record, TABLES, words};
+use pkm_rom_viewer::gamedata::{ASSETS, Dataset, Record, TABLES, words};
 use pkm_rom_viewer::library::{Kind, Source};
 use serde_json::Value;
 use std::cmp::Ordering;
@@ -14,8 +14,6 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 const ROW: f32 = 26.0;
-/// Fields that name a picture or sound
-const ASSETS: [&str; 5] = ["picture", "pictures", "sprite", "cry", "music"];
 /// Fields whose words belong to the format and not to the game
 const TEXTS: [&str; 4] = ["name", "german", "text", "description"];
 

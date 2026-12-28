@@ -88,6 +88,9 @@ pub mod field {
 /// reference
 const TEXT_FIELDS: [&str; 7] = ["name", "german", "description", "category", "class", "by", "plain_text"];
 
+/// Fields that name a picture or sound of the viewer, never a record
+pub const ASSETS: [&str; 6] = ["picture", "pictures", "sprite", "icon", "cry", "music"];
+
 impl Dataset {
     /// Adds a record. `value` is an object without `id` and `name`. A second
     /// one with the same id is ignored.
@@ -182,8 +185,9 @@ impl Dataset {
     pub fn check(&self, known: &HashSet<&str>) -> Vec<(String, String)> {
         let mut out = Vec::new();
         for r in self.tables.values().flatten() {
-            references(&r.value, &mut |to| {
-                if !self.index.contains_key(to) && !known.contains(to) {
+            walk("", &r.value, &mut |key, to| {
+                let picture = ASSETS.contains(&key);
+                if !known.contains(to) && (picture || !self.index.contains_key(to)) {
                     out.push((r.id.clone(), to.to_owned()));
                 }
             });
@@ -196,11 +200,16 @@ impl Dataset {
 
 /// Calls `f` for every string that looks like an id, except in texts.
 pub fn references(v: &Value, f: &mut impl FnMut(&str)) {
+    walk("", v, &mut |_, s| f(s));
+}
+
+/// The same with the name of the field
+fn walk(key: &str, v: &Value, f: &mut impl FnMut(&str, &str)) {
     match v {
-        Value::String(s) if is_id(s) => f(s),
-        Value::Array(list) => list.iter().for_each(|v| references(v, f)),
+        Value::String(s) if is_id(s) => f(key, s),
+        Value::Array(list) => list.iter().for_each(|v| walk(key, v, f)),
         Value::Object(map) => {
-            map.iter().filter(|(k, _)| !TEXT_FIELDS.contains(&k.as_str())).for_each(|(_, v)| references(v, f));
+            map.iter().filter(|(k, _)| !TEXT_FIELDS.contains(&k.as_str())).for_each(|(k, v)| walk(k, v, f));
         }
         _ => {}
     }

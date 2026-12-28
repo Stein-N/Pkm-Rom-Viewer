@@ -428,7 +428,7 @@ Auswahl der Variante wechselt zwischen zwei Frisuren mit passender Uniform.
 
 ## Reiter „Daten“
 
-Für die Spiele für Game Boy gibt es neben Texturen und Sounds den Reiter „Daten“:
+Für die Spiele für Game Boy und Game Boy Advance gibt es neben Texturen und Sounds den Reiter „Daten“:
 
 - Links stehen die Tabellen. Die Suche darüber gilt für alle zugleich und findet auch, was auf den
   gesuchten Namen verweist: „Pikachu“ zeigt unter „Wilde Pokémon“ alle Fundorte.
@@ -442,7 +442,7 @@ Für die Spiele für Game Boy gibt es neben Texturen und Sounds den Reiter „Da
 
 ## Spieldaten im JSON-Format
 
-Aus den Spielen für Game Boy liest der Viewer auch Werte, Karten, Texte und Skripte. Jeder
+Aus den Spielen für Game Boy und Game Boy Advance liest der Viewer auch Werte, Karten, Texte und Skripte. Jeder
 Datensatz ist ein JSON-Objekt mit `id` und `name`. Datensätze verweisen über diese IDs
 aufeinander, zum Beispiel `"move": "move/33"`. Die IDs bleiben gleich, solange sich die ROM nicht
 ändert. Bilder und Sounds nennen ihren Pfad im Viewer (`pokemon/25/front`, `cry/25`,
@@ -510,10 +510,39 @@ aus dem Arbeitsspeicher.
 - Gold, Silber und Kristall: `commands` ist eine Liste mit `command` und den Argumenten als
   benannte Felder. `label` markiert ein Sprungziel, `to` einen Sprung dorthin. `event` und `flag`
   sind die Nummern der Schalter im Spielstand.
+- Rubin bis Blattgrün: genauso, dazu `variable` und Werte wie `"VAR_0x4001"` für Variablen und
+  `condition` für Sprünge (`equal`, `less`, …). `memory` und `program` sind Adressen, deren Inhalt
+  nur das laufende Spiel kennt. `special` nennt die Nummer einer Routine in Maschinencode, was sie
+  tut, sagt der Viewer nicht.
 - Rot, Blau und Gelb haben keine Skriptsprache. `language` ist dort `machine_code` und
   `translated` immer `false`. Zu erkennen sind nur `texts`, `gives_items`, `starts_battles` und die
   Event-Flags (`sets_events`, `clears_events`, `checks_events`). Den Ablauf dazwischen nennt der
   Viewer nicht.
+
+**Zusätzlich auf dem Game Boy Advance**
+
+- Pokémon: `abilities`, `tutor_moves`, `effort` (Fleißpunkte), `friendship`, `color`, `icon`,
+  `safari_flee_rate`, `dex` mit `height_m` und `weight_kg`. Deoxys hat `forms` mit den Werten der
+  Form, die das Spiel verwendet.
+- Attacken: `target`, `priority` und `flags`. Ob sie physisch oder speziell sind, entscheidet der
+  Typ (`types`, Feld `damage`).
+- Trainer: `trainer/<Klasse>/<Nummer>` mit der Nummer aus den Skripten, `battle` (`single`,
+  `double`) und `iv` je Pokémon.
+- Wilde Pokémon: `rate_value` ist der Rohwert, `rate` die Chance je Schritt in Prozent, die sich
+  daraus ohne Items und Fähigkeiten ergibt. Eine Höhle mit mehreren Listen hat Einträge wie
+  `encounters/24.73/2`.
+- Karten: `fields.elevation` nennt je Feld die Höhenstufe als Hexadezimalziffer. Zwischen
+  Feldern verschiedener Stufen kommt man nicht hin und her, `0` und `f` passen zu jeder. Dazu
+  `weather`, `needs_flash`, `second_tileset` und `layout`.
+- Personen: `sprite_size` (Größe eines Einzelbildes, auf dem Game Boy immer 16 × 16), `elevation`,
+  `sees_all_directions`, `berry_tree`. Das Bild einer Figur enthält die Einzelbilder nebeneinander,
+  zuerst nach unten, oben und links; rechts ist links gespiegelt. Mit `copy_of` zeigen Feuerrot und
+  Blattgrün Personen der Nachbarkarte am Rand.
+- `event_hides` ist der Schalter, bei dem eine Person fehlt. `triggers` starten, wenn `variable`
+  den Wert `value` hat, oder ändern das `weather`.
+- Warps mit `set_by_program` haben ein Ziel, das ein Skript vorher setzt (`setdynamicwarp`). In
+  Rubin, Saphir und Smaragd liegen einige Ankunftsfelder am Hafen ein Feld außerhalb der Karte.
+  So stehen sie in der ROM.
 
 ## Bekannte Grenzen
 

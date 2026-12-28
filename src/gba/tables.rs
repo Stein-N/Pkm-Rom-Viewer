@@ -2,7 +2,7 @@
 //! Pokémon. All tables are found by known values or by what they consist of.
 
 use super::dialog;
-use super::gallery::Order;
+use super::gallery::{self, Order};
 use super::rom::Rom;
 use super::text;
 use crate::bytes::Bytes;
@@ -74,6 +74,17 @@ fn names(rom: &Rom, size: usize, least: usize, most: usize) -> Option<usize> {
     text::lists(rom, size, least).into_iter().find(|l| l.1 <= most).map(|l| l.0)
 }
 
+/// Lists of `count` names with 13 letters, the first of which is only a dash
+/// for "none"
+fn dashed(rom: &Rom, count: usize) -> Vec<usize> {
+    const DASH: u8 = 0xAE;
+    let d = &rom.data;
+    let end = |o: usize| d.get(o..o + 13).and_then(|e| e.iter().position(|b| *b == 0xFF)).filter(|n| *n > 0);
+    let none = |o: &usize| d[*o] == DASH && end(*o).is_some_and(|n| d[*o..o + n].iter().all(|b| *b == DASH));
+    let named = |o: usize| end(o).is_some_and(|n| d[o..o + n].iter().all(|b| text::character(*b).is_some()));
+    (0x200..d.len()).filter(none).filter(|o| (1..count).all(|k| named(o + 13 * k))).collect()
+}
+
 fn name(rom: &Rom, table: Option<usize>, size: usize, k: usize) -> String {
     table.and_then(|t| dialog::read(rom, t + size * k)).unwrap_or_default()
 }
@@ -115,6 +126,7 @@ fn items(rom: &Rom, out: &mut Dataset, index: &mut Index) -> Option<usize> {
     index.items = count;
     // The third pocket holds the machines in Hoenn, and the balls in Kanto.
     let kanto = d.get(table + SIZE * 4 + 26) == Some(&3);
+    let pictures = gallery::shared_icons(rom);
     for k in 1..count {
         let e = &d[table + SIZE * k..][..SIZE];
         // Unused numbers repeat the entry without a number.
@@ -123,11 +135,12 @@ fn items(rom: &Rom, out: &mut Dataset, index: &mut Index) -> Option<usize> {
         }
         let title = dialog::read(rom, table + SIZE * k).unwrap_or_default();
         let address = |i: usize| e.u32_at(i).is_ok_and(|v| v != 0);
+        let picture = pictures.get(k).map(|p| format!("item/{p}"));
         out.add("items", format!("item/{k}"), title, json!({
             "number": k, "price": e.u16_at(16).unwrap_or(0), "held_effect": e[18], "parameter": e[19],
             "description": pointed(rom, table + SIZE * k + 20),
             "pocket": (e[26] as usize).checked_sub(1).and_then(|p| if kanto { POCKETS_KANTO } else { POCKETS }.get(p).copied()),
-            "use_in_field": address(28), "use_in_battle": address(36), "picture": format!("item/{k}"),
+            "use_in_field": address(28), "use_in_battle": address(36), "picture": picture,
         }));
     }
     Some(table)
@@ -149,7 +162,7 @@ fn moves(rom: &Rom, out: &mut Dataset) {
         d[o..].starts_with(&[0, 40, 0, 100, 35, 0, 0, 0]) && d[o + SIZE..].starts_with(&[43, 50, 1, 100, 25, 0, 0, 0])
     });
     let Some(table) = table.map(|t| t - SIZE) else { return };
-    let titles = names(rom, 13, MOVES, 400);
+    let titles = dashed(rom, MOVES).first().copied();
     let texts = descriptions(rom, MOVES - 1, 3);
     for k in 1..MOVES {
         let e = &d[table + SIZE * k..][..SIZE];
@@ -224,8 +237,7 @@ fn abilities(rom: &Rom, out: &mut Dataset) {
             (before..t).step_by(4).find(|o| points(*o))
         })
     };
-    let lists = text::lists(rom, 13, COUNT);
-    let Some((titles, texts)) = lists.into_iter().find_map(|l| Some((l.0, near(l.0)?))) else { return };
+    let Some((titles, texts)) = dashed(rom, COUNT).into_iter().find_map(|t| Some((t, near(t)?))) else { return };
     for k in 1..COUNT {
         out.add("abilities", format!("ability/{k}"), name(rom, Some(titles), 13, k), json!({"number": k, "description": pointed(rom, texts + 4 * k)}));
     }
@@ -258,13 +270,15 @@ fn pokemon(rom: &Rom, out: &mut Dataset, index: &Index, machines: &[(usize, usiz
         let Some(n) = index.number(place) else { continue };
         let e = &d[values + SIZE * place..][..SIZE];
         let word = |i: usize| e.u16_at(i).unwrap_or(0) as usize;
+        // Unown looks different for each letter.
+        let look = if n == 201 { "201/a".to_owned() } else { n.to_string() };
         let mut value = json!({
             "number": n, "internal_number": place, "german": species::GERMAN.get(n - 1),
             "stats": STATS.iter().zip(e).map(|(k, v)| ((*k).to_owned(), json!(v))).collect::<Map<_, _>>(),
             "catch_rate": e[8], "base_experience": e[9], "hatch_cycles": e[17], "friendship": e[18],
             "growth": GROWTH.get(e[19] as usize), "safari_flee_rate": e[24], "color": COLORS.get(e[25] as usize & 127),
-            "female_percent": match e[16] { 255 => Value::Null, 254 => json!(100.0), v => json!((v as f64 / 256.0 * 1000.0).round() / 10.0) },
-            "cry": format!("cry/{n}"), "icon": format!("icon/{n}"), "pictures": [format!("sprite/{n}/front"), format!("sprite/{n}/back")],
+            "female_percent": match e[16] { 255 => Value::Null, 254 => json!(100.0), 0 => json!(0.0), v => json!((v as f64 + 1.0) / 2.56) },
+            "cry": format!("cry/{n}"), "icon": format!("icon/{look}"), "pictures": [format!("sprite/{look}/front"), format!("sprite/{look}/back")],
         });
         let unique = |list: [u8; 2]| if list[0] == list[1] { vec![list[0]] } else { list.to_vec() };
         value["types"] = unique([e[6], e[7]]).into_iter().map(type_id).collect();

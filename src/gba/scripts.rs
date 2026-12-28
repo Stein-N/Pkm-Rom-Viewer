@@ -485,12 +485,19 @@ impl<'a> Scripts<'a> {
         let mut open = vec![start];
         let mut broken = false;
         while let Some(mut at) = open.pop() {
+            // Where the script gives way to another map. It goes on there only if
+            // it says so.
+            let (mut run, mut leaves) = (Vec::new(), None);
             while !commands.contains_key(&at) {
                 let Some(&op) = self.rom.data.get(at).filter(|_| commands.len() < 3000) else {
                     broken = true;
                     break;
                 };
                 let Some((name, args, last)) = command(self.edition, op) else {
+                    if let Some(end) = leaves {
+                        run.iter().skip(end).for_each(|p| _ = commands.remove(p));
+                        break;
+                    }
                     commands.insert(at, json!({"command": "unknown", "byte": op}));
                     broken = true;
                     break;
@@ -518,6 +525,11 @@ impl<'a> Scripts<'a> {
                     break;
                 }
                 commands.insert(at, Value::Object(v));
+                run.push(at);
+                let before = run.len().checked_sub(2).and_then(|i| commands[&run[i]]["command"].as_str().map(|c| c.starts_with("warp")));
+                if name == "waitstate" && before == Some(true) {
+                    leaves = Some(run.len());
+                }
                 if last {
                     break;
                 }
@@ -585,9 +597,14 @@ impl<'a> Scripts<'a> {
                 4
             }
             Text(name) => {
-                // Empty ones exist, as does "no text".
                 let text = match word()? {
+                    // Empty ones exist, as does "no text".
                     0 => Value::Null,
+                    // The program puts it together in the working memory.
+                    a @ 0x0200_0000..0x0204_0000 => {
+                        put("memory", json!(format!("{a:08X}")));
+                        Value::Null
+                    }
                     _ => self.text(target()?, place, who),
                 };
                 put(name, text);

@@ -34,6 +34,9 @@ const MOVEMENTS: [&str; 0x3D] = [
     "mountain_disguise", "copy_player_in_grass", "copy_player_opposite_in_grass",
 ];
 
+/// Number of the picture and size in pixels
+type Figure = Option<(usize, (u16, u16))>;
+
 /// Header of a map with its group and number in it
 struct Map<'a> {
     header: &'a Header,
@@ -68,7 +71,7 @@ pub fn read(rom: &Rom, atlas: &Atlas, index: &Index, songs: HashMap<String, Stri
     let mut scripts = Scripts::new(rom, index, songs);
     scripts.maps = maps.iter().map(|m| (m.group, m.number)).collect();
     let places: HashMap<(u8, u8), usize> = maps.iter().enumerate().map(|(i, m)| ((m.group, m.number), i)).collect();
-    let figures = figures::same(rom);
+    let figures = figures::looks(rom);
     // Several maps of a place carry the same name.
     let mut total: HashMap<String, usize> = HashMap::new();
     maps.iter().for_each(|m| *total.entry(atlas.name(m.header)).or_default() += 1);
@@ -141,7 +144,7 @@ fn people_from_scripts(out: &mut Dataset) {
     }
 }
 
-fn map(rom: &Rom, atlas: &Atlas, m: &Map, figures: &[usize], scripts: &mut Scripts) -> Value {
+fn map(rom: &Rom, atlas: &Atlas, m: &Map, figures: &[Figure], scripts: &mut Scripts) -> Value {
     let d = &rom.data;
     let place = map_id(m.group, m.number);
     let at = m.header.at;
@@ -259,13 +262,14 @@ fn map(rom: &Rom, atlas: &Atlas, m: &Map, figures: &[usize], scripts: &mut Scrip
     out
 }
 
-fn person(rom: &Rom, e: usize, place: &str, figures: &[usize], scripts: &mut Scripts) -> Value {
+fn person(rom: &Rom, e: usize, place: &str, figures: &[Figure], scripts: &mut Scripts) -> Value {
     let word = |o: usize| rom.data.u16_at(e + o).unwrap_or(0);
     let byte = |o: usize| rom.data.get(e + o).copied().unwrap_or(0);
     let figure = byte(1) as usize;
     let mut v = json!({"number": byte(0), "x": word(4) as i16, "y": word(6) as i16});
-    if let Some(f) = figures.get(figure) {
+    if let Some(Some((f, (w, h)))) = figures.get(figure) {
         v["sprite"] = json!(format!("figure/{f}"));
+        v["sprite_size"] = json!({"width": w, "height": h});
     } else {
         // The game chooses them with a variable.
         v["special_sprite"] = json!(figure);

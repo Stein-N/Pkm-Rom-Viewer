@@ -76,11 +76,13 @@ fn infos(rom: &Rom) -> Vec<Option<usize>> {
     (0..count).map(|k| rom.follow(table + 4 * k).ok().filter(|a| known.contains(a))).collect()
 }
 
-/// For every figure the first one that looks the same; only that is listed.
-pub fn same(rom: &Rom) -> Vec<usize> {
-    let look = |a: usize| Some((rom.follow(a + 0x1C).ok()?, rom.data.u16_at(a + 2).ok()?));
+/// Size of a figure in pixels, and the first one that looks the same; only
+/// that is listed.
+pub fn looks(rom: &Rom) -> Vec<Option<(usize, (u16, u16))>> {
+    let d = &rom.data;
+    let look = |a: usize| Some((rom.follow(a + 0x1C).ok()?, d.u16_at(a + 2).ok()?, (d.u16_at(a + 8).ok()?, d.u16_at(a + 10).ok()?)));
     let looks: Vec<_> = infos(rom).into_iter().map(|a| a.and_then(look)).collect();
-    looks.iter().enumerate().map(|(k, l)| l.as_ref().and_then(|_| looks.iter().position(|o| o == l)).unwrap_or(k)).collect()
+    looks.iter().map(|l| l.and_then(|(images, palette, size)| Some((looks.iter().position(|o| o.is_some_and(|o| (o.0, o.1) == (images, palette)))?, size)))).collect()
 }
 
 pub fn list(rom: &Rom) -> Vec<Entry> {
