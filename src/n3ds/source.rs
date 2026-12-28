@@ -133,6 +133,12 @@ impl N3dsSource {
         let (sounds, models): (Vec<Found>, Vec<alola::Found>) = (0..rom.files.len()).into_par_iter().map(|i| (scan(&rom, i, Some(pair), &names), alola::scan(&rom, i, &names))).unzip();
         let islands = text_archives(pair).iter().find_map(|t| Islands::read(&rom, Some(t)).filter(|i| !i.places.is_empty()));
         let numbers: HashMap<usize, usize> = models.iter().flat_map(|f| f.numbers.iter().copied()).collect();
+        // Several models have the same name in the game, the usual one comes first.
+        let mut labels: HashMap<String, String> = HashMap::new();
+        for (name, label) in models.iter().flat_map(|f| &f.labels) {
+            labels.entry(name.clone()).or_insert_with(|| label.clone());
+            labels.entry(name[..6].to_owned()).or_insert_with(|| label.split(" · ").next().unwrap_or_default().to_owned());
+        }
         let (models, stock) = alola::join(models, islands.as_ref().map(|i| i.at.areas));
         let (mut assets, mut locs) = (Vec::new(), Vec::new());
         for (a, l) in models.into_iter().map(|(a, p)| (a, Loc::Alola(p))).chain(sounds.into_iter().flat_map(|f| f.assets)) {
@@ -140,12 +146,13 @@ impl N3dsSource {
             locs.push(l);
         }
         alola::name_cries(&rom, &numbers, &names, &mut assets);
+        let program = rom.program().unwrap_or_default();
+        alola::name_pokemon(&program, &numbers, &labels, &names, &mut assets);
         alola::name_icons(&mut assets);
         if let Some(i) = &islands {
             alola::name_people(&rom, pair, i, &stock.same, &mut assets);
         }
         // The pictures of items: the archive that the table in the program fits
-        let program = rom.program().unwrap_or_default();
         let archives: Vec<(usize, usize)> = (0..rom.files.len()).filter_map(|i| Some((i, Garc::parse(rom.data(i)).ok()?.members.len()))).filter(|a| (600..1100).contains(&a.1)).collect();
         for (file, count) in archives {
             let own = |l: &Loc| matches!(l, Loc::Picture(f, _) if *f == file);

@@ -1121,6 +1121,43 @@ fn main() -> Result<()> {
                 std::fs::write(Path::new(arg(2)?).join(format!("{n}.txt")), index)?;
             }
         }
+        // named <game> <folder> <cell size> <part of group|name|path|>...: one picture for each
+        // texture and model with such a name, and a list of them, to check names
+        "named" => {
+            use rayon::prelude::*;
+            let lib = library::open(Path::new(arg(1)?))?;
+            let (dir, cell): (&Path, u32) = (Path::new(arg(2)?), arg(3)?.parse()?);
+            std::fs::create_dir_all(dir)?;
+            let wanted = |a: &pkm_rom_viewer::library::Asset| args[4..].iter().any(|p| format!("{}|{}|{}|", a.group, a.name, a.path).contains(p.as_str()));
+            let list: Vec<usize> = (0..lib.assets().len()).filter(|&i| matches!(lib.assets()[i].kind, Kind::Texture | Kind::Model) && wanted(&lib.assets()[i])).collect();
+            let fit = |im: image::RgbaImage| {
+                let f = cell as f32 / im.width().max(im.height()) as f32;
+                let filter = if f < 1.0 { image::imageops::FilterType::Triangle } else { image::imageops::FilterType::Nearest };
+                image::imageops::resize(&im, ((im.width() as f32 * f) as u32).max(1), ((im.height() as f32 * f) as u32).max(1), filter)
+            };
+            let textures: Vec<(usize, Option<image::RgbaImage>)> = list.par_iter().filter(|i| lib.assets()[**i].kind == Kind::Texture).map(|&i| {
+                let first = lib.load_textures(i).ok().and_then(|t| t.into_iter().next());
+                (i, first.and_then(|t| image::RgbaImage::from_raw(t.width, t.height, t.rgba)).map(fit))
+            }).collect();
+            let mut pictures: std::collections::HashMap<usize, Option<image::RgbaImage>> = textures.into_iter().collect();
+            let mut r = render::headless()?;
+            for &i in list.iter().filter(|i| lib.assets()[**i].kind == Kind::Model) {
+                let Ok(m) = lib.load_model(i, 0) else { continue };
+                let pose = m.model.rest_pose();
+                r.set_model(Some(&m.model));
+                let opts = ViewOptions { background: [0.2, 0.22, 0.26], grid: false, ..Default::default() };
+                r.render(&m.model, &pose, &Camera::frame(m.model.bounds(&pose), 1.0), &opts, [cell; 2]);
+                pictures.insert(i, Some(r.read_back()?));
+            }
+            let mut index = String::new();
+            for (k, i) in list.iter().enumerate() {
+                let a = &lib.assets()[*i];
+                if let Some(Some(im)) = pictures.get(i) { im.save(dir.join(format!("{k}.png")))?; }
+                index += &format!("{k}\t{}\t{}\t{}\n", a.group, a.name, a.path);
+            }
+            std::fs::write(dir.join("list.txt"), index)?;
+            println!("{} pictures", list.len());
+        }
         // clip-sheet <game> <out.png> <cell size> <columns> <model>[;clip[;part of its length[;variant
         // [;yaw[;zoom]]]]]...: models in the middle of movements
         "clip-sheet" => {
@@ -1914,15 +1951,16 @@ fn main() -> Result<()> {
             println!();
         }
         // wav <game> <name part> <out>
-        // envelopes <game> <part of names>: length and loudness over time of sounds, to find the
+        // envelopes <game> <part of names> [columns]: length and loudness over time of sounds, to find the
         // same ones in another game
         "envelopes" => {
             use rayon::prelude::*;
+            let columns: usize = args.get(3).and_then(|c| c.parse().ok()).unwrap_or(24);
             let lib = library::open(Path::new(arg(1)?))?;
             let list: Vec<usize> = (0..lib.assets().len()).filter(|&i| { let a = &lib.assets()[i]; a.kind == Kind::Sound && format!("{}|{}", a.group, a.name).contains(&args[2]) }).collect();
             let lines: Vec<String> = list.par_iter().filter_map(|&i| {
                 let s = lib.load_sound(i).ok()?;
-                Some(format!("{}\t{:.3}\t{}", lib.assets()[i].name, s.duration(), s.peaks(24).iter().map(|p| format!("{p:.2}")).collect::<Vec<_>>().join(" ")))
+                Some(format!("{}\t{:.3}\t{}", lib.assets()[i].name, s.duration(), s.peaks(columns).iter().map(|p| format!("{p:.2}")).collect::<Vec<_>>().join(" ")))
             }).collect();
             lines.iter().for_each(|l| println!("{l}"));
         }

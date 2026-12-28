@@ -16,7 +16,7 @@ use crate::text;
 use anyhow::{Context, Result};
 use rayon::prelude::*;
 use std::collections::hash_map::Entry;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 /// Where something is in the ROM
@@ -55,8 +55,14 @@ pub struct Found {
     /// Numbers that the developers gave Pokémon, which differ from the Pokédex, with
     /// those in the Pokédex
     pub numbers: Vec<(usize, usize)>,
+    /// Labels of the models of Pokémon in battle by their name in the game: "pm0770_12"
+    pub labels: Vec<(String, String)>,
     file: usize,
 }
+
+const SMALL: &str = "Pokémon-Bilder (klein)";
+const ON_MAPS: &str = "Pokémon auf der Karte";
+const MIRRORED: &str = "Gespiegelt";
 
 /// Whether an archive holds the models of all Pokémon
 fn is_pokemon(g: &Garc) -> bool {
@@ -96,6 +102,9 @@ pub fn scan(rom: &Rom, file: usize, names: &Names) -> Found {
                 None => format!("{i:04} {internal}"),
             };
             let first = 1 + STRIDE * i;
+            if let Some(id) = internal.get(..9).filter(|_| known.is_some()) {
+                out.labels.push((id.to_owned(), name.clone()));
+            }
             out.assets.push((Asset { kind: Kind::Model, group: "Pokémon".into(), name, path: format!("{path}#{first}") }, Place::Pokemon(file, first)));
             out.marks.push(None);
         }
@@ -192,6 +201,16 @@ fn cry_labels(labels: &[String], total: usize) -> Vec<String> {
         last = i;
         if !goes_on {
             groups.push(l);
+        }
+    }
+    // Where a number is there twice and a later one is missing, the ones between slipped by
+    // one: "821", "821", "822", "824". The length of these cries in Sword says so.
+    let number = |l: &String| l.strip_prefix("PVNJ_").and_then(|n| n.parse::<usize>().ok());
+    for i in 1..groups.len() {
+        let Some(n) = number(&groups[i]).filter(|_| groups[i] == groups[i - 1]) else { continue };
+        let slipped = (i..groups.len()).zip(n..).take_while(|(k, v)| number(&groups[*k]) == Some(*v)).count();
+        if groups.get(i + slipped).and_then(number) == Some(n + slipped + 1) {
+            (0..slipped).for_each(|k| groups[i + k] = format!("PVNJ_{}", n + k + 1));
         }
     }
     // What is left are the ones that Pikachu has in battle and with its caps.
@@ -312,7 +331,7 @@ pub fn name_people(rom: &Rom, pair: super::data::Pair, islands: &Islands, same: 
 /// Names the icons of Pokémon, which are in the order of the small pictures.
 pub fn name_icons(assets: &mut [Asset]) {
     let member = |a: &Asset| a.path.split_once('#').and_then(|p| p.1.parse::<usize>().ok());
-    let small: HashMap<usize, String> = assets.iter().filter(|a| a.group == "Pokémon-Bilder (klein)").filter_map(|a| Some((member(a)?, a.name.clone()))).collect();
+    let small: HashMap<usize, String> = assets.iter().filter(|a| a.group == SMALL).filter_map(|a| Some((member(a)?, a.name.clone()))).collect();
     let mut ends: HashMap<String, usize> = HashMap::new();
     let single = |a: &Asset| a.kind == Kind::Texture && a.group.starts_with("Overlay · ") && a.name.starts_with("Bild ");
     for a in assets.iter().filter(|a| single(a)) {
@@ -346,15 +365,6 @@ fn nth_label(s: Species, nth: usize, count: usize, names: &Names) -> Option<Stri
     })
 }
 
-/// "0025 Pikachu" for a name like "pm0025_00_fi"
-fn pokemon_label(name: &str, names: &Names) -> Option<String> {
-    let mut words = name.strip_prefix("pm")?.split('_');
-    let id: usize = words.next()?.parse().ok()?;
-    let form = words.next().and_then(|f| f.parse().ok()).unwrap_or(0);
-    let known = names.species.get(id).filter(|n| readable(n))?;
-    Some(format!("{id:04} {known}{} · {name}", form_label(Species { id, female: false }, form, names)))
-}
-
 /// Category and label of a model by its name
 fn model_label(name: &str, names: &Names) -> (&'static str, String) {
     let starts = |list: &[&str]| list.iter().any(|p| name.starts_with(p));
@@ -362,7 +372,8 @@ fn model_label(name: &str, names: &Names) -> (&'static str, String) {
     let field = name.contains("_fi") || name.ends_with("_shadow");
     let digits = |p: &str| name.strip_prefix(p).is_some_and(|r| r.starts_with(|c: char| c.is_ascii_digit()));
     let group = match () {
-        _ if numbered("pm") => return ("Pokémon auf der Karte", pokemon_label(name, names).unwrap_or_else(|| name.to_owned())),
+        // These get their label from the model in battle.
+        _ if numbered("pm") => return (ON_MAPS, name.to_owned()),
         _ if numbered("tr") || numbered("ts") => if field { "Charaktere" } else { "Trainer (Kampf)" },
         _ if starts(&["p1_", "p2_"]) => "Spielfigur & Kleidung",
         _ if numbered("ob") || numbered("it") || numbered("pb") => "Gegenstände",
@@ -388,26 +399,35 @@ fn picture_label(name: &str, names: &Names) -> Option<(String, String)> {
     let kind = words.next()?;
     let (group, id) = match kind {
         "pokepic" => ("Pokémon-Bilder", words.next()?),
-        "poke" if name.starts_with("poke_icon_") => ("Pokémon-Bilder (klein)", words.nth(1)?),
+        // Their numbers are not those of the Pokédex. Labels follow once these are known.
+        "poke" if name.starts_with("poke_icon_") => return Some((SMALL.into(), name.to_owned())),
         _ => return None,
     };
     let id: usize = id.parse().ok()?;
     let species = names.species.get(id).filter(|n| id > 0 && readable(n));
     let label = species.map_or_else(|| "0000 Unbekannt".to_owned(), |n| format!("{id:04} {n}"));
     let rest: Vec<&str> = words.collect();
-    if group == "Pokémon-Bilder" {
-        // Form and sex, then normal or rare colors
-        let form = rest.first().copied().unwrap_or("");
-        let (number, sex) = form.split_at(form.len().saturating_sub(1));
-        let form = number.parse().ok().filter(|n| *n > 0).map_or(String::new(), |n| format!(" · {}", names.form(id, n).unwrap_or_else(|| format!("Form {}", n + 1))));
-        let sex = if sex == "f" { " · Weiblich" } else { "" };
-        let rare = rest.get(1) == Some(&"r");
-        return Some((format!("{group}{}", if rare { " (schillernd)" } else { "" }), format!("{label}{form}{sex}")));
-    }
+    // Form and sex, then normal or rare colors
+    let form = rest.first().copied().unwrap_or("");
+    let (number, sex) = form.split_at(form.len().saturating_sub(1));
+    let form = number.parse().ok().filter(|n| *n > 0).map_or(String::new(), |n| format!(" · {}", names.form(id, n).unwrap_or_else(|| format!("Form {}", n + 1))));
+    let sex = if sex == "f" { " · Weiblich" } else { "" };
+    let rare = rest.get(1) == Some(&"r");
+    Some((format!("{group}{}", if rare { " (schillernd)" } else { "" }), format!("{label}{form}{sex}")))
+}
+
+/// Label of a small picture by its name, for those that the program does not list:
+/// "poke_icon_722_mega_m_001". The number becomes the one in the Pokédex.
+fn small_label(name: &str, numbers: &HashMap<usize, usize>, names: &Names) -> String {
+    let mut words = name.trim_start_matches("poke_icon_").split('_');
+    let id = words.next().and_then(|n| n.parse::<usize>().ok()).map_or(0, |n| numbers.get(&n).copied().unwrap_or(if n < 650 { n } else { 0 }));
+    let Some(species) = names.species.get(id).filter(|n| id > 0 && readable(n)) else { return format!("0000 Unbekannt · {name}") };
+    let label = format!("{id:04} {species}");
+    let rest: Vec<&str> = words.collect();
     let end = rest.iter().position(|w| w.len() == 3 && w.parse::<usize>().is_ok()).unwrap_or(rest.len());
     let extra: Vec<&str> = rest[..end].iter().filter(|w| !matches!(**w, "m" | "normal")).map(|w| match *w {
         "f" | "fi" => "Weiblich",
-        "r" => "Gespiegelt",
+        "r" => MIRRORED,
         "mega" => "Mega",
         "megax" => "Mega X",
         "megay" => "Mega Y",
@@ -415,7 +435,70 @@ fn picture_label(name: &str, names: &Names) -> Option<(String, String)> {
         "nushi" => "Herrscher",
         w => w,
     }).collect();
-    Some((group.into(), if extra.is_empty() { label } else { format!("{label} · {}", extra.join(" ")) }))
+    if extra.is_empty() { label } else { format!("{label} · {}", extra.join(" ")) }
+}
+
+/// The program lists the small pictures of all Pokémon. An entry has the usual one and the
+/// one for females, then those of all forms, looking to one side and to the other.
+fn small_pictures(program: &[u8], species: usize, pictures: usize) -> Option<Vec<[Vec<usize>; 3]>> {
+    const ENTRY: usize = 16;
+    /// Where the program is in memory
+    const BASE: usize = 0x10_0000;
+    let word = |at: usize| program.u16_at(at).ok().map(usize::from);
+    let entry = |at: usize| -> Option<[Vec<usize>; 3]> {
+        let list = |pointer: usize, count: usize| -> Option<Vec<usize>> {
+            let (p, n) = (program.u32_at(at + pointer).ok()? as usize, word(at + count)?);
+            if p == 0 {
+                return Some(Vec::new()).filter(|_| n == 0 || pointer == 4);
+            }
+            (0..n).map(|i| word(p.checked_sub(BASE)? + 2 * i).filter(|m| *m < pictures)).collect()
+        };
+        let usual = vec![word(at)?, word(at + 2)?];
+        Some([usual, list(4, 12)?, list(8, 14)?]).filter(|e| e[0].iter().all(|m| *m < pictures))
+    };
+    // Nothing for the egg, then Bulbasaur with the first picture
+    let mut start = vec![0u8; 20];
+    (start[16], start[18]) = (1, 1);
+    let found = |at: usize| (0..=species).map(|i| entry(at + ENTRY * i).filter(|e| i == 0 || e[0][0] > 0)).collect::<Option<Vec<_>>>();
+    (0..program.len().checked_sub(ENTRY * (species + 1))?).step_by(4).filter(|at| program[*at..].starts_with(&start)).find_map(found)
+}
+
+/// Names the small pictures of Pokémon and their models on maps.
+pub fn name_pokemon(program: &[u8], numbers: &HashMap<usize, usize>, labels: &HashMap<String, String>, names: &Names, assets: &mut [Asset]) {
+    let member = |a: &Asset| a.path.split_once('#').and_then(|p| p.1.parse::<usize>().ok());
+    let count = assets.iter().filter(|a| a.group == SMALL).filter_map(member).max().map_or(0, |m| m + 1);
+    let mut known: HashMap<usize, String> = HashMap::new();
+    let table = small_pictures(program, names.species.len().saturating_sub(1), count).unwrap_or_default();
+    for (id, [usual, forms, mirrored]) in table.iter().enumerate().skip(1) {
+        let Some(label) = names.species.get(id).filter(|n| readable(n)).map(|n| format!("{id:04} {n}")) else { continue };
+        let form = |k: usize| if k == 0 { label.clone() } else { format!("{label} · {}", names.form(id, k).unwrap_or_else(|| format!("Form {}", k + 1))) };
+        known.entry(usual[0]).or_insert_with(|| label.clone());
+        known.entry(usual[1]).or_insert_with(|| format!("{label} · Weiblich"));
+        for (k, m) in forms.iter().enumerate() {
+            known.entry(*m).or_insert_with(|| form(k));
+        }
+        for (k, m) in mirrored.iter().enumerate() {
+            known.entry(*m).or_insert_with(|| format!("{} · {MIRRORED}", form(k)));
+        }
+    }
+    // The large ones of those that are always female say so for no reason.
+    const FEMALE: &str = " · Weiblich";
+    let both: HashSet<(String, String)> = assets.iter().filter(|a| a.group.starts_with("Pokémon-Bilder")).map(|a| (a.group.clone(), a.name.clone())).collect();
+    for a in assets.iter_mut().filter(|a| a.group.starts_with("Pokémon-Bilder")) {
+        if let Some(n) = a.name.strip_suffix(FEMALE).map(str::to_owned) && !both.contains(&(a.group.clone(), n.clone())) {
+            a.name = n;
+        }
+    }
+    for a in assets.iter_mut() {
+        if a.group == SMALL {
+            a.name = member(a).and_then(|m| known.get(&m).cloned()).unwrap_or_else(|| small_label(&a.name, numbers, names));
+        } else if a.group == ON_MAPS && let Some(n) = a.name.get(..9) {
+            // Some only move differently, so that none in battle has their name.
+            if let Some(l) = labels.get(n).or_else(|| labels.get(&n[..6])) {
+                a.name = format!("{l} · {}", a.name);
+            }
+        }
+    }
 }
 
 /// Motions of a Pokémon by the file they are in and their place in it. The names
@@ -599,7 +682,7 @@ mod tests {
     #[test]
     fn models_are_sorted_by_their_names() {
         let n = names();
-        assert_eq!(model_label("pm0025_00_fi", &n), ("Pokémon auf der Karte", "0025 Name 25 · pm0025_00_fi".into()));
+        assert_eq!(model_label("pm0025_00_fi", &n), ("Pokémon auf der Karte", "pm0025_00_fi".into()));
         assert_eq!(model_label("tr0007_00_fi", &n).0, "Charaktere");
         assert_eq!(model_label("tr0007_00", &n).0, "Trainer (Kampf)");
         assert_eq!(model_label("ew033_hit", &n), ("Attacken", "0033 Attacke 33 · ew033_hit".into()));
@@ -612,8 +695,34 @@ mod tests {
         let label = |s: &str| picture_label(s, &n).unwrap();
         assert_eq!(label("pokepic_003_00f_n_picfl"), ("Pokémon-Bilder".into(), "0003 Name 3 · Weiblich".into()));
         assert_eq!(label("pokepic_003_01s_r_picfl"), ("Pokémon-Bilder (schillernd)".into(), "0003 Name 3 · Form 2".into()));
-        assert_eq!(label("poke_icon_019_alola_m_001"), ("Pokémon-Bilder (klein)".into(), "0019 Name 19 · Alola-Form".into()));
+        assert_eq!(label("poke_icon_019_alola_m_001").0, "Pokémon-Bilder (klein)");
+        let numbers = HashMap::from([(770, 18)]);
+        assert_eq!(["poke_icon_019_alola_m_001", "poke_icon_770_r_001", "poke_icon_701_001"].map(|n| small_label(n, &numbers, &names())), ["0019 Name 19 · Alola-Form", "0018 Name 18 · Gespiegelt", "0000 Unbekannt · poke_icon_701_001"]);
         assert_eq!((label("pokepic_000").1, picture_label("fxmt_3", &n)), ("0000 Unbekannt".into(), None));
+    }
+
+    #[test]
+    fn the_program_lists_small_pictures() {
+        // Behind something else three Pokémon, the last one with two forms and one mirrored
+        let mut d = vec![7u8; 8];
+        let mut row = |w: [u16; 8]| d.extend(w.iter().flat_map(|v| v.to_le_bytes()));
+        row([0; 8]);
+        row([1, 1, 0, 0, 0, 0, 0, 0]);
+        row([3, 2, 0, 0, 0, 0, 0, 0]);
+        row([5, 5, 72, 0x10, 76, 0x10, 2, 1]);
+        row([5, 4, 6, 0, 0, 0, 0, 0]);
+        let l = small_pictures(&d, 3, 7).unwrap();
+        assert_eq!((&l[2][0], &l[3]), (&vec![3, 2], &[vec![5, 5], vec![5, 4], vec![6]]));
+        assert!(small_pictures(&d, 3, 6).is_none());
+        let asset = |group: &str, name: &str, path: &str| Asset { kind: Kind::Texture, group: group.into(), name: name.into(), path: path.into() };
+        let mut a: Vec<Asset> = (0..7).map(|i| asset(SMALL, "poke_icon_900_001", &format!("a#{i}"))).collect();
+        a.push(asset("Pokémon-Bilder", "0001 Name 1 · Weiblich", "c#1"));
+        a.push(asset(ON_MAPS, "pm0770_12_fi", "b#1.0"));
+        a.push(asset(ON_MAPS, "pm0770_61_fi", "b#2.0"));
+        let three = Names { species: (0..4).map(|i| format!("Name {i}")).collect(), ..Names::default() };
+        name_pokemon(&d, &HashMap::new(), &HashMap::from([("pm0770_12".into(), "0718 Name · Klein".into()), ("pm0770".into(), "0718 Name".into())]), &three, &mut a);
+        let names: Vec<&str> = a.iter().map(|a| a.name.as_str()).collect();
+        assert_eq!(names, ["0000 Unbekannt · poke_icon_900_001", "0001 Name 1", "0002 Name 2 · Weiblich", "0002 Name 2", "0003 Name 3 · Form 2", "0003 Name 3", "0003 Name 3 · Gespiegelt", "0001 Name 1", "0718 Name · Klein · pm0770_12_fi", "0718 Name · pm0770_61_fi"]);
     }
 
     #[test]
@@ -627,6 +736,8 @@ mod tests {
         l.extend(["", "_01", "_02", "_03", "_04"].map(|e| format!("PVXY750{e}")));
         l.push("PV_PIKA_KW_01".into());
         assert_eq!(cry_labels(&l, 10), ["PV024", "PV025", "PV025", "PV025", "PV026", "PV026_M01", "PVNJ_864", "PVNJ_864", "PVXY750"]);
+        let slipped: Vec<String> = [821, 821, 822, 824, 830, 830, 831, 832].iter().flat_map(|n| std::iter::once(format!("PVNJ_{n}")).chain(vec![String::new(); 4])).collect();
+        assert_eq!(cry_labels(&slipped, 8), [821, 822, 823, 824, 830, 830, 831, 832].map(|n| format!("PVNJ_{n}")));
         assert_eq!((sequence_label(b"CSEQ..LABL\x01\x00PV009_M01\x00"), sequence_label(b"x")), ("PV009_M01".into(), String::new()));
     }
 
