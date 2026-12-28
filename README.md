@@ -737,8 +737,10 @@ Beide Spiele haben denselben Aufbau. Auch hier heißen die Archive nur `a/<Nr>/<
 - Karten haben dieselbe Form wie in Schwert und Schild: `"unit": "meters"`, `position` ist `[x, Höhe, z]`, `rotation` in Grad.
   `map/<Nummer>` ist eine Karte, `map/world.<Nummer>` eine Welt aus mehreren, `part_of` verweist auf sie. `world_view` nennt den Eintrag
   der Weltansicht. `music_by_time` steht da, wo tags und nachts etwas anderes läuft. `event_hides` ist die Nummer des Flags.
-- Auslöser: `kind` ist `script`, `fishing`, `berry_tree` (mit den möglichen Beeren in `one_of`) oder `ambush`, eine Stelle, an der ein
-  Pokémon aus dem Gebüsch oder dem Boden kommt.
+- Auslöser: `kind` ist `script` (eine Fläche, die man betritt), `event` (eine Szene der Geschichte, die läuft, sobald `variable` den Wert
+  `value` hat), `object` (Fernseher, PCs, Schalter, mit dem Namen des Modells in `object`), `zygarde_cell` und `zygarde_core` (95 Zellen und
+  5 Kerne), `fishing`, `berry_tree` (mit den möglichen Beeren in `one_of`) oder `ambush`, eine Stelle, an der ein Pokémon aus dem Gebüsch
+  oder dem Boden kommt. Personen ohne `script` bewegt nur die Geschichte. Reine Dekoration steht nicht in den Listen.
 - Wilde Pokémon: `time` ist leer, wenn die Liste Tag und Nacht gilt. `calls` nennt, wen ein Pokémon mit welcher Wahrscheinlichkeit
   zu Hilfe ruft, `weather_calls`, wer nur bei Regen, Hagel oder Sandsturm kommt. `fishing_bubbles` gilt, wo es sprudelt. Eine Karte kann
   dieselbe `method` mehrfach haben, jede Wiese hat ihre eigene Liste. Listen, die nur den Platzhalter Peppeck enthalten, fehlen.

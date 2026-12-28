@@ -7,6 +7,7 @@ use super::scripts::Scripts;
 use super::tables::{Index, item_id, move_id, pokemon_id};
 use super::texts::{STORY, SYSTEM, Texts};
 use super::super::alola_world::{METER, extent, ground};
+use super::super::gf::{self, Parts};
 use super::super::rom::{Garc, Rom, package};
 use crate::bytes::Bytes;
 use crate::cast::readable;
@@ -17,10 +18,11 @@ use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 /// Lists with the things of an area, by their place, and the size of an entry
-const SIGNS: (usize, usize) = (0, 60);
+const EVENTS: (usize, usize) = (0, 60);
 const PEOPLE: (usize, usize) = (1, 120);
 const WARPS: (usize, usize) = (2, 88);
 const TRIGGERS: (usize, usize) = (3, 60);
+const OBJECTS: (usize, usize) = (4, 56);
 const GRASS: (usize, usize) = (6, 28);
 const TRAINERS: (usize, usize) = (7, 84);
 const AMBUSHES: (usize, usize) = (8, 76);
@@ -29,6 +31,9 @@ const BERRIES: (usize, usize) = (11, 68);
 const FISHING: (usize, usize) = (12, 88);
 
 const STATS: [&str; 6] = ["hp", "attack", "defense", "special_attack", "special_defense", "speed"];
+
+/// Numbers of variables start here, flags are below.
+const VARIABLES: u32 = 0x4000;
 
 fn round(v: f32) -> Value {
     json!((f64::from(v) * 100.0).round() / 100.0)
@@ -50,10 +55,35 @@ fn spot(e: &[u8], number: usize) -> Option<Map<String, Value>> {
     m.insert("number".into(), json!(number));
     m.insert("position".into(), point(at * METER));
     m.insert("rotation".into(), round((turn.to_degrees() + 360.0) % 360.0));
-    if let Some(flag) = e.u32_at(0x24).ok().filter(|f| *f > 0) {
-        m.insert("event_hides".into(), json!(flag));
+    // Either a flag that hides it, or a variable and the value it needs
+    match e.u32_at(0x24).unwrap_or(0) {
+        0 => {}
+        variable @ VARIABLES.. => _ = (m.insert("variable".into(), json!(variable)), m.insert("value".into(), json!(e.u32_at(0x28).unwrap_or(0)))),
+        flag => _ = m.insert("event_hides".into(), json!(flag)),
     }
     Some(m)
+}
+
+/// Names of the models of an area, by the number that its objects have
+fn objects(d: &[u8]) -> HashMap<u32, String> {
+    let files = package(d).map(|p| p.1).unwrap_or_default();
+    let named = |f: &&[u8]| {
+        let number = package(f)?.1.first()?.u16_at(0).ok()?;
+        let mut parts = Parts::default();
+        gf::collect(f, &mut parts);
+        Some((u32::from(number), parts.models.first()?.name()))
+    };
+    files.iter().filter_map(named).collect()
+}
+
+/// What an object is that one can use, by the name of its model
+fn object_kind(model: &str) -> &'static str {
+    match model {
+        m if m.contains("_board") || m.contains("_sign") => "sign",
+        "com_bm_itemspecial04" => "zygarde_cell",
+        "com_bm_itemspecial03" => "zygarde_core",
+        _ => "object",
+    }
 }
 
 // ------------------------------------------------------------------- wild Pokémon
@@ -172,6 +202,7 @@ fn tables_of(all: &[Vec<&[u8]>], part: usize) -> Vec<(usize, Option<&'static str
 struct Area {
     things: Vec<u8>,
     wild: Vec<u8>,
+    objects: HashMap<u32, String>,
 }
 
 struct Warp {
@@ -213,7 +244,7 @@ pub fn write(c: &Context, scripts: &mut Scripts, texts: &mut Texts, out: &mut Da
     let numbers: BTreeSet<usize> = c.islands.zones.iter().map(|z| z.area).filter(|a| *a != usize::MAX).collect();
     let areas: BTreeMap<usize, Area> = numbers.into_par_iter().map(|a| {
         let get = |what: usize| archive.get(a * islands::PER_AREA + what).into_owned();
-        (a, Area { things: get(islands::THINGS), wild: get(islands::WILD) })
+        (a, Area { things: get(islands::THINGS), wild: get(islands::WILD), objects: objects(&get(islands::OBJECTS)) })
     }).collect();
     let lists: BTreeMap<usize, Vec<Vec<&[u8]>>> = areas.iter().map(|(n, a)| (*n, things(&a.things))).collect();
     let empty = Vec::new();
@@ -241,11 +272,8 @@ pub fn write(c: &Context, scripts: &mut Scripts, texts: &mut Texts, out: &mut Da
         let own = of(zone.area);
         let word = |e: &[u8], at: usize| e.u32_at(at).unwrap_or(0);
         let script = |e: &[u8], at: usize| u16::try_from(word(e, at)).unwrap_or(0);
-        let signs: Vec<Value> = list(own, SIGNS, zone.part).into_iter().enumerate().filter_map(|(i, e)| {
-            let mut v = spot(e, i)?;
-            v.insert("script".into(), scripts.used(script(e, 0x30), z, &format!("sign/{i}")));
-            Some(Value::Object(v))
-        }).collect();
+        // Objects by their number, which what one does with them has as well
+        let models: HashMap<u32, &String> = list(own, OBJECTS, zone.part).into_iter().filter_map(|e| Some((word(e, 0x2C), areas.get(&zone.area)?.objects.get(&word(e, 0x30))?))).collect();
 
         let mut people: Vec<Value> = Vec::new();
         let model = |n: usize| {
@@ -282,14 +310,36 @@ pub fn write(c: &Context, scripts: &mut Scripts, texts: &mut Texts, out: &mut Da
             Some(Value::Object(v))
         }).collect();
 
-        let mut triggers: Vec<Value> = Vec::new();
-        for (kind, name) in [(TRIGGERS, "script"), (FISHING, "fishing"), (BERRIES, "berry_tree"), (AMBUSHES, "ambush")] {
+        let (mut triggers, mut signs): (Vec<Value>, Vec<Value>) = (Vec::new(), Vec::new());
+        for e in list(own, EVENTS, zone.part) {
+            let n = triggers.len();
+            let Some(mut v) = spot(e, n) else { continue };
+            v.insert("kind".into(), json!("event"));
+            v.insert("script".into(), scripts.used(script(e, 0x2C), z, &format!("trigger/{n}")));
+            triggers.push(Value::Object(v));
+        }
+        // Those without a script are only there to be seen.
+        for e in list(own, TRIGGERS, zone.part).into_iter().filter(|e| word(e, 0x30) != 0) {
+            let model = models.get(&word(e, 0x2C));
+            let kind = model.map_or("script", |m| object_kind(m));
+            let (to, name) = if kind == "sign" { (&mut signs, "sign") } else { (&mut triggers, "trigger") };
+            let n = to.len();
+            let Some(mut v) = spot(e, n) else { continue };
+            if kind != "sign" {
+                v.insert("kind".into(), json!(kind));
+            }
+            if let Some(m) = model {
+                v.insert("object".into(), json!(m));
+            }
+            v.insert("script".into(), scripts.used(script(e, 0x30), z, &format!("{name}/{n}")));
+            to.push(Value::Object(v));
+        }
+        for (kind, name) in [(FISHING, "fishing"), (BERRIES, "berry_tree"), (AMBUSHES, "ambush")] {
             for e in list(own, kind, zone.part) {
                 let n = triggers.len();
                 let Some(mut v) = spot(e, n) else { continue };
                 v.insert("kind".into(), json!(name));
                 match name {
-                    "script" => _ = v.insert("script".into(), scripts.used(script(e, 0x30), z, &format!("trigger/{n}"))),
                     "berry_tree" => {
                         // How many there are, then the berries, the usual ones first
                         let mut seen = HashSet::new();
@@ -577,6 +627,15 @@ mod tests {
         other[1] = 9;
         assert_eq!(wild(&[&[0u8; 4][..], &t, &other].concat(), "water").iter().map(|a| a["time"].clone()).collect::<Vec<_>>(), [json!("day"), json!("night")]);
         assert!(wild(&[0; 4 + 2 * TABLE], "grass").is_empty());
+    }
+
+    #[test]
+    fn things_wait_for_a_flag_or_a_variable() {
+        let entry = |number: u32| [0u32, 100f32.to_bits(), 0, 0, 0, 0, 0, 1f32.to_bits(), 0, number, 3].iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<u8>>();
+        let (flag, variable) = (spot(&entry(608), 0).unwrap(), spot(&entry(16689), 1).unwrap());
+        assert_eq!((&flag["position"], &flag["event_hides"], flag.contains_key("variable")), (&json!([1.0, 0.0, 0.0]), &json!(608), false));
+        assert_eq!((&variable["variable"], &variable["value"], variable.contains_key("event_hides")), (&json!(16689), &json!(3), false));
+        assert_eq!(["com_bm_boardtoku", "f0201h0401_bm_sign01", "com_bm_itemspecial04", "com_bm_tv01"].map(object_kind), ["sign", "sign", "zygarde_cell", "object"]);
     }
 
     #[test]

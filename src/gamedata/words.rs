@@ -52,7 +52,7 @@ const FIELDS: &[(&str, &str)] = &[
     ("music_number", "Nummer der Musik"), ("natural_gift_power", "Stärke von Beerenkräfte"), ("natural_gift_type", "Typ von Beerenkräfte"), ("nature", "Wesen"), ("needs_flag", "Braucht Schalter"), ("needs_flash", "Braucht Blitz"),
     ("needs_itemfinder", "Nur mit Itemsucher"), ("needs_national_dex", "Braucht Nationaldex"), ("needs_objects", "Braucht Objekte"),
     ("needs_scenario", "Braucht Ereignis"), ("nickname", "Spitzname"), ("night", "Nacht"), ("note", "Hinweis"), ("number", "Nummer"),
-    ("offers", "Angebot"), ("offset", "Versatz"), ("on_rail", "Auf einer Linie statt im Raster"), ("one_of", "Eines davon"), ("only_if_event", "Nur bei Ereignis"),
+    ("object", "Objekt"), ("offers", "Angebot"), ("offset", "Versatz"), ("on_rail", "Auf einer Linie statt im Raster"), ("one_of", "Eines davon"), ("only_if_event", "Nur bei Ereignis"),
     ("original_trainer", "Originaltrainer"), ("outbreak_weight", "Gewichtung bei Massenausbruch"), ("own_z_move", "Eigene Z-Attacke"), ("paldea", "Paldea-Pokédex"),
     ("parameter", "Parameter"), ("part", "Teil"), ("part_of", "Teil von"), ("party", "Team"), ("party_choices", "Auswahl für das Team"), ("passable_tiles", "Begehbare Kacheln"),
     ("people", "Personen"), ("perfect_ivs", "Perfekte DV"), ("person", "Person"), ("picture", "Bild"), ("pictures", "Bilder"), ("place", "Ort"),
@@ -170,7 +170,7 @@ const VALUES: &[(&str, &str)] = &[
     ("second_after", "zweiter Trainer: nach dem Kampf"), ("second_beaten", "zweiter Trainer: bei Niederlage"),
     ("second_before", "zweiter Trainer: vor dem Kampf"), ("second_needs_two_pokemon", "zweiter Trainer: man hat nur ein Pokémon"),
     ("second_rematch", "zweiter Trainer: Revanche"), ("secret_base", "Geheimbasis"), ("seen", "beim Entdecken"), ("selected", "ausgewähltes Ziel"),
-    ("selected_foe", "gewählter Gegner"), ("shade", "schattig"), ("shield", "Schild"), ("side_quest", "Nebenmission"), ("single", "Einzelkampf"),
+    ("selected_foe", "gewählter Gegner"), ("shade", "schattig"), ("shield", "Schild"), ("side_quest", "Nebenmission"), ("sign", "Schild"), ("single", "Einzelkampf"),
     ("sinnoh", "Sinnoh"), ("sleep", "Schlaf"), ("slow", "langsam"), ("snatch", "Übernahme"), ("snow", "Schnee"), ("sound", "Laut"), ("south", "Süden"),
     ("sp_camera_wall", "Grenze der Kamera"), ("sp_naminori_in", "Fläche zum Surfen"), ("sp_naminori_wall", "Grenze beim Surfen"),
     ("sp_oshikaeshi_wall", "Wand, die zurückschiebt"), ("special", "speziell"), ("special_attack", "Spezial-Angriff"),
@@ -187,7 +187,7 @@ const VALUES: &[(&str, &str)] = &[
     ("wasteland", "Ödland"), ("water", "Wasser"), ("water_1", "Wasser 1"), ("water_2", "Wasser 2"), ("water_3", "Wasser 3"),
     ("waterfall", "Wasserfall"), ("waza", "Attacke"), ("weak", "schwach"), ("west", "Westen"), ("whirlpool", "Strudel"), ("white", "weiß"),
     ("wild_zone", "Wildsektor"), ("wind", "Wind"), ("winter", "Winter"), ("wisp", "Irrlicht"), ("world", "offene Welt"), ("yellow", "gelb"),
-    ("yellow_flowers", "gelbe Blumen"), ("z_crystals", "Z-Kristalle"),
+    ("yellow_flowers", "gelbe Blumen"), ("z_crystals", "Z-Kristalle"), ("zygarde_cell", "Zygarde-Zelle"), ("zygarde_core", "Zygarde-Kern"),
 ];
 
 fn find(list: &[(&'static str, &'static str)], key: &str) -> Option<&'static str> {
