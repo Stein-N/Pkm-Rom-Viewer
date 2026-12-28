@@ -213,6 +213,19 @@ fn is_id(s: &str) -> bool {
     })
 }
 
+/// Maps with the people, signs and so on that use a text or script
+pub type Users = Vec<(String, String)>;
+
+pub fn used_by(users: &Users) -> Value {
+    users.iter().filter(|u| !u.0.is_empty()).map(|(map, who)| json!({"map": map, "by": who})).collect()
+}
+
+/// "Alabastia · person/2", or the address for what nobody uses directly
+pub fn title(users: &Users, address: String, out: &Dataset) -> String {
+    let Some((map, who)) = users.first().filter(|u| !u.0.is_empty()) else { return address };
+    format!("{} · {who}", out.get(map).map_or(map.as_str(), |m| m.name.as_str()))
+}
+
 /// The grid of a map with its legend, reduced to the signs in use
 pub fn grid(rows: Vec<String>) -> Value {
     let used: HashSet<char> = rows.iter().flat_map(|r| r.chars()).collect();

@@ -16,14 +16,16 @@ const TILES: usize = 1024;
 const COLUMNS: usize = 16;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
-struct Tileset {
+pub struct Tileset {
     packed: bool,
     second: bool,
+    /// What the blocks are: grass, water, doors
+    pub attributes: usize,
     tiles: usize,
     palettes: usize,
     blocks: usize,
     /// FireRed and LeafGreen give the first tileset more room.
-    wide: bool,
+    pub wide: bool,
 }
 
 impl Tileset {
@@ -41,21 +43,23 @@ impl Tileset {
         }
         let (tiles, palettes, blocks) = (place(1)?, place(2)?, place(3)?);
         let fits = flags[0] == 0 || rom.packed(tiles).is_some();
-        fits.then_some(Self { packed: flags[0] == 1, second: flags[1] == 1, tiles, palettes, blocks, wide: last % 2 != 0 || last == 0 })
+        let wide = last % 2 != 0 || last == 0;
+        let attributes = place(if wide { 5 } else { 4 }).unwrap_or(rom.data.len());
+        fits.then_some(Self { packed: flags[0] == 1, second: flags[1] == 1, tiles, palettes, blocks, attributes, wide })
     }
 
     /// Tiles and palettes that belong to the first tileset; there are as many
     /// blocks as tiles.
-    fn share(self) -> (usize, usize) {
+    pub fn share(self) -> (usize, usize) {
         if self.wide { (640, 7) } else { (512, 6) }
     }
 }
 
 #[derive(Clone, Debug)]
-struct Layout {
-    size: (usize, usize),
-    blocks: usize,
-    sets: [Tileset; 2],
+pub struct Layout {
+    pub size: (usize, usize),
+    pub blocks: usize,
+    pub sets: [Tileset; 2],
 }
 
 impl Layout {
@@ -110,20 +114,24 @@ impl Look {
 }
 
 /// What the header of a map says
-struct Header {
+pub struct Header {
+    pub at: usize,
     /// Number of the layout, from 1
-    layout: usize,
+    pub layout: usize,
     section: u8,
-    kind: u8,
+    pub kind: u8,
     /// Floor in FireRed and LeafGreen
     floor: i8,
 }
 
 pub struct Atlas {
-    layouts: Vec<Option<Layout>>,
+    pub layouts: Vec<Option<Layout>>,
     /// Tilesets with one they are used together with
-    sets: Vec<[Tileset; 2]>,
-    maps: Vec<Header>,
+    pub sets: Vec<[Tileset; 2]>,
+    /// In the order of the cartridge, all groups in a row
+    pub maps: Vec<Header>,
+    /// The list with the addresses of the maps
+    pub table: usize,
     names: BTreeMap<u8, String>,
 }
 
@@ -154,14 +162,12 @@ impl Atlas {
             let own = rom.data.u32_at(table + 4 * layout.checked_sub(1)?).ok()?;
             let events = d.u32_at(4).ok()?;
             let valid = a % 4 == 0 && layout <= count && own != 0 && d.u32_at(0).ok()? == own && (events == 0 || rom.place(events).is_some());
-            valid.then(|| Header { layout, section: d[20], kind: d[23], floor: if found_wide(&layouts) { d[26] as i8 } else { 0 } })
+            valid.then(|| Header { at: a, layout, section: d[20], kind: d[23], floor: if found_wide(&layouts) { d[26] as i8 } else { 0 } })
         };
         let headers: HashSet<usize> = (0x40..rom.words()).map(|i| 4 * i).filter(|a| header(*a).is_some()).collect();
         let lists = rom.tables(1, 20, |i, _| rom.place(rom.word(i)).is_some_and(|a| headers.contains(&a)));
-        let maps: Vec<Header> = match lists.iter().max_by_key(|t| t.1) {
-            Some(&(list, count)) => (0..count).filter_map(|k| header(rom.follow(list + 4 * k).ok()?)).collect(),
-            None => Vec::new(),
-        };
+        let &(list, count) = lists.iter().max_by_key(|t| t.1).unwrap_or(&(0, 0));
+        let maps: Vec<Header> = (0..count).filter_map(|k| header(rom.follow(list + 4 * k).ok()?)).collect();
         let mut sets: Vec<[Tileset; 2]> = Vec::new();
         for l in layouts.iter().flatten() {
             // The first set stands for itself.
@@ -173,7 +179,7 @@ impl Atlas {
         }
         sets.sort_by_key(|s| (s[1].second, s[1].tiles));
         let names = names(rom, &maps);
-        Ok(Self { layouts, sets, maps, names })
+        Ok(Self { layouts, sets, maps, table: list, names })
     }
 
     fn place(&self, m: &Header) -> String {
@@ -181,6 +187,16 @@ impl Atlas {
             Some(n) if !n.is_empty() => n.clone(),
             // Rooms that can be anywhere, such as those for exchanging Pokémon
             _ => "Besonderer Ort".into(),
+        }
+    }
+
+    /// Place and floor
+    pub fn name(&self, m: &Header) -> String {
+        match m.floor {
+            0 => self.place(m),
+            127 => format!("{} Dach", self.place(m)),
+            f if f < 0 => format!("{} B{}F", self.place(m), -(f as i32)),
+            f => format!("{} {f}F", self.place(m)),
         }
     }
 
@@ -193,12 +209,7 @@ impl Atlas {
             8 | 9 => "Karten · Innenräume",
             _ => "Karten",
         };
-        let base = |m: &Header| match m.floor {
-            0 => self.place(m),
-            127 => format!("{} Dach", self.place(m)),
-            f if f < 0 => format!("{} B{}F", self.place(m), -(f as i32)),
-            f => format!("{} {f}F", self.place(m)),
-        };
+        let base = |m: &Header| self.name(m);
         // Each layout belongs to the first map that uses it.
         let mut listed = HashSet::new();
         let first: Vec<&Header> = self.maps.iter().filter(|m| listed.insert(m.layout)).collect();
@@ -323,7 +334,7 @@ mod tests {
         r.data[0x222..0x224].copy_from_slice(&[0, 0x7C]);
         let l = Layout::read(&r, 0x100).unwrap();
         assert!(!l.sets[0].wide && l.sets[0] == l.sets[1]);
-        let atlas = Atlas { layouts: vec![Some(l), None], sets: Vec::new(), maps: Vec::new(), names: BTreeMap::new() };
+        let atlas = Atlas { layouts: vec![Some(l), None], sets: Vec::new(), maps: Vec::new(), table: 0, names: BTreeMap::new() };
         let t = &atlas.draw(&r, 0).unwrap()[0];
         assert_eq!((t.width, t.height), (32, 16));
         let at = |x: usize| &t.rgba[4 * x..4 * x + 4];
@@ -346,7 +357,7 @@ mod tests {
             let t = super::text::tests::encode(if i == 3 { "ROUTE A" } else { "TOWN" });
             r.data[0x400 + 8 * i..][..t.len()].copy_from_slice(&t);
         }
-        let header = |section| Header { layout: 1, section, kind: 3, floor: 0 };
+        let header = |section| Header { at: 0, layout: 1, section, kind: 3, floor: 0 };
         let names = names(&r, &[header(0), header(69)]);
         assert_eq!((names.len(), names[&3].as_str(), names[&69].as_str()), (70, "Route A", "Town"));
     }
