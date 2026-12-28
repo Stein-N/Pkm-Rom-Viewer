@@ -93,6 +93,8 @@ impl Combiner {
     /// they only add light or shade, and their mean color where they are what one sees.
     fn eval(&self, textures: [Option<[f32; 4]>; 3]) -> [f32; 4] {
         let (mut previous, mut buffer, mut next) = ([0.0; 4], self.buffer, self.buffer);
+        // Nothing but reflections
+        let crystal = textures.iter().all(Option::is_none);
         for (i, s) in self.stages.iter().enumerate() {
             // Value that leaves the result of input `k` unchanged.
             let neutral = |mode: u32, k: usize| match mode {
@@ -142,7 +144,9 @@ impl Combiner {
                     0 => vertex(s.mode >> 16 & 15, k),
                     _ => c[[3, 0, 1, 2][op as usize >> 1]],
                 };
-                if op & 1 != 0 { 1.0 - v } else { v }
+                // A crystal is as solid as the part without rim light.
+                let solid = crystal && s.source >> (16 + 4 * k) & 15 == 0;
+                if op & 1 != 0 && !solid { 1.0 - v } else { v }
             });
             let mix = |mode: u32, x: f32, y: f32, z: f32| match mode {
                 0 => x,
@@ -182,6 +186,11 @@ impl Combiner {
             }
         }
         previous
+    }
+
+    /// Color of a material without a picture of its own
+    pub fn flat(&self) -> [f32; 4] {
+        self.eval([None; 3])
     }
 
     /// Bakes the material in the texture space of unit `main`. Units without

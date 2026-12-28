@@ -394,6 +394,11 @@ impl Bch {
             let unit = |i: usize| images[i].as_ref().map(|image| Unit { image, wrap: wraps[i], uv: uvs[i] });
             baked = combiner.bake(&[unit(0), unit(1), unit(2)], i, look.tile);
         }
+        // Nothing but a reflection: one color for all of it
+        if main.is_none() && around.iter().any(Option::is_some) {
+            let color = combiner.flat().map(|c| (c * 255.0 + 0.5) as u8);
+            baked = Some(Texture { name: format!("{}_color", m.name), width: 1, height: 1, rgba: color.to_vec(), format: "RGBA8".into(), ..Default::default() });
+        }
         // Light that is added to what lies behind: black adds nothing.
         if blends && blend >> 20 & 15 == 1 {
             // Such a layer is as bright as the part of white light that it gives back.
