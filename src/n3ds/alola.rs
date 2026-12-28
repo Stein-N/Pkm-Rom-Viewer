@@ -397,7 +397,7 @@ fn picture_label(name: &str, names: &Names) -> Option<(String, String)> {
     let rest: Vec<&str> = words.collect();
     if group == "Pokémon-Bilder" {
         // Form and sex, then normal or rare colors
-        let form = rest.first()?;
+        let form = rest.first().copied().unwrap_or("");
         let (number, sex) = form.split_at(form.len().saturating_sub(1));
         let form = number.parse().ok().filter(|n| *n > 0).map_or(String::new(), |n| format!(" · {}", names.form(id, n).unwrap_or_else(|| format!("Form {}", n + 1))));
         let sex = if sex == "f" { " · Weiblich" } else { "" };

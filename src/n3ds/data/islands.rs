@@ -114,7 +114,8 @@ impl World {
         let away = |t: &[Vec2; 3]| {
             let side = |a: Vec2, b: Vec2| (b - a).perp_dot(p - a);
             let s = [side(t[0], t[1]), side(t[1], t[2]), side(t[2], t[0])];
-            if s.iter().all(|v| *v >= 0.0) || s.iter().all(|v| *v <= 0.0) {
+            // One without any area has nothing inside.
+            if s.iter().any(|v| *v != 0.0) && (s.iter().all(|v| *v >= 0.0) || s.iter().all(|v| *v <= 0.0)) {
                 return 0.0;
             }
             let edge = |a: Vec2, b: Vec2| {

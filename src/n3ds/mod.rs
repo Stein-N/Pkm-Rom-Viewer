@@ -1,7 +1,8 @@
 pub mod alola;
 pub mod alola_world;
 pub mod bch;
-pub mod clim;
+mod chinese;
+mod clim;
 pub mod combiner;
 pub mod data;
 pub mod gallery;

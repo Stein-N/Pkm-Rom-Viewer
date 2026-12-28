@@ -442,6 +442,13 @@ pub fn gifts(small: &[Members], texts: &Texts, index: &Index, out: &mut Dataset)
             m.insert("egg".into(), json!(true));
         }
         m.insert("item".into(), item_id(word(e, 8)));
+        // Without a number any of them may come.
+        if e[6] <= 2 {
+            m.insert("ability".into(), index.ability(word(e, 0) as usize, e[2] as usize, e[6] + 1));
+        }
+        if e[7] < 25 {
+            m.insert("nature".into(), json!(format!("nature/{}", e[7])));
+        }
         values(&e[14..20], &mut m);
         add(out, format!("gift/{i}"), index, word(e, 0) as usize, m);
     }
@@ -468,6 +475,9 @@ pub fn gifts(small: &[Members], texts: &Texts, index: &Index, out: &mut Dataset)
         values(&e[6..12], &mut m);
         m.insert("nickname".into(), line(word(e, 2)));
         m.insert("original_trainer".into(), line(word(e, 24)));
+        m.insert("ability".into(), index.ability(word(e, 0) as usize, e[4] as usize, e[12] + 1));
+        m.insert("nature".into(), json!(format!("nature/{}", e[13])));
+        m.insert("gender".into(), json!(["male", "female"].get(e[14] as usize)));
         m.insert("trainer_id".into(), json!(e.u32_at(16).unwrap_or(0)));
         m.insert("item".into(), item_id(word(e, 20)));
         m.insert("wants".into(), pokemon_id(word(e, 44) as usize));
