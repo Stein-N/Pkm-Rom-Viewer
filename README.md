@@ -666,7 +666,8 @@ Woher die Daten kommen:
 - `map/paldea`, `map/kitakami` und `map/blueberry` sind die offenen Welten. Ihre Gebiete sind eigene Karten
   mit `part_of`. Räume heißen wie im Spiel, etwa `map/a_t01_i01`. Karten mit `map/scene.…` sind Szenen, zu
   denen das Spiel keinen Ort nennt.
-- Neue Listen: `items`, `pokemon` (feste Plätze), `raid_dens`, `fly_points`. `warps` haben `to_position`, bei
+- Neue Listen: `items`, `pokemon` (feste Plätze), `raid_dens`, `fly_points`. `position` ist leer, wenn das
+  Spiel für einen Flugpunkt keinen Ort nennt. Kollisionsformen am Ursprung haben ihren Ort schon in den Punkten. `warps` haben `to_position`, bei
   Läden ohne Innenraum `shop`. `talks` sind Texte mit Bedingung. `scene` ist die Szenendatei.
 - Texte: `text/<Ordner>/<Datei>/<Name>`. `{GENDER:er|sie}` sind Fassungen für männliche und weibliche
   Spielfiguren, `{COUNT:1:|n}` für Einzahl und Mehrzahl, `{EDITION:…|…}` für Karmesin und Purpur.
