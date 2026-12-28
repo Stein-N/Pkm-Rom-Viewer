@@ -96,7 +96,7 @@ impl SoundView {
         let width = (rect.width() - 80.0).clamp(280.0, 900.0);
         let area = egui::Rect::from_center_size(rect.center(), vec2(width, 330.0));
         ui.scope_builder(egui::UiBuilder::new().max_rect(area), |ui| {
-            ui.label(egui::RichText::new(&self.name).size(24.0).strong());
+            ui.label(egui::RichText::new(&self.name).font(theme::bold(24.0)).color(egui::Color32::WHITE));
             ui.label(theme::muted(format!("{} · {facts}", self.detail)));
             ui.add_space(14.0);
             let (wave, resp) = ui.allocate_exact_size(vec2(width, 150.0), Sense::click_and_drag());
@@ -124,7 +124,7 @@ impl SoundView {
                     }
                 }
                 ui.separator();
-                if ui.button("Als WAV speichern").clicked() {
+                if ui.add(theme::primary("Als WAV speichern")).clicked() {
                     output = self.save();
                 }
             });

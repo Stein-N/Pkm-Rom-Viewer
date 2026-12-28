@@ -3,6 +3,15 @@
 use crate::bytes::Bytes;
 use anyhow::{Result, bail};
 
+/// The fonts of the games have signs in places of their own.
+fn plain(c: char) -> char {
+    match c {
+        '\u{E08E}' | '\u{246D}' => '♂',
+        '\u{E08F}' | '\u{246E}' => '♀',
+        c => c,
+    }
+}
+
 pub fn lines(d: &[u8]) -> Result<Vec<String>> {
     let (sections, count) = (d.u16_at(0)?, d.u16_at(2)? as usize);
     if sections == 0 || sections > 16 || count == 0 {
@@ -22,7 +31,7 @@ pub fn lines(d: &[u8]) -> Result<Vec<String>> {
                 k = k.rotate_left(3);
             }
             let end = units.iter().position(|&u| u == 0 || u == 0xFFFF).unwrap_or(len);
-            Ok(String::from_utf16_lossy(&units[..end]))
+            Ok(String::from_utf16_lossy(&units[..end]).chars().map(plain).collect())
         })
         .collect()
 }

@@ -81,6 +81,27 @@ impl Rom {
     }
 }
 
+/// Product code, or title id if the contents are encrypted, and whether the
+/// file can be read.
+pub fn identify(path: &Path) -> (String, bool) {
+    let read = || -> Result<(String, bool)> {
+        let file = File::open(path)?;
+        // SAFETY: read-only mapping of a ROM the viewer never writes to.
+        let map = unsafe { Mmap::map(&file)? };
+        let d: &[u8] = &map;
+        match ncch_offset(d) {
+            Ok(base) => Ok((d.fixed_str(base + 0x150, 16)?, d.u8_at(base + 0x188 + 7)? & 4 != 0)),
+            // The list of contents of a CIA is readable in any case.
+            Err(_) => {
+                let [certificates, ticket] = [d.u32_at(8)?, d.u32_at(12)?].map(|n| (n as usize).next_multiple_of(64));
+                let id = d.sub(0x2040 + certificates + ticket + 0x18C, 8)?;
+                Ok((id.iter().map(|b| format!("{b:02X}")).collect(), false))
+            }
+        }
+    };
+    read().unwrap_or_default()
+}
+
 /// Position of the main program partition.
 fn ncch_offset(d: &[u8]) -> Result<usize> {
     if d.get(0x100..0x104) == Some(b"NCCH") {

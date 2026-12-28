@@ -72,7 +72,7 @@ impl Current {
 
     fn autoplay(&mut self) {
         let clips = &self.data.clips;
-        let wanted = ["defaultwait01_loop", "battlewait01_loop", "defaultidle01", "wait01_loop"];
+        let wanted = ["defaultwait01_loop", "battlewait01_loop", "defaultidle01", "wait01_loop", "ba10_waitA01", "wait_f", "wait_b"];
         if let Some(i) = wanted.iter().find_map(|w| clips.iter().position(|c| c.name.contains(w))) {
             self.active.insert(clips[i].kind, i);
         }
@@ -136,7 +136,7 @@ impl ModelView {
     pub fn show_side(&mut self, ui: &mut Ui) -> Option<Action> {
         let c = self.current.as_mut()?;
         let mut action = None;
-        ui.label(egui::RichText::new(&c.name).size(17.0).strong());
+        ui.label(theme::title(c.name.clone()));
         if c.data.variants.len() > 1 {
             let mut v = c.variant;
             let opts: Vec<_> = c.data.variants.iter().cloned().enumerate().collect();
@@ -144,7 +144,7 @@ impl ModelView {
                 action = Some(Action::Variant(v));
             }
         }
-        let export = egui::Button::new("Als GLB exportieren (Godot)").min_size(vec2(ui.available_width(), 30.0));
+        let export = theme::primary("Als GLB exportieren (Godot)").min_size(vec2(ui.available_width(), 30.0));
         let hint = "Eine Datei mit Modell, Skelett, Texturen und allen Animationen";
         if ui.add(export).on_hover_text(hint).clicked() {
             let look = c.data.variants.get(c.variant).filter(|_| c.variant > 0);

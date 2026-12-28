@@ -8,7 +8,7 @@ use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 
 pub const NAME: &str = "PkmViewer";
-pub const SYSTEMS: [&str; 4] = ["nds", "3ds", "switch", "mobile"];
+pub const SYSTEMS: [&str; 6] = ["gb", "gba", "nds", "3ds", "switch", "mobile"];
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Folders {
@@ -77,11 +77,7 @@ impl Folders {
     }
 
     pub fn load(settings: &Path) -> Stored {
-        let read = || -> Option<PathBuf> {
-            let v: Value = serde_json::from_slice(&fs::read(settings).ok()?).ok()?;
-            Some(v["folder"].as_str()?.into())
-        };
-        match read() {
+        match read(settings, "folder").as_str().map(PathBuf::from) {
             None => Stored::Nothing,
             Some(root) if root.is_dir() => Stored::Found(Self { root }),
             Some(root) => Stored::Missing(root),
@@ -89,12 +85,26 @@ impl Folders {
     }
 
     pub fn remember(&self, settings: &Path) -> Result<()> {
-        let write = || {
-            fs::create_dir_all(settings.parent().unwrap_or(settings))?;
-            fs::write(settings, json!({"folder": self.root.to_string_lossy()}).to_string())
-        };
-        write().with_context(|| format!("{} lässt sich nicht speichern", settings.display()))
+        write(settings, "folder", self.root.to_string_lossy().into())
     }
+}
+
+/// One of the settings, `Null` if it was never changed
+pub fn read(settings: &Path, name: &str) -> Value {
+    let all = fs::read(settings).ok().and_then(|d| serde_json::from_slice::<Value>(&d).ok());
+    all.and_then(|v| v.get(name).cloned()).unwrap_or_default()
+}
+
+/// Changes one of the settings and leaves the others alone.
+pub fn write(settings: &Path, name: &str, value: Value) -> Result<()> {
+    let old = fs::read(settings).ok().and_then(|d| serde_json::from_slice::<Value>(&d).ok());
+    let mut all = old.filter(Value::is_object).unwrap_or_else(|| json!({}));
+    all[name] = value;
+    let save = || {
+        fs::create_dir_all(settings.parent().unwrap_or(settings))?;
+        fs::write(settings, all.to_string())
+    };
+    save().with_context(|| format!("{} lässt sich nicht speichern", settings.display()))
 }
 
 /// File in the user's profile that remembers the choice
@@ -156,10 +166,15 @@ mod tests {
         let f = Folders::at(&dir);
         f.create().unwrap();
         fs::write(f.games().join("nds/a.nds"), "rom").unwrap();
-        for d in ["Games/nds", "Games/3ds", "Games/switch", "Games/mobile", "Export"] {
+        for d in ["Games/gb", "Games/gba", "Games/nds", "Games/3ds", "Games/switch", "Games/mobile", "Export"] {
             assert!(dir.join("PkmViewer").join(d).is_dir(), "{d}");
         }
         f.remember(&settings).unwrap();
+        assert_eq!(Folders::load(&settings), Stored::Found(f.clone()));
+        // Other settings do not get in the way.
+        write(&settings, "text", json!(1.15)).unwrap();
+        f.remember(&settings).unwrap();
+        assert_eq!((read(&settings, "text"), read(&settings, "x")), (json!(1.15), Value::Null));
         assert_eq!(Folders::load(&settings), Stored::Found(f.clone()));
         // Choosing the folder itself does not nest another one, and nothing is lost.
         assert_eq!(Folders::at(&f.root), f);

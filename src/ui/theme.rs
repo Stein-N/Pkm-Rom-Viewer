@@ -2,21 +2,57 @@
 
 use eframe::egui::{self, Color32, CornerRadius, Margin, Stroke, StrokeKind, Ui, vec2};
 
-pub const BG: Color32 = Color32::from_rgb(0x0E, 0x10, 0x15);
-pub const PANEL: Color32 = Color32::from_rgb(0x14, 0x17, 0x1F);
-pub const CARD: Color32 = Color32::from_rgb(0x1C, 0x20, 0x2B);
-pub const HOVER: Color32 = Color32::from_rgb(0x26, 0x2B, 0x39);
-pub const LINE: Color32 = Color32::from_rgb(0x26, 0x2A, 0x36);
-pub const TEXT: Color32 = Color32::from_rgb(0xDD, 0xE1, 0xEA);
-pub const MUTED: Color32 = Color32::from_rgb(0x8A, 0x92, 0xA6);
-pub const ACCENT: Color32 = Color32::from_rgb(0x6C, 0x8C, 0xFF);
-pub const ACCENT_DIM: Color32 = Color32::from_rgb(0x2B, 0x36, 0x62);
-pub const ERROR: Color32 = Color32::from_rgb(0xFF, 0x7A, 0x7A);
+// Neutral grays with the red of the Poké Ball for what is chosen or matters
+// most. Problems are amber, so that they differ from it.
+pub const BG: Color32 = Color32::from_rgb(0x12, 0x13, 0x16);
+pub const PANEL: Color32 = Color32::from_rgb(0x1A, 0x1B, 0x1F);
+pub const CARD: Color32 = Color32::from_rgb(0x24, 0x25, 0x2B);
+pub const HOVER: Color32 = Color32::from_rgb(0x2F, 0x31, 0x38);
+pub const LINE: Color32 = Color32::from_rgb(0x2E, 0x2F, 0x36);
+pub const TEXT: Color32 = Color32::from_rgb(0xE6, 0xE6, 0xEA);
+pub const MUTED: Color32 = Color32::from_rgb(0x9C, 0x9D, 0xA8);
+/// Lines and marks
+pub const ACCENT: Color32 = Color32::from_rgb(0xF0, 0x52, 0x5C);
+/// Main buttons, dark enough for white text
+pub const ACCENT_FILL: Color32 = Color32::from_rgb(0xCF, 0x2A, 0x38);
+/// Background of what is selected
+pub const ACCENT_DIM: Color32 = Color32::from_rgb(0x55, 0x26, 0x2D);
+pub const ERROR: Color32 = Color32::from_rgb(0xFF, 0xB8, 0x5C);
 
-pub const RADIUS: CornerRadius = CornerRadius::same(7);
+pub const RADIUS: CornerRadius = CornerRadius::same(6);
+
+/// Bold letters for headings
+pub fn bold(size: f32) -> egui::FontId {
+    egui::FontId::new(size, egui::FontFamily::Name("bold".into()))
+}
+
+/// The font of Windows, or what egui brings along where it is missing
+fn fonts() -> egui::FontDefinitions {
+    let mut fonts = egui::FontDefinitions::default();
+    let mut default = fonts.families.get(&egui::FontFamily::Proportional).cloned().unwrap_or_default();
+    let folder = std::env::var_os("SystemRoot").map(|r| std::path::PathBuf::from(r).join("Fonts"));
+    let mut load = |file: &str| {
+        let data = folder.as_ref().and_then(|f| std::fs::read(f.join(file)).ok())?;
+        fonts.font_data.insert(file.to_owned(), std::sync::Arc::new(egui::FontData::from_owned(data)));
+        Some(file.to_owned())
+    };
+    // Signs such as those for male and female
+    default.extend(load("seguisym.ttf"));
+    let mut families = Vec::new();
+    let mut add = |family: egui::FontFamily, file: &str| {
+        let mut list = default.clone();
+        list.splice(0..0, load(file));
+        families.push((family, list));
+    };
+    add(egui::FontFamily::Proportional, "segoeui.ttf");
+    add(egui::FontFamily::Name("bold".into()), "seguisb.ttf");
+    fonts.families.extend(families);
+    fonts
+}
 
 pub fn apply(ctx: &egui::Context) {
     ctx.set_theme(egui::Theme::Dark);
+    ctx.set_fonts(fonts());
     ctx.all_styles_mut(|s| {
         s.spacing.item_spacing = vec2(8.0, 6.0);
         s.spacing.button_padding = vec2(10.0, 5.0);
@@ -66,7 +102,7 @@ pub fn card() -> egui::Frame {
 /// Floating toolbar on top of the viewport.
 pub fn overlay() -> egui::Frame {
     egui::Frame::new()
-        .fill(Color32::from_rgba_unmultiplied(0x14, 0x17, 0x1F, 0xE6))
+        .fill(Color32::from_rgba_unmultiplied(0x1A, 0x1B, 0x1F, 0xEC))
         .stroke(Stroke::new(1.0, LINE))
         .corner_radius(CornerRadius::same(10))
         .inner_margin(Margin::symmetric(10, 7))
@@ -77,7 +113,19 @@ pub fn muted(text: impl Into<String>) -> egui::RichText {
 }
 
 pub fn heading(text: impl Into<String>) -> egui::RichText {
-    egui::RichText::new(text).size(11.0).strong().color(MUTED)
+    egui::RichText::new(text).font(bold(11.0)).color(MUTED)
+}
+
+/// Name of what is shown, on top of a panel or window
+pub fn title(text: impl Into<String>) -> egui::RichText {
+    egui::RichText::new(text).font(bold(17.0)).color(Color32::WHITE)
+}
+
+/// The button for what one most likely came for
+pub fn primary(text: impl Into<String>) -> egui::Button<'static> {
+    let text = egui::RichText::new(text).font(bold(13.5)).color(Color32::WHITE);
+    // Wide buttons would put the text at the left.
+    egui::Button::new((egui::Atom::grow(), text, egui::Atom::grow())).gap(0.0).fill(ACCENT_FILL)
 }
 
 /// Equal-width segmented control. Returns true when the value changed.
@@ -96,7 +144,11 @@ pub fn segmented<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, options: &[(T,
         }
         let on = *v == *value;
         if on || resp.hovered() {
-            ui.painter().rect_filled(r, CornerRadius::same(5), if on { ACCENT_DIM } else { CARD });
+            ui.painter().rect_filled(r, CornerRadius::same(5), if on { HOVER } else { CARD });
+        }
+        if on {
+            let line = egui::Rect::from_center_size(r.center_bottom() - vec2(0.0, 1.0), vec2((r.width() - 16.0).min(36.0), 2.0));
+            ui.painter().rect_filled(line, 1.0, ACCENT);
         }
         let color = if on { Color32::WHITE } else { MUTED };
         ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, label, egui::FontId::proportional(12.5), color);
@@ -120,7 +172,7 @@ pub fn play_button(ui: &mut Ui, playing: bool, size: egui::Vec2) -> egui::Respon
     let (rect, resp) = ui.allocate_exact_size(size, egui::Sense::click());
     let label = if playing { "Pause" } else { "Abspielen" };
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
-    let fill = if resp.hovered() { ACCENT.gamma_multiply(0.7) } else { ACCENT_DIM };
+    let fill = if resp.hovered() { ACCENT } else { ACCENT_FILL };
     ui.painter().rect_filled(rect, RADIUS, fill);
     let (c, r) = (rect.center(), rect.height() * 0.24);
     if playing {
@@ -189,6 +241,10 @@ pub fn row(ui: &mut Ui, selected: bool, label: &str, detail: &str, indent: f32) 
     resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::ListBoxOption, true, selected, label));
     if selected || resp.hovered() {
         ui.painter().rect_filled(rect, CornerRadius::same(5), if selected { ACCENT_DIM } else { CARD });
+    }
+    if selected {
+        let mark = egui::Rect::from_min_size(rect.min + vec2(0.0, 5.0), vec2(3.0, rect.height() - 10.0));
+        ui.painter().rect_filled(mark, 1.5, ACCENT);
     }
     let font = egui::FontId::proportional(13.0);
     let mut right = rect.right() - 8.0;

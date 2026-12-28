@@ -1,0 +1,374 @@
+//! Picture of a map with everything that is on it: people, warps, signs, items,
+//! triggers and where one can walk.
+
+use super::data_view::{Go, spoken};
+use super::pictures::Pictures;
+use super::{Pan, floating, theme};
+use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
+use pkm_rom_viewer::gamedata::{Dataset, Record, field};
+use pkm_rom_viewer::library::Source;
+use serde_json::Value;
+use std::sync::Arc;
+
+/// Fields of a map that hold things with a position, their German names and
+/// colors, from bottom to top
+const LAYERS: [(&str, &str, Color32); 6] = [
+    ("triggers", "Auslöser", Color32::from_rgb(0xB9, 0x7A, 0xF0)),
+    ("warps", "Warps", Color32::from_rgb(0x4F, 0xA8, 0xFF)),
+    ("signs", "Schilder", Color32::from_rgb(0xFF, 0xC4, 0x4D)),
+    ("hidden_objects", "Verstecktes", Color32::from_rgb(0xFF, 0x8F, 0x4D)),
+    ("hidden_items", "Versteckte Items", Color32::from_rgb(0x4D, 0xE0, 0xC8)),
+    ("people", "Personen", Color32::from_rgb(0xF0, 0x52, 0x5C)),
+];
+
+pub struct MapView {
+    id: String,
+    pan: Pan,
+    layers: [bool; 6],
+    collision: bool,
+    /// Layer and number of what was clicked
+    focus: Option<(usize, usize)>,
+    /// The field one came to
+    target: Option<(f32, f32)>,
+}
+
+impl Default for MapView {
+    fn default() -> Self {
+        Self { id: String::new(), pan: Pan::default(), layers: [true; 6], collision: false, focus: None, target: None }
+    }
+}
+
+fn number(v: &Value) -> Option<f32> {
+    v.as_f64().map(|v| v as f32)
+}
+
+impl MapView {
+    pub fn show_map(&mut self, id: &str) {
+        if self.id != id {
+            *self = Self { id: id.to_owned(), layers: self.layers, collision: self.collision, ..Default::default() };
+        }
+    }
+
+    /// Moves to a field, for example the end of a warp.
+    pub fn visit(&mut self, x: f32, y: f32) {
+        self.target = Some((x, y));
+        self.focus = None;
+        self.pan.center_on(pos2((x + 0.5) * 16.0, (y + 0.5) * 16.0), 3.0);
+    }
+
+    /// What was clicked, with its name
+    pub fn focus<'a>(&self, r: &'a Record) -> Option<(String, &'a Value)> {
+        let (layer, n) = self.focus?;
+        let v = r.value[LAYERS[layer].0].get(n)?;
+        let one = ["Auslöser", "Warp", "Schild", "Versteckt", "Verstecktes Item", "Person"][layer];
+        Some((format!("{one} {}", v["number"].as_u64().unwrap_or(n as u64)), v))
+    }
+
+    /// Selects the thing with this number, e.g. `warps/0`, or
+    /// shows where one can walk: `collision/1`.
+    pub fn select(&mut self, what: &str) {
+        let Some((key, n)) = what.split_once('/') else { return };
+        if key == "collision" {
+            self.collision = n != "0";
+            return;
+        }
+        self.focus = LAYERS.iter().position(|l| l.0 == key).zip(n.parse().ok());
+    }
+
+    fn show_layers(&mut self, ui: &mut Ui) {
+        ui.horizontal_wrapped(|ui| {
+            for (on, (_, name, color)) in self.layers.iter_mut().zip(LAYERS).filter(|(_, l)| l.0 != "hidden_objects").rev() {
+                let button = theme::toggle(ui, on, name);
+                // The color it has on the map
+                let line = [button.rect.left_bottom() + vec2(8.0, -2.0), button.rect.right_bottom() + vec2(-8.0, -2.0)];
+                ui.painter().line_segment(line, Stroke::new(2.0, color.gamma_multiply(if *on { 1.0 } else { 0.3 })));
+            }
+            // They are signs one cannot see.
+            self.layers[3] = self.layers[2];
+            let hint = "Rot: blockiert, blau: Wasser, grün: hohes Gras, gelb: Kante, orange: Theke oder Baum, violett: Tür";
+            theme::toggle(ui, &mut self.collision, "Begehbarkeit").on_hover_text(hint);
+        });
+    }
+
+    pub fn show(&mut self, ui: &mut Ui, d: &Dataset, r: &Record, pictures: &mut Pictures, source: &Arc<dyn Source>) -> Option<Go> {
+        let v = &r.value;
+        let rect = ui.available_rect_before_wrap();
+        let resp = ui.allocate_rect(rect, Sense::click_and_drag());
+        let (w, h) = (number(&v["width"]).unwrap_or(1.0), number(&v["height"]).unwrap_or(1.0));
+        let area = self.pan.update(ui, &resp, rect, vec2(w * 16.0, h * 16.0), 0.8);
+        let size = self.pan.zoom * 16.0;
+        let p = ui.painter().with_clip_rect(rect);
+        p.rect_filled(rect, 0.0, theme::BG);
+        let whole = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+        match v["picture"].as_str().and_then(|path| pictures.get(ui.ctx(), source, path)) {
+            Some(t) => _ = p.image(t.handle.id(), area, whole, Color32::WHITE),
+            None => _ = p.rect_filled(area, 0.0, theme::CARD),
+        }
+        let cell = |x: f32, y: f32| Rect::from_min_size(area.min + vec2(x, y) * size, vec2(size, size));
+        if self.collision {
+            collision(&p, rect, v, &cell);
+        }
+        let pointer = resp.hover_pos();
+        let mut hovered = None;
+        for (layer, (key, _, color)) in LAYERS.iter().enumerate() {
+            if !self.layers[layer] {
+                continue;
+            }
+            for (n, e) in v[*key].as_array().into_iter().flatten().enumerate() {
+                let (Some(x), Some(y)) = (number(&e["x"]), number(&e["y"])) else { continue };
+                let c = cell(x, y);
+                if pointer.is_some_and(|p| c.contains(p)) {
+                    hovered = Some((layer, n));
+                }
+                if !rect.expand(3.0 * size).intersects(c) {
+                    continue;
+                }
+                let sprite = e["sprite"].as_str().filter(|_| *key == "people").and_then(|s| pictures.get(ui.ctx(), source, s));
+                match sprite {
+                    Some(t) => person(&p, c, t, e["facing"].as_str().unwrap_or_default()),
+                    None => mark(&p, c, key, *color),
+                }
+                if self.focus == Some((layer, n)) {
+                    p.rect_stroke(c.expand(2.0), 3.0, Stroke::new(2.0, Color32::WHITE), StrokeKind::Outside);
+                    sight(&p, e, size, &cell);
+                }
+            }
+        }
+        if let Some((x, y)) = self.target {
+            p.rect_stroke(cell(x, y).expand(3.0), 4.0, Stroke::new(3.0, theme::ACCENT), StrokeKind::Outside);
+        }
+        let mut go = neighbors(ui, &p, d, v, area, size);
+        if go.is_none() && resp.clicked() {
+            self.focus = hovered;
+        }
+        let coordinates = pointer.map(|p| (p - area.min) / size).filter(|c| c.x >= 0.0 && c.y >= 0.0 && c.x < w && c.y < h);
+        let place = coordinates.map_or(String::new(), |c| format!("   x {:.0}  y {:.0}", c.x.floor(), c.y.floor()));
+        let label = format!("{:.0} %{place}", self.pan.zoom * 100.0);
+        p.text(rect.right_bottom() + vec2(-14.0, -12.0), Align2::RIGHT_BOTTOM, label, FontId::proportional(12.0), theme::MUTED);
+        if let Some((layer, n)) = hovered {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+            resp.on_hover_text_at_pointer(hint(d, LAYERS[layer].0, &v[LAYERS[layer].0][n]));
+        }
+        floating(ui, rect, "layers", Align2::LEFT_TOP, &mut |ui| self.show_layers(ui));
+        if let Some((1, n)) = self.focus {
+            let warp = &v["warps"][n];
+            floating(ui, rect, "warp", Align2::LEFT_BOTTOM, &mut |ui| {
+                if let Some(g) = destination(ui, d, warp, pictures, source) {
+                    go = Some(g);
+                }
+            });
+        }
+        go
+    }
+}
+
+/// Shows where a warp leads. Clicking the button goes there.
+pub fn destination(ui: &mut Ui, d: &Dataset, warp: &Value, pictures: &mut Pictures, source: &Arc<dyn Source>) -> Option<Go> {
+    ui.set_max_width(260.0);
+    let Some(map) = warp["to_map"].as_str().and_then(|m| d.get(m)) else {
+        let maps: Vec<&str> = warp["possible_maps"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+        if maps.is_empty() {
+            ui.label(if warp["set_by_program"] == true { "Das Ziel legt erst das laufende Spiel fest." } else { "Dieser Warp hat kein festes Ziel." });
+            return None;
+        }
+        ui.label("Führt dorthin zurück, woher man kam:");
+        let mut go = None;
+        egui::ScrollArea::vertical().max_height(180.0).show(ui, |ui| {
+            for m in maps {
+                if ui.link(d.label(m)).on_hover_text(m).clicked() {
+                    go = Some(Go::Record(m.to_owned()));
+                }
+            }
+        });
+        return go;
+    };
+    ui.label(egui::RichText::new(&map.name).font(theme::bold(14.0)).color(Color32::WHITE));
+    let (w, h) = (number(&map.value["width"]).unwrap_or(1.0), number(&map.value["height"]).unwrap_or(1.0));
+    let k = (240.0 / w).min(180.0 / h).min(16.0);
+    let (area, _) = ui.allocate_exact_size(vec2(w, h) * k, Sense::hover());
+    let whole = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+    match map.value["picture"].as_str().and_then(|path| pictures.get(ui.ctx(), source, path)) {
+        Some(t) => _ = ui.painter().image(t.handle.id(), area, whole, Color32::WHITE),
+        None => _ = ui.painter().rect_filled(area, 0.0, theme::CARD),
+    }
+    let to = number(&warp["to_x"]).zip(number(&warp["to_y"]));
+    if let Some((x, y)) = to {
+        let c = area.min + vec2(x + 0.5, y + 0.5) * k;
+        ui.painter().circle_stroke(c, k.max(5.0), Stroke::new(4.0, Color32::BLACK));
+        ui.painter().circle_stroke(c, k.max(5.0), Stroke::new(2.0, theme::ACCENT));
+    }
+    let clicked = ui.add(theme::primary("Zur Karte").min_size(vec2(ui.available_width().min(240.0), 28.0))).clicked();
+    clicked.then(|| match to {
+        Some((x, y)) => Go::Place(map.id.clone(), x, y),
+        None => Go::Record(map.id.clone()),
+    })
+}
+
+/// Names of the neighbors at the edges, to go there
+fn neighbors(ui: &Ui, p: &egui::Painter, d: &Dataset, v: &Value, area: Rect, size: f32) -> Option<Go> {
+    let mut go = None;
+    for (n, c) in v["connections"].as_array().into_iter().flatten().enumerate() {
+        let Some(map) = c["map"].as_str().and_then(|m| d.get(m)) else { continue };
+        let offset = number(&c["offset"]).unwrap_or(0.0);
+        // The middle of the part at which both maps touch
+        let middle = |own: f32, other: &Value| {
+            let end = offset + number(other).unwrap_or(own);
+            (offset.max(0.0) + end.min(own)) / 2.0 * size
+        };
+        let (w, h) = (area.width() / size, area.height() / size);
+        let (at, align) = match c["direction"].as_str() {
+            Some("north") => (pos2(area.left() + middle(w, &map.value["width"]), area.top() - 8.0), Align2::CENTER_BOTTOM),
+            Some("south") => (pos2(area.left() + middle(w, &map.value["width"]), area.bottom() + 8.0), Align2::CENTER_TOP),
+            Some("west") => (pos2(area.left() - 8.0, area.top() + middle(h, &map.value["height"])), Align2::RIGHT_CENTER),
+            _ => (pos2(area.right() + 8.0, area.top() + middle(h, &map.value["height"])), Align2::LEFT_CENTER),
+        };
+        let text = p.layout_no_wrap(map.name.clone(), theme::bold(13.0), Color32::PLACEHOLDER);
+        let r = align.anchor_size(at, text.size());
+        let resp = ui.interact(r.expand(5.0).intersect(p.clip_rect()), ui.scope_id().with(("neighbor", n)), Sense::click());
+        p.galley(r.min, text, if resp.hovered() { theme::ACCENT } else { theme::MUTED });
+        if resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Zur Nachbarkarte").clicked() {
+            go = Some(Go::Record(map.id.clone()));
+        }
+    }
+    go
+}
+
+/// What appears next to the pointer
+fn hint(d: &Dataset, kind: &str, e: &Value) -> String {
+    let name = |key: &str| e[key].as_str().map(|s| d.label(s));
+    if kind == "warps" {
+        let to = name("to_map").unwrap_or_else(|| if e["to_last_map"] == true { "letzte Karte".into() } else { "Ziel nicht festgelegt".into() });
+        return format!("Warp {}: {to}", e["number"]);
+    }
+    let what = name("trainer").map(|t| format!("Trainer {t}")).or_else(|| Some(format!("Item {}", name("item")?))).or_else(|| name("pokemon"));
+    let text = spoken(d, e).first().and_then(|t| d.get(t)).map(|t| t.name.clone());
+    let parts: Vec<String> = [what, text].into_iter().flatten().collect();
+    if parts.is_empty() { format!("{} {}", LAYERS.iter().find(|l| l.0 == kind).map_or("", |l| l.1), e["number"]) } else { parts.join("\n") }
+}
+
+fn mark(p: &egui::Painter, c: Rect, key: &str, color: Color32) {
+    let r = c.shrink(c.width() * 0.08);
+    let line = Stroke::new((c.width() / 14.0).clamp(1.0, 3.0), color);
+    match key {
+        "people" | "hidden_items" => {
+            p.circle_filled(c.center(), c.width() * 0.32, color.gamma_multiply(0.75));
+            p.circle_stroke(c.center(), c.width() * 0.32, Stroke::new(1.0, Color32::WHITE));
+        }
+        _ => {
+            p.rect(r, 2.0, color.gamma_multiply(0.35), line, StrokeKind::Inside);
+        }
+    }
+}
+
+/// Draws the picture for the direction. The sheets hold down, up and left side
+/// by side; right is left in the mirror.
+fn person(p: &egui::Painter, c: Rect, t: &super::pictures::Picture, facing: &str) {
+    let (w, h) = (t.width as f32, t.height as f32);
+    let single = if t.width >= 2 * t.height { h } else { w };
+    let count = (w / single).floor();
+    let n = match facing {
+        "up" => 1.0,
+        "left" | "right" => 2.0,
+        _ => 0.0,
+    };
+    let n = if n < count { n } else { 0.0 };
+    let (mut a, mut b) = (n * single / w, (n + 1.0) * single / w);
+    if facing == "right" && count > 2.0 {
+        std::mem::swap(&mut a, &mut b);
+    }
+    // People stand on their field, and tall ones reach into the next.
+    let size = vec2(single, h) / 16.0 * c.width();
+    let r = Rect::from_min_size(pos2(c.center().x - size.x / 2.0, c.bottom() - size.y), size);
+    p.image(t.handle.id(), r, Rect::from_min_max(pos2(a, 0.0), pos2(b, 1.0)), Color32::WHITE);
+}
+
+/// The fields on which a trainer notices somebody
+fn sight(p: &egui::Painter, e: &Value, size: f32, cell: &dyn Fn(f32, f32) -> Rect) {
+    let (Some(x), Some(y), Some(n)) = (number(&e["x"]), number(&e["y"]), number(&e["sight"])) else { return };
+    let (dx, dy) = match e["facing"].as_str() {
+        Some("up") => (0.0, -1.0),
+        Some("down") => (0.0, 1.0),
+        Some("left") => (-1.0, 0.0),
+        Some("right") => (1.0, 0.0),
+        _ => return,
+    };
+    for i in 1..=(n as i32).min(15) {
+        p.rect_filled(cell(x + dx * i as f32, y + dy * i as f32).shrink(size * 0.12), 2.0, theme::ACCENT.gamma_multiply(0.45));
+    }
+}
+
+fn collision(p: &egui::Painter, view: Rect, v: &Value, cell: &dyn Fn(f32, f32) -> Rect) {
+    for (y, row) in v["fields"]["rows"].as_array().into_iter().flatten().enumerate() {
+        let (first, last) = (cell(0.0, y as f32), view);
+        if first.bottom() < last.top() || first.top() > last.bottom() {
+            continue;
+        }
+        for (x, sign) in row.as_str().unwrap_or_default().chars().enumerate() {
+            let c = cell(x as f32, y as f32);
+            let color = match sign {
+                field::FREE => continue,
+                field::BLOCKED => Color32::from_rgb(0xE0, 0x30, 0x30),
+                field::WATER | field::WATERFALL | field::WHIRLPOOL => Color32::from_rgb(0x30, 0x70, 0xF0),
+                field::GRASS => Color32::from_rgb(0x30, 0xC0, 0x40),
+                field::DOOR => Color32::from_rgb(0xD0, 0x60, 0xF0),
+                field::ICE => Color32::from_rgb(0x70, 0xE0, 0xF0),
+                field::COUNTER | field::CUT_TREE => Color32::from_rgb(0xF0, 0x90, 0x30),
+                _ => Color32::from_rgb(0xF0, 0xD0, 0x30),
+            };
+            if view.intersects(c) {
+                p.rect_filled(c.shrink(c.width() * 0.03), 0.0, color.gamma_multiply(0.45));
+                ledge(p, c, sign);
+            }
+        }
+    }
+    for b in v["barriers"].as_array().into_iter().flatten() {
+        let (Some(x), Some(y)) = (number(&b["x"]), number(&b["y"])) else { continue };
+        let c = cell(x, y);
+        let (a, b) = match b["side"].as_str() {
+            Some("up") => (c.left_top(), c.right_top()),
+            Some("down") => (c.left_bottom(), c.right_bottom()),
+            Some("left") => (c.left_top(), c.left_bottom()),
+            _ => (c.right_top(), c.right_bottom()),
+        };
+        p.line_segment([a, b], Stroke::new((c.width() / 8.0).max(1.5), Color32::from_rgb(0xFF, 0x30, 0x30)));
+    }
+}
+
+/// An arrow in the direction one can jump
+fn ledge(p: &egui::Painter, c: Rect, sign: char) {
+    let d = match sign {
+        field::LEDGE_DOWN => vec2(0.0, 1.0),
+        field::LEDGE_UP => vec2(0.0, -1.0),
+        field::LEDGE_LEFT => vec2(-1.0, 0.0),
+        field::LEDGE_RIGHT => vec2(1.0, 0.0),
+        _ => return,
+    };
+    let (m, k) = (c.center(), c.width() * 0.25);
+    let points: Vec<Pos2> = vec![m + d * k, m + (d.rot90() - d) * k, m + (-d.rot90() - d) * k];
+    p.add(egui::Shape::convex_polygon(points, Color32::BLACK.gamma_multiply(0.7), Stroke::NONE));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn hints_name_what_is_there() {
+        let mut d = Dataset::default();
+        d.add("maps", "map/2", "Haus", json!({}));
+        d.add("texts", "text/1", "Willkommen", json!({"text": "Willkommen\nhier"}));
+        assert_eq!(hint(&d, "warps", &json!({"number": 1, "to_map": "map/2"})), "Warp 1: Haus");
+        assert_eq!(hint(&d, "signs", &json!({"number": 0, "text": "text/1"})), "Willkommen");
+        assert_eq!(hint(&d, "people", &json!({"number": 4})), "Personen 4");
+    }
+
+    #[test]
+    fn layers_stay_from_map_to_map() {
+        let mut m = MapView { collision: true, focus: Some((1, 0)), ..Default::default() };
+        m.show_map("map/1");
+        assert!(m.collision && m.focus.is_none());
+        m.visit(2.0, 3.0);
+        assert_eq!(m.target, Some((2.0, 3.0)));
+    }
+}

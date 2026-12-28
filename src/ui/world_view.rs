@@ -212,7 +212,7 @@ impl WorldView {
     pub fn show_side(&mut self, ui: &mut Ui) -> Option<Action> {
         let c = self.current.as_mut()?;
         let mut action = None;
-        ui.label(egui::RichText::new(&c.world.name).size(17.0).strong());
+        ui.label(theme::title(c.world.name.clone()));
         if c.world.variants.len() > 1 {
             let mut v = c.variant;
             let list: Vec<_> = c.world.variants.iter().cloned().enumerate().collect();
@@ -224,7 +224,7 @@ impl WorldView {
             let tabs = [(Tab::Places, format!("Orte {}", c.world.places.len())), (Tab::Info, "Info".into())];
             theme::segmented(ui, &mut self.tab, &tabs);
         }
-        let button = egui::Button::new("Modelle als GLB exportieren (Godot)").min_size(vec2(ui.available_width(), 30.0));
+        let button = theme::primary("Modelle als GLB exportieren (Godot)").min_size(vec2(ui.available_width(), 30.0));
         let hint = if c.world.terrain.tiles.is_empty() {
             "Schreibt die ganze Karte in eine GLB-Datei, jedes Gebäude als eigenes Objekt"
         } else {

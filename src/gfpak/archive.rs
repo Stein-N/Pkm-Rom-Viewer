@@ -71,13 +71,36 @@ impl Gfpak {
     }
 
     pub fn find(&self, path: &str) -> Option<usize> {
-        self.by_path.get(&hash_path(path)).copied()
+        self.find_hash(hash_path(path))
+    }
+
+    pub fn find_hash(&self, path: u64) -> Option<usize> {
+        self.by_path.get(&path).copied()
     }
 
     /// The first file with this name in any folder
     pub fn find_name(&self, name: &str) -> Option<usize> {
         let hash = hash_path(name);
         self.entries.iter().position(|e| e.name == hash)
+    }
+
+    /// At most the first `limit` bytes, enough to tell what a file is.
+    pub fn head(&self, i: usize, limit: usize) -> Result<Vec<u8>> {
+        let e = self.entries.get(i).context("file index")?;
+        let raw = self.map.sub(e.start, e.packed)?;
+        Ok(match e.packing {
+            0 => raw[..limit.min(raw.len())].to_vec(),
+            2 => lz4::start(raw, e.size.min(limit))?,
+            _ => {
+                let mut whole = self.read(i)?;
+                whole.truncate(limit);
+                whole
+            }
+        })
+    }
+
+    pub fn size(&self, i: usize) -> usize {
+        self.entries.get(i).map_or(0, |e| e.size)
     }
 
     pub fn read(&self, i: usize) -> Result<Vec<u8>> {

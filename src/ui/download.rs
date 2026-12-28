@@ -167,7 +167,7 @@ fn question(ctx: &egui::Context, state: State, dir: &Path) -> Option<bool> {
     let mut answer = None;
     let window = egui::Modal::new(egui::Id::unique("download")).frame(theme::overlay().fill(theme::PANEL).inner_margin(20)).show(ctx, |ui| {
         ui.set_width(480.0);
-        ui.label(egui::RichText::new("Modelle aus Pokémon Masters EX").size(17.0).strong());
+        ui.label(theme::title("Modelle aus Pokémon Masters EX"));
         ui.add_space(4.0);
         ui.label(match state {
             State::Missing => format!("Das Fan-Paket enthält {}. Es gehört nicht zum Programm und wird vom MEGA-Ordner der Autoren geladen.", pack::SIZE),
@@ -189,7 +189,7 @@ fn question(ctx: &egui::Context, state: State, dir: &Path) -> Option<bool> {
                 State::Partial => "Fortsetzen",
                 State::Complete => "Nach neuen suchen",
             };
-            if ui.add(egui::Button::new(go).fill(theme::ACCENT_DIM).min_size(size)).clicked() {
+            if ui.add(theme::primary(go).min_size(size)).clicked() {
                 answer = Some(true);
             }
             if ui.add(egui::Button::new("Abbrechen").min_size(size)).clicked() {

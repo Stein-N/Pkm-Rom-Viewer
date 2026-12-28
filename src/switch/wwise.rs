@@ -30,6 +30,12 @@ impl Entry {
     pub fn file_name(&self) -> &str {
         &self.bank
     }
+    pub fn len(&self) -> usize {
+        self.len
+    }
+    pub fn is_empty(&self) -> bool {
+        self.len == 0
+    }
     pub fn bank_label(&self) -> String {
         match self.bank.as_str() {
             "BGM" => "Musik",
@@ -66,18 +72,28 @@ impl Banks {
         paths.sort();
         let mut owner: HashMap<u32, String> = HashMap::new();
         let mut packed = Vec::new();
-        for p in paths {
-            let ext = p.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
-            if ext != "bnk" && ext != "pck" {
-                continue;
-            }
-            // SAFETY: read-only mapping of a game dump the viewer never writes to.
-            let Some(map) = File::open(&p).ok().and_then(|f| unsafe { Mmap::map(&f).ok() }) else { continue };
-            let name = p.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        // Some games have more than a thousand banks.
+        let opened: Vec<_> = paths
+            .into_par_iter()
+            .filter_map(|p| {
+                let ext = p.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+                if !["bnk", "pck", "wem"].contains(&ext.as_str()) {
+                    return None;
+                }
+                // SAFETY: read-only mapping of a game dump the viewer never writes to.
+                let map = File::open(&p).ok().and_then(|f| unsafe { Mmap::map(&f).ok() })?;
+                let name = p.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                let content = if ext == "bnk" { bank(&map).unwrap_or_default() } else { Default::default() };
+                Some((ext, name, map, content))
+            })
+            .collect();
+        for (ext, name, map, (media, sources)) in opened {
             let file = out.files.len();
             let add = |(id, start, len)| Entry { id, file, start, len, bank: name.clone() };
-            if ext == "bnk" {
-                let (media, sources) = bank(&map).unwrap_or_default();
+            if ext == "wem" {
+                // A stream of its own, named by its number
+                packed.extend(name.parse().ok().map(|id| add((id, 0, map.len()))));
+            } else if ext == "bnk" {
                 out.entries.extend(media.into_iter().map(add));
                 for s in sources {
                     owner.entry(s).or_insert_with(|| name.clone());
@@ -100,16 +116,21 @@ impl Banks {
         out
     }
 
+    /// Name and content of every file
+    pub fn files(&self) -> impl Iterator<Item = (&str, &[u8])> {
+        self.files.iter().map(|(name, map)| (name.as_str(), &map[..]))
+    }
+
     pub fn load(&self, index: usize) -> Result<Sound> {
         let e = self.entries.get(index).context("sound index")?;
         decode(self.files[e.file].1.sub(e.start, e.len)?)
     }
 }
 
-type Media = Vec<(u32, usize, usize)>;
+pub type Media = Vec<(u32, usize, usize)>;
 
 /// Embedded media and all stream ids referenced by a bank.
-fn bank(d: &[u8]) -> Result<(Media, Vec<u32>)> {
+pub fn bank(d: &[u8]) -> Result<(Media, Vec<u32>)> {
     let (mut index, mut data, mut sources) = (Vec::new(), 0, Vec::new());
     let mut p = 0;
     while p + 8 <= d.len() {
@@ -222,9 +243,10 @@ fn vorbis(d: &[u8]) -> Result<Vec<f32>> {
         .or_else(|_| attempt(CodebookLibrary::default_codebooks()?))
 }
 
-/// Packets that settle the decoder before a part, 160 ms and thereby twice as
-/// long as the format asks for.
-const LEAD: usize = 8;
+/// Packets that one thread decodes at a time
+const OPUS_PART: usize = 64;
+/// Packets a decoder needs until its state no longer depends on where it began
+const OPUS_LEAD: usize = 16;
 
 fn opus(data: &[u8], seek_table: usize, channels: usize) -> Result<Vec<f32>> {
     let mut packets = Vec::new();
@@ -236,21 +258,22 @@ fn opus(data: &[u8], seek_table: usize, channels: usize) -> Result<Vec<f32>> {
         packets.push(packet);
         p += 8 + n;
     }
-    // The decoder is hardly faster than the music, so parts run side by side.
-    let part = |start: usize, end: usize| -> Result<Vec<f32>> {
+    // The decoder needs about as long as the sound lasts, so parts of long
+    // ones are decoded side by side.
+    let part = |i: usize| -> Result<Vec<f32>> {
         let mut dec = opus_decoder::OpusDecoder::new(48000, channels).map_err(|e| anyhow!("opus: {e:?}"))?;
-        let (mut out, mut pcm) = (Vec::new(), vec![0f32; 5760 * channels]);
-        for (i, packet) in packets.iter().enumerate().take(end).skip(start.saturating_sub(LEAD)) {
-            let got = dec.decode_float(packet, &mut pcm, false).map_err(|e| anyhow!("opus: {e:?}"))?;
-            if i >= start {
-                out.extend_from_slice(&pcm[..got * channels]);
+        let mut pcm = vec![0f32; 5760 * channels];
+        let mut out = Vec::new();
+        let start = i * OPUS_PART;
+        for k in start.saturating_sub(OPUS_LEAD)..(start + OPUS_PART).min(packets.len()) {
+            let got = dec.decode_float(packets[k], &mut pcm, false).map_err(|e| anyhow!("opus: {e:?}"))?;
+            if k >= start {
+                out.extend_from_slice(pcm.get(..got * channels).context("opus: frame size")?);
             }
         }
         Ok(out)
     };
-    let starts: Vec<usize> = (0..packets.len()).step_by(200).collect();
-    let parts: Result<Vec<Vec<f32>>> = starts.into_par_iter().map(|s| part(s, (s + 200).min(packets.len()))).collect();
-    let mut out = parts?.concat();
+    let mut out = (0..packets.len().div_ceil(OPUS_PART)).into_par_iter().map(part).collect::<Result<Vec<_>>>()?.concat();
     // Encoder delay.
     out.drain(..(120 * channels).min(out.len()));
     Ok(out)

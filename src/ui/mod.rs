@@ -1,7 +1,12 @@
+pub mod agents;
 pub mod browser;
+pub mod data_view;
 pub mod download;
+pub mod home;
 pub mod keyart;
+pub mod map_view;
 pub mod model_view;
+pub mod pictures;
 pub mod setup;
 pub mod sound_view;
 pub mod texture_view;
@@ -45,11 +50,55 @@ pub fn floating(ui: &Ui, rect: Rect, id: &str, align: egui::Align2, add: &mut dy
         .show(ui.ctx(), |ui| theme::overlay().show(ui, |ui| add(ui)));
 }
 
+/// Moving and zooming a picture with the mouse
+#[derive(Default)]
+pub struct Pan {
+    /// Points on screen for each pixel; 0 until the picture was fitted
+    pub zoom: f32,
+    pan: egui::Vec2,
+    /// Pixel to put into the middle, and how large
+    center: Option<(egui::Pos2, f32)>,
+}
+
+impl Pan {
+    pub fn center_on(&mut self, pixel: egui::Pos2, zoom: f32) {
+        self.center = Some((pixel, zoom));
+    }
+
+    /// Follows the mouse and returns where the picture is. At first it fills
+    /// the given part of the space.
+    pub fn update(&mut self, ui: &Ui, resp: &egui::Response, rect: Rect, size: egui::Vec2, part: f32) -> Rect {
+        if self.zoom == 0.0 || resp.double_clicked() {
+            let fit = (rect.width() / size.x).min(rect.height() / size.y) * part;
+            // Whole-number zoom keeps pixel art crisp.
+            self.zoom = if fit >= 1.0 { fit.floor() } else { fit };
+            self.pan = egui::Vec2::ZERO;
+        }
+        if let Some((pixel, zoom)) = self.center.take() {
+            self.zoom = self.zoom.max(zoom);
+            self.pan = (size / 2.0 - pixel.to_vec2()) * self.zoom;
+        }
+        self.pan += resp.drag_delta();
+        if let Some(p) = resp.hover_pos() {
+            let scroll = ui.input(|i| i.smooth_scroll_delta().y);
+            if scroll != 0.0 {
+                let old = self.zoom;
+                self.zoom = (old * (scroll * 0.004).exp()).clamp(0.05, 64.0);
+                // Zoom around the pointer.
+                let rel = p - rect.center() - self.pan;
+                self.pan -= rel * (self.zoom / old - 1.0);
+            }
+        }
+        Rect::from_center_size(rect.center() + self.pan, size * self.zoom)
+    }
+}
+
 /// "1 Modell", "12 Texturen"
 pub fn amount(kind: Kind, n: usize) -> String {
     let (one, many) = match kind {
         Kind::Texture => ("Textur", "Texturen"),
         Kind::World => ("Karte", "Karten"),
+        Kind::Sound => ("Sound", "Sounds"),
         _ => ("Modell", "Modelle"),
     };
     format!("{n} {}", if n == 1 { one } else { many })
