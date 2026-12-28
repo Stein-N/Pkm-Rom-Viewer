@@ -105,8 +105,8 @@ impl Combiner {
                 _ => 0.0,
             };
             // Light in a channel of the vertex color: full where it scales
-            // something, none where it is added.
-            let vertex = |mode: u32, k: usize| if matches!((mode, k), (2 | 8, _) | (9, 0 | 1)) { 0.0 } else { 1.0 };
+            // something, none where it is added or fades to the color of the edge.
+            let vertex = |mode: u32, k: usize| if matches!((mode, k), (2 | 8, _) | (9, 0 | 1) | (4, 2)) { 0.0 } else { 1.0 };
             let input = |shift: usize, mode: u32, k: usize| -> [f32; 4] {
                 match s.source >> shift & 15 {
                     0 | 1 => [1.0; 4],
