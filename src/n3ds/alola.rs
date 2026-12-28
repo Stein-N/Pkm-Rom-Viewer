@@ -76,8 +76,11 @@ pub fn scan(rom: &Rom, file: usize, names: &Names) -> Found {
             let Some(internal) = internal else { continue };
             let form = internal.split('_').nth(1).and_then(|n| n.parse().ok()).unwrap_or(0);
             let known = species[i].and_then(|s| Some((s, names.species.get(s.id).filter(|n| readable(n))?)));
+            // Models of a Pokémon are in the order of its forms, with the one for females second.
+            let nth = species[i].map_or(0, |s| species[..i].iter().rev().take_while(|o| **o == Some(s)).count());
+            let count = species[i].map_or(0, |s| nth + species[i..].iter().take_while(|o| **o == Some(s)).count());
             let name = match known {
-                Some((s, n)) => format!("{:04} {n}{}", s.id, form_label(s, form, names)),
+                Some((s, n)) => format!("{:04} {n}{}", s.id, nth_label(s, nth, count, names).unwrap_or_else(|| form_label(s, form, names))),
                 None if internal.starts_with("pm0000") => format!("0000 {}", names.species.first().map_or("Ei", String::as_str)),
                 None => format!("{i:04} {internal}"),
             };
@@ -144,6 +147,23 @@ pub fn join(found: Vec<Found>) -> (Vec<(Asset, Place)>, Stock) {
         }
     }
     (assets, stock)
+}
+
+/// What sets the model at a place among those of a Pokémon apart, if each form has one
+fn nth_label(s: Species, nth: usize, count: usize, names: &Names) -> Option<String> {
+    let forms = names.forms.get(s.id).map_or(1, Vec::len);
+    let females = usize::from(s.female);
+    if count != forms + females {
+        return None;
+    }
+    Some(match nth {
+        0 => String::new(),
+        1 if s.female => " · Weiblich".into(),
+        n => match names.form(s.id, n - females) {
+            Some(name) => format!(" · {name}"),
+            None => format!(" · Form {}", n - females + 1),
+        },
+    })
 }
 
 /// "0025 Pikachu" for a name like "pm0025_00_fi"

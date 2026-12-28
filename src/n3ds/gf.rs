@@ -342,8 +342,9 @@ impl GfModel<'_> {
     /// Settings of a material
     fn paint(&self, at: usize, shaders: &[&Shader]) -> Result<Paint> {
         let mut r = Reader { d: self.d, at };
-        let mut out = Paint { name: r.name()?, ..Default::default() };
-        let (_, shader, _) = (r.name()?, r.name()?, r.name()?);
+        let mut out = Paint { name: r.name()?, exact: true, ..Default::default() };
+        // Its set of shaders, the one for vertices, and the one that mixes colors
+        let (_, _, shader) = (r.name()?, r.name()?, r.name()?);
         // Tables of light, and the number of the texture with bumps
         r.at += 16 + 1;
         let assigned = r.bytes(6)?;

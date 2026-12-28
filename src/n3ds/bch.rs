@@ -539,6 +539,9 @@ pub struct Paint {
     pub operation: u32,
     pub blend: u32,
     pub test: u32,
+    /// Takes the test of the opacity and layers that darken what lies behind as the
+    /// hardware does. The older games look right without.
+    pub exact: bool,
 }
 
 impl Paint {
@@ -616,6 +619,14 @@ impl Paint {
         }
         let added = blends && self.blend >> 20 & 15 == 1;
         let least = (self.test >> 8 & 0xFF) as f32 / 255.0;
+        if self.exact {
+            let pixels = baked.iter_mut().flat_map(|t| t.rgba.as_chunks_mut::<4>().0);
+            if m.alpha == Alpha::Mask {
+                pixels.for_each(|p| p[3] = if f32::from(p[3]) > least * 255.0 { 255 } else { 0 });
+            } else if blends && matches!(self.blend >> 16 & 0xFF, 0x04 | 0x20) {
+                pixels.for_each(shade);
+            }
+        }
         (m, baked, Colors { whole: combiner.uses_vertex_color(), alpha: combiner.uses_vertex_alpha(), added, least })
     }
 }
@@ -860,7 +871,6 @@ fn float24(w: [u32; 3]) -> [f32; 4] {
     [f(w[2]), f(w[2] >> 24 | w[1] << 8), f(w[1] >> 16 | w[0] << 16), f(w[0] >> 8)]
 }
 
-/// Texture coordinate transform of a DCC tool, adapted to V pointing down.
 /// Turns a color that is added into one that covers: its brightness becomes opacity.
 fn glow(p: &mut [u8; 4]) {
     let most = p[0].max(p[1]).max(p[2]);
@@ -872,6 +882,17 @@ fn glow(p: &mut [u8; 4]) {
     *p = [full(p[0]), full(p[1]), full(p[2]), (p[3] as u32 * most as u32 / 255) as u8];
 }
 
+/// Turns a color that what lies behind is multiplied with into one that covers
+fn shade(p: &mut [u8; 4]) {
+    // What lies behind is taken to be a bit lighter than half.
+    const BEHIND: u32 = 150;
+    let least = p[0].min(p[1]).min(p[2]);
+    let cover = 255 - u32::from(least);
+    let part = |v: u8| if cover == 0 { 0 } else { (u32::from(v - least) * BEHIND / cover) as u8 };
+    *p = [part(p[0]), part(p[1]), part(p[2]), cover as u8];
+}
+
+/// Texture coordinate transform of a DCC tool, adapted to V pointing down.
 fn texture_matrix(p: &Placement) -> UvTransform {
     let (sin, cos) = p.rotation.sin_cos();
     let ([sx, sy], t) = (p.scale, p.translation);
