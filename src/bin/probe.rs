@@ -957,6 +957,16 @@ fn main() -> Result<()> {
             println!("{} assets", res.len());
             for (k, n) in stats { println!("{k}: {n}"); }
         }
+        // placed <game> <model part>: scenes that place a model, with its matrix
+        "placed" => {
+            use pkm_rom_viewer::switch::world;
+            let fs = Trpfs::open(Path::new(arg(1)?))?;
+            for s in world::scenes(&fs)? {
+                for p in world::placements(&fs, &world::path_of(&s)).unwrap_or_default().iter().filter(|p| p.model.contains(args[2].as_str())) {
+                    println!("{s} {} {:?}", p.model, p.at.to_cols_array_2d());
+                }
+            }
+        }
         // nds-files <rom> [path part]: kinds of members of each archive, in runs
         "nds-files" => {
             let rom = Rom::open(Path::new(arg(1)?))?;

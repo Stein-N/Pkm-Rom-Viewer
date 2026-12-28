@@ -9,7 +9,7 @@ use super::{bntx, model};
 use crate::bytes::Bytes;
 use crate::world::{Builder, Layer, Place, Terrain, Tile, World};
 use anyhow::{Context, Result, bail};
-use glam::{Mat4, Quat, Vec2, Vec3};
+use glam::{EulerRot, Mat4, Quat, Vec2, Vec3};
 use rayon::prelude::*;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -281,12 +281,14 @@ fn walk(fs: &Trpfs, t: &Table, parent: Mat4, out: &mut Vec<Placement>) {
     }
 }
 
+/// Scale, turns around the three axes in radians, and position
 fn transform(t: &Table) -> Mat4 {
-    let scale = t.floats::<3>(0).unwrap_or([1.0; 3]);
-    let turn = t.floats::<4>(1).unwrap_or([0.0, 0.0, 0.0, 1.0]);
-    let turn = Quat::from_array(turn);
-    let turn = if turn.length_squared() > 0.5 { turn.normalize() } else { Quat::IDENTITY };
-    Mat4::from_scale_rotation_translation(scale.into(), turn, t.floats::<3>(2).unwrap_or_default().into())
+    placed(t.floats(0).unwrap_or([1.0; 3]), t.floats(1).unwrap_or_default(), t.floats(2).unwrap_or_default())
+}
+
+/// The scenes come from Unity, which turns around z first, then x, then y.
+fn placed(scale: [f32; 3], [x, y, z]: [f32; 3], at: [f32; 3]) -> Mat4 {
+    Mat4::from_scale_rotation_translation(scale.into(), Quat::from_euler(EulerRot::YXZ, y, x, z), at.into())
 }
 
 /// A list of instances: 4 × 4 matrices.
@@ -341,6 +343,17 @@ mod tests {
         d.extend([0; 32]);
         assert_eq!(shape_box(&d), Some((Vec3::new(-5.0, 1.0, 20.0), Vec3::new(30.0, 9.0, 40.0))));
         assert_eq!(shape_box(&d[..0x90]), None);
+    }
+
+    #[test]
+    fn turns_are_angles() {
+        use std::f32::consts::PI;
+        // The mountains around Kitakami surround the origin after half a turn.
+        let half = placed([1.0; 3], [0.0, -PI, 0.0], [0.0; 3]).transform_point3(Vec3::new(-1000.0, 5.0, 1000.0));
+        assert!(half.distance(Vec3::new(1000.0, 5.0, -1000.0)) < 0.01, "{half}");
+        // Around z, then x: east goes up, then north
+        let two = placed([2.0; 3], [-PI / 2.0, 0.0, PI / 2.0], [1.0, 0.0, 0.0]).transform_point3(Vec3::X);
+        assert!(two.distance(Vec3::new(1.0, 0.0, -2.0)) < 1e-5, "{two}");
     }
 
     #[test]
