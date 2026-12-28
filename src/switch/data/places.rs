@@ -2,6 +2,7 @@
 //! everything that the scenes place in them.
 
 use super::paldea::{Areas, shop_of};
+use super::scripts::Scripts;
 use super::tables::item_id;
 use super::texts::Texts;
 use crate::gamedata::Dataset;
@@ -287,7 +288,7 @@ const SEAS: [&str; 4] = ["a_w24", "a_w25", "a_w26", "a_w27"];
 const WORLDS: [(&str, &str); 3] = [("paldea", "Paldea"), ("kitakami", "Kitakami"), ("blueberry", "Blaubeer-Terrarium")];
 
 /// Reads all maps. `fixed` are the Pokémon that stand at certain points.
-pub fn maps(fs: &Trpfs, edition: usize, areas: &Areas, fixed: &HashMap<String, Value>, script: &dyn Fn(&str) -> Option<String>, texts: &mut Texts, out: &mut Dataset) {
+pub fn maps(fs: &Trpfs, edition: usize, areas: &Areas, fixed: &HashMap<String, Value>, mut scripts: Option<&mut Scripts>, texts: &mut Texts, out: &mut Dataset) {
     let scenes = read(fs, edition);
     let grounds: Vec<Ground> = scenes.par_iter().filter(|s| s.name == "resident_area_collision").flat_map_iter(|s| {
         let region = match () {
@@ -436,14 +437,21 @@ pub fn maps(fs: &Trpfs, edition: usize, areas: &Areas, fixed: &HashMap<String, V
                 [one] if one.as_object().is_some_and(|o| o.len() == 1) => e["text"] = one["text"].clone(),
                 _ => e["talks"] = json!(said),
             }
-            let scripts: Vec<String> = t.scripts.iter().filter_map(|s| script(s)).collect();
-            match &scripts[..] {
-                [] => {}
+            let mut found = Vec::new();
+            for event in &t.scripts {
+                if let Some(id) = scripts.as_ref().and_then(|s| s.id(event)) {
+                    found.push(id);
+                }
+                if let Some(s) = scripts.as_mut() {
+                    s.used(event, &map, &who);
+                }
+            }
+            match &found[..] {
+                [] if t.scripts.is_empty() => {}
+                // Not in the program under this name
+                [] => e["script_name"] = json!(t.scripts.join(", ")),
                 [one] => e["script"] = json!(one),
                 l => e["scripts"] = json!(l),
-            }
-            if scripts.is_empty() && !t.scripts.is_empty() {
-                e["script_name"] = json!(t.scripts.join(", "));
             }
             if let Some((scene, spot, offset)) = &t.leads {
                 let found = spots.get(&(scene.as_str(), spot.as_str())).copied().or_else(|| near(scene, spot));
