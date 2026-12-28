@@ -53,6 +53,11 @@ impl Language {
         self.texts.get_or_init(|| (self.load)())
     }
 
+    /// The texts if they were read already
+    pub fn ready(&self) -> Option<&Texts> {
+        self.texts.get()
+    }
+
     /// The same for a single use
     pub fn once<T>(&self, f: impl FnOnce(&Texts) -> T) -> T {
         match self.texts.get() {

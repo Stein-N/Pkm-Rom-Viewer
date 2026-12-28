@@ -14,7 +14,7 @@ use crate::scene::{Model, NamedClip, Texture};
 use crate::switch::arceus::ArceusSource;
 use crate::switch::source::SwitchSource;
 use crate::unity::source::UnitySource;
-use crate::world::World;
+use crate::world::{Collision, World};
 use anyhow::{Result, bail};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -64,6 +64,10 @@ pub trait Source: Send + Sync {
     /// Values, maps, texts and scripts, for games that are read so far
     fn data(&self) -> Option<Arc<Dataset>> {
         None
+    }
+    /// What one cannot walk through in a world that measures in meters
+    fn load_collision(&self, _asset: usize) -> Result<Collision> {
+        bail!("Für diese Karte gibt es keine Kollisionsdaten.")
     }
     fn load_world(&self, _asset: usize, _variant: usize) -> Result<World> {
         bail!("Für dieses Spiel gibt es noch keine Weltansicht.")

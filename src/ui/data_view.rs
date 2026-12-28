@@ -15,7 +15,10 @@ use std::sync::Arc;
 
 const ROW: f32 = 26.0;
 /// Fields whose words belong to the format and not to the game
-const TEXTS: [&str; 4] = ["name", "german", "text", "description"];
+const TEXTS: [&str; 16] = [
+    "name", "german", "text", "description", "inner_name", "scene", "model", "motion", "movement", "music_name", "shape", "script_name", "shop_name",
+    "speaker", "place", "part",
+];
 
 pub enum Action {
     /// Show the picture or play the sound with this path.
@@ -57,6 +60,8 @@ pub struct DataView {
     sort: Option<(usize, bool)>,
     dirty: bool,
     reveal: bool,
+    /// Language of the texts other than the one of the records
+    language: Option<usize>,
     /// Who refers to the selected record
     users: Vec<String>,
     map: MapView,
@@ -150,6 +155,21 @@ impl DataView {
         let table = self.at.table;
         self.hits = d.tables().map(|t| (t.0, if self.search.trim().is_empty() { t.2.len() } else { d.find(t.0, &self.search).len() })).collect();
         self.shown = d.find(table, &self.search).into_iter().map(|f| f.0).collect();
+        // The words may also occur in the chosen language.
+        let other = self.language.and_then(|l| d.languages.get(l)?.ready());
+        if let Some(texts) = other.filter(|_| !self.search.trim().is_empty()) {
+            let words: Vec<String> = self.search.to_lowercase().split_whitespace().map(str::to_owned).collect();
+            let fits = |r: &Record| texts.get(&r.id).map(|t| t.to_lowercase()).is_some_and(|t| words.iter().all(|w| t.contains(w)));
+            let found: Vec<usize> = d.table("texts").iter().enumerate().filter(|(_, r)| fits(r)).map(|(i, _)| i).collect();
+            if table == "texts" {
+                self.shown.extend(found);
+                self.shown.sort_unstable();
+                self.shown.dedup();
+                self.hits.insert("texts", self.shown.len());
+            } else {
+                self.hits.entry("texts").and_modify(|n| *n = (*n).max(found.len()));
+            }
+        }
         let rows = &self.tables.entry(table).or_insert_with(|| d.rows(table)).rows;
         if let Some((column, up)) = self.sort {
             self.shown.sort_by(|a, b| {
@@ -175,6 +195,9 @@ impl DataView {
             self.at.page = false;
         }
         ui.add_space(2.0);
+        if !d.languages.is_empty() {
+            self.choose_language(ui, &d);
+        }
         let mut action = None;
         let frame = egui::Frame::new().inner_margin(egui::Margin { top: 10, ..Default::default() });
         egui::Panel::bottom("data_export").show_separator_line(false).frame(frame).show(ui, |ui| {
@@ -200,6 +223,41 @@ impl DataView {
             d.notes.iter().for_each(|n| _ = ui.label(theme::muted(n)));
         }
         action
+    }
+
+    /// Language of the texts. Another one is read in the background.
+    fn choose_language(&mut self, ui: &mut Ui, d: &Arc<Dataset>) {
+        let name = |l: Option<usize>| l.and_then(|l| d.languages.get(l)).map_or("Deutsch", |l| l.name);
+        let before = self.language;
+        ui.horizontal(|ui| {
+            ui.label(theme::muted("Texte"));
+            egui::ComboBox::from_id_salt("language").width(ui.available_width() - 8.0).selected_text(name(before)).show_ui(ui, |ui| {
+                ui.selectable_value(&mut self.language, None, name(None));
+                (0..d.languages.len()).for_each(|l| _ = ui.selectable_value(&mut self.language, Some(l), name(Some(l))));
+            });
+        });
+        let Some(l) = self.language else {
+            self.dirty |= before.is_some();
+            return;
+        };
+        if d.languages[l].ready().is_none() {
+            ui.label(theme::muted("Die Texte werden gelesen …"));
+            if before != self.language {
+                let (d, ctx) = (d.clone(), ui.ctx().clone());
+                rayon::spawn(move || {
+                    d.languages[l].texts();
+                    ctx.request_repaint();
+                });
+            }
+            self.dirty = true;
+        } else {
+            self.dirty |= before != self.language;
+        }
+    }
+
+    /// A text in the chosen language, once that is there
+    fn text<'a>(&self, d: &'a Dataset, id: &str) -> Option<&'a str> {
+        text_in(d, self.language, id)
     }
 
     /// The table, a map or a script
@@ -257,6 +315,7 @@ impl DataView {
         let Some(d) = self.data.clone() else { return };
         let Some(t) = self.tables.get(self.at.table) else { return };
         let list = d.table(self.at.table);
+        let (language, translated) = (self.language, self.language.is_some() && self.at.table == "texts");
         let mut widths: Vec<f32> = t.columns.iter().map(|c| c.width).collect();
         let spare = ui.available_width() - 24.0 - widths.iter().sum::<f32>();
         if let Some(w) = widths.last_mut() {
@@ -316,8 +375,10 @@ impl DataView {
                     };
                     ui.painter().rect_filled(rect, 0.0, fill);
                     let mut x = rect.left() + 12.0;
-                    for (text, w) in t.rows[i].iter().zip(&widths) {
-                        cell(ui, Rect::from_min_size(pos2(x, rect.top()), vec2(*w, ROW)), text, FontId::proportional(13.0), theme::TEXT);
+                    for (k, (text, w)) in t.rows[i].iter().zip(&widths).enumerate() {
+                        // The second column of the texts is the text itself.
+                        let own = (translated && k == 1).then(|| text_in(&d, language, &list[i].id)).flatten().map(|t| t.replace('\n', " "));
+                        cell(ui, Rect::from_min_size(pos2(x, rect.top()), vec2(*w, ROW)), own.as_deref().unwrap_or(text), FontId::proportional(13.0), theme::TEXT);
                         x += w;
                     }
                     if resp.clicked() {
@@ -372,7 +433,7 @@ impl DataView {
                     ui.label(theme::muted("Dieses Skript ist Maschinencode und nicht übersetzt. Rechts steht, was sich darin sicher erkennen lässt."));
                     ui.add_space(8.0);
                     let texts = r.value["texts"].as_array().into_iter().flatten().filter_map(Value::as_str);
-                    texts.for_each(|t| quote(ui, d, t));
+                    texts.for_each(|t| quote(ui, self.text(d, t)));
                     return;
                 }
                 for line in table::script(d, &r.value) {
@@ -390,7 +451,7 @@ impl DataView {
                             self.linked(ui, d, &a.name, &a.text, a.id.as_deref(), to);
                         }
                     });
-                    line.args.iter().filter_map(|a| a.id.as_deref()).filter(|i| i.starts_with("text/")).for_each(|t| quote(ui, d, t));
+                    line.args.iter().filter_map(|a| a.id.as_deref()).filter(|i| i.starts_with("text/")).for_each(|t| quote(ui, self.text(d, t)));
                 }
             });
         });
@@ -440,7 +501,7 @@ impl DataView {
                 theme::card().show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     ui.label(RichText::new(title).font(theme::bold(14.0)).color(Color32::WHITE));
-                    spoken(&d, v).iter().for_each(|t| quote(ui, &d, t));
+                    spoken(&d, v).iter().for_each(|t| quote(ui, self.text(&d, t)));
                     self.fields(ui, &d, v, &mut to);
                 });
                 ui.add_space(6.0);
@@ -502,7 +563,9 @@ impl DataView {
         for (k, v) in shown().filter(|(_, v)| simple(v)) {
             if ["text", "description"].contains(&k.as_str()) && !v.as_str().is_some_and(|s| s.starts_with("text/")) {
                 ui.label(theme::muted(words::field(k)));
-                block(ui, v.as_str().unwrap_or_default());
+                // The record of a text shows it in the chosen language.
+                let own = (k == "text" && self.at.table == "texts").then(|| self.text(d, map.get("id")?.as_str()?)).flatten();
+                block(ui, own.unwrap_or(v.as_str().unwrap_or_default()));
                 continue;
             }
             ui.horizontal_wrapped(|ui| {
@@ -540,7 +603,12 @@ impl DataView {
                 self.values(ui, d, "pokemon", &e["pokemon"], to);
                 let (a, b) = (d.plain(&e["min_level"]), d.plain(&e["max_level"]));
                 ui.label(if a == b { format!("Lv. {a}") } else { format!("Lv. {a}–{b}") });
-                ui.label(theme::muted(format!("{} %", d.plain(&e["chance"]))));
+                // Where the game chooses among those that fit, there is no fixed chance.
+                let share = if e["weight"].is_null() { format!("{} %", d.plain(&e["chance"])) } else { format!("Gewichtung {}", d.plain(&e["weight"])) };
+                ui.label(theme::muted(share));
+                for k in ["edition", "times", "tera_type", "needs_flag"].iter().filter(|k| !e[**k].is_null()) {
+                    self.values(ui, d, k, &e[*k], to);
+                }
                 return;
             }
             let mut own: Vec<_> = map.iter().filter(|(k, v)| !v.is_null() && !nested.iter().any(|n| n.0 == *k)).collect();
@@ -575,6 +643,11 @@ impl DataView {
     }
 }
 
+/// A text in a language, or in the one of the records until that is read
+fn text_in<'a>(d: &'a Dataset, language: Option<usize>, id: &str) -> Option<&'a str> {
+    d.text(id, language.filter(|l| d.languages.get(*l).is_some_and(|l| l.ready().is_some())))
+}
+
 /// Lines of text, not rows of buttons
 fn dense(ui: &mut Ui) {
     ui.spacing_mut().item_spacing.y = 4.0;
@@ -595,6 +668,7 @@ pub fn spoken(d: &Dataset, v: &Value) -> Vec<String> {
         }
     };
     ["text", "text_before", "text_beaten", "text_after"].iter().for_each(|k| add(&v[*k]));
+    v["talks"].as_array().into_iter().flatten().for_each(|t| add(&t["text"]));
     if let Some(r) = v["script"].as_str().and_then(|s| d.get(s)) {
         r.value["commands"].as_array().into_iter().flatten().filter_map(Value::as_object).flat_map(|c| c.values()).for_each(&mut add);
         r.value["texts"].as_array().into_iter().flatten().for_each(&mut add);
@@ -610,8 +684,8 @@ fn block(ui: &mut Ui, text: &str) {
     });
 }
 
-fn quote(ui: &mut Ui, d: &Dataset, id: &str) {
-    if let Some(t) = d.get(id).and_then(|r| r.value["text"].as_str()) {
+fn quote(ui: &mut Ui, text: Option<&str>) {
+    if let Some(t) = text {
         ui.horizontal(|ui| {
             ui.add_space(20.0);
             block(ui, t);
@@ -684,5 +758,20 @@ mod tests {
         assert_eq!((v.hits["texts"], v.hits["scripts"], v.hits["pokemon"], v.shown.len()), (1, 1, 0, 0));
         let d = v.data.clone().unwrap();
         assert_eq!(spoken(&d, &d.get("map/1").unwrap().value["people"][0]), ["text/1"]);
+    }
+
+    #[test]
+    fn texts_can_be_shown_and_found_in_another_language() {
+        let mut v = view();
+        let language = pkm_rom_viewer::gamedata::languages::Language::new(("fr", "Französisch"), || [("text/1".to_owned(), "Salut".to_owned())].into());
+        Arc::get_mut(v.data.as_mut().unwrap()).unwrap().languages.push(language);
+        let d = v.data.clone().unwrap();
+        (v.language, v.search, v.at.table) = (Some(0), "salut".into(), "texts");
+        v.refresh();
+        // Not read yet
+        assert_eq!((v.shown.len(), v.text(&d, "text/1")), (0, Some("Hi")));
+        d.languages[0].texts();
+        v.refresh();
+        assert_eq!((v.shown.as_slice(), v.hits["texts"], v.text(&d, "text/1")), (&[0][..], 1, Some("Salut")));
     }
 }

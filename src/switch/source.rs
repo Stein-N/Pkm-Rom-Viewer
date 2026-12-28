@@ -12,7 +12,7 @@ use crate::gamedata::Dataset;
 use crate::library::{Asset, Kind, LoadedModel, Source};
 use crate::scene::*;
 use crate::{sorting, text, topview};
-use crate::world::World;
+use crate::world::{Collision, World};
 use anyhow::{Context, Result};
 use rayon::prelude::*;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -527,6 +527,15 @@ impl Source for SwitchSource {
         let number = a.path.trim_start_matches("region#").parse::<usize>().unwrap_or(0);
         world.map = data::places::WORLDS.get(number).map(|w| format!("map/{}", w.0));
         Ok(world)
+    }
+
+    fn load_collision(&self, asset: usize) -> Result<Collision> {
+        let path = &self.assets.get(asset).context("asset")?.path;
+        if let Some(room) = path.strip_prefix("room/") {
+            return Ok(world::collision(&self.fs, self.rooms.get(room).context("no such room")?));
+        }
+        let region = path.strip_prefix("region#").and_then(|i| world::REGIONS.get(i.parse::<usize>().ok()?)).context("not a map")?;
+        Ok(world::collision(&self.fs, &region.scenes(&self.fs)?))
     }
 
     fn load_sound(&self, asset: usize) -> Result<Sound> {

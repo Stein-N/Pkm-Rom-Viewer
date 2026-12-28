@@ -5,10 +5,10 @@
 
 use super::flat::{self, Table};
 use super::trpfs::{Trpfs, hash_path};
-use super::{bntx, model};
+use super::{bntx, havok, model};
 use crate::bytes::Bytes;
 use crate::scene::Cull;
-use crate::world::{Builder, Layer, Piece, Place, Terrain, Tile, World};
+use crate::world::{Builder, Collision, Layer, Piece, Place, Terrain, Tile, World};
 use anyhow::{Context, Result, bail};
 use glam::{EulerRot, Mat4, Quat, Vec2, Vec3};
 use rayon::prelude::*;
@@ -85,6 +85,11 @@ impl Region {
         world.terrain = Terrain { size: TILE, height: 1000.0, tiles, layers: bntx::load_layers(&layers)?, repeat: vec![5.0; 256] };
         world.places = self.places(fs, &world.terrain).unwrap_or_default();
         Ok(world)
+    }
+
+    /// Paths of all scenes of the region
+    pub fn scenes(&self, fs: &Trpfs) -> Result<Vec<String>> {
+        Ok(scenes(fs)?.into_iter().filter(|s| s.starts_with(self.scenes) && !s.contains("clod")).map(|s| path_of(&s)).collect())
     }
 
     /// Only the ground, for pictures from above
@@ -254,6 +259,35 @@ pub fn load_room(fs: &Trpfs, scenes: &[String]) -> Result<World> {
         c.batches.retain(|b| !world.materials[b.material].hidden);
     }
     Ok(world)
+}
+
+/// Shape files with their place in the scenes
+pub fn shapes(fs: &Trpfs, scene: &str) -> Vec<(String, Mat4)> {
+    let Ok(data) = fs.read(scene) else { return Vec::new() };
+    let mut out = Vec::new();
+    super::scene::walk(super::scene::entries(&data), Mat4::IDENTITY, &mut Vec::new(), &mut |e, at, _| {
+        let parts = e.children().filter(|c| c.kind == "trinity_CollisionComponent");
+        out.extend(parts.filter_map(|c| c.data.table(1)?.table(1)?.str(0)).filter(|p| p.ends_with(".trcol")).map(|p| (p.to_owned(), at)));
+    });
+    out
+}
+
+/// Collision of several scenes. Outlines of areas, which lie far below
+/// everything, are none.
+pub fn collision(fs: &Trpfs, scenes: &[String]) -> Collision {
+    let mut spots: BTreeMap<String, Vec<Mat4>> = BTreeMap::new();
+    let found: Vec<Vec<(String, Mat4)>> = scenes.par_iter().filter(|s| !s.contains("area_col")).map(|s| shapes(fs, s)).collect();
+    found.into_iter().flatten().for_each(|(p, at)| spots.entry(p).or_default().push(at));
+    let spots: Vec<_> = spots.into_iter().collect();
+    let meshes: Vec<_> = spots.par_iter().map(|(p, _)| fs.read(p).and_then(|d| havok::mesh(&d)).unwrap_or_default()).collect();
+    let mut out = Collision::default();
+    for ((_, spots), mesh) in spots.iter().zip(&meshes) {
+        for at in spots {
+            let points: Vec<Vec3> = mesh.vertices.iter().map(|v| at.transform_point3(*v)).collect();
+            mesh.triangles.iter().for_each(|t| out.add(t.map(|i| points[i as usize])));
+        }
+    }
+    out
 }
 
 /// Whether a texture has no color but black

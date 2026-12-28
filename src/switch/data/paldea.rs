@@ -331,8 +331,8 @@ impl Paldea<'_> {
                     let level = v["level"].clone();
                     (v["min_level"], v["max_level"], v["chance"], v["weight"]) = (level.clone(), level, Value::Null, json!(r.int("rate")));
                     match r.word("romVer") {
-                        Some("TITAN_A" | "A") => v["edition"] = json!(EDITIONS[0]),
-                        Some("TITAN_B" | "B") => v["edition"] = json!(EDITIONS[1]),
+                        Some("TYPE_A") => v["edition"] = json!(EDITIONS[0]),
+                        Some("TYPE_B") => v["edition"] = json!(EDITIONS[1]),
                         Some(w) if w != "BOTH" => v["edition"] = json!(snake(w)),
                         _ => {}
                     }
@@ -616,7 +616,7 @@ pub fn areas(p: &Paldea, texts: &Texts) -> Areas {
                 let (main, sub) = (label("locationNameMain"), label("locationNameSub"));
                 let rules: Vec<String> = i.names().filter(|n| n.starts_with("no") && i.flag(n)).map(snake).collect();
                 let value = json!({
-                    "inner_name": inner, "place": main, "part": sub, "area_kind": word, "environment": i.word("type").map(snake), "music_name": i.text("bgm"),
+                    "inner_name": inner, "place": main, "part": sub, "area_kind": word, "environment": i.word("type").map(|t| if t == "Field" { "world".to_owned() } else { snake(t) }), "music_name": i.text("bgm"),
                     "weather": i.text("weatherTable"), "rules": rules, "terrain": i.word("baseBiome").filter(|b| *b != "none").map(snake),
                 });
                 let levels = [i.int("minEncLv") + i.int("adjustEncLv"), i.int("maxEncLv") + i.int("adjustEncLv")];

@@ -204,6 +204,17 @@ fn things(e: &Entry, at: Mat4, above: &[&str], out: &mut Scene) {
         }
         out.things.push(t);
     }
+    // What one cannot walk through
+    for c in e.children().filter(|c| c.kind == "trinity_CollisionComponent" && !out.name.contains("area_col")) {
+        let Some(file) = c.data.table(1).and_then(|t| t.table(1)?.str(0)).filter(|f| f.ends_with(".trcol")) else { continue };
+        let shape = file.rsplit('/').next().unwrap_or(file).trim_end_matches(".trcol");
+        let (scale, ..) = at.to_scale_rotation_translation();
+        let mut value = json!({"shape": shape});
+        if (scale - 1.0).abs().max_element() > 0.001 {
+            value["scale"] = point(scale);
+        }
+        out.things.push(Thing { list: "collision", name: String::new(), at, value, says: Vec::new(), scripts: Vec::new(), leads: None, door: None });
+    }
     // Collision shapes of areas
     if out.name.ends_with("area_collision") || out.name.ends_with("_area_col") {
         let file = e.component("trinity_CollisionComponent").and_then(|c| Some(c.table(1)?.table(1)?.str(0)?.to_owned()));
@@ -291,7 +302,7 @@ pub fn maps(fs: &Trpfs, edition: usize, areas: &Areas, fixed: &HashMap<String, V
     let mut maps: BTreeMap<String, Value> = BTreeMap::new();
     let mut titles: HashMap<String, String> = HashMap::new();
     for (i, (id, name)) in WORLDS.iter().enumerate() {
-        maps.insert((*id).to_owned(), json!({"unit": "meters", "environment": "world", "place": name, "world": REGIONS.get(i).map(|r| r.name)}));
+        maps.insert((*id).to_owned(), json!({"unit": "meters", "environment": "world", "place": name, "world_view": format!("region#{i}")}));
         titles.insert((*id).to_owned(), (*name).to_owned());
     }
     for a in areas.values() {
@@ -381,6 +392,12 @@ pub fn maps(fs: &Trpfs, edition: usize, areas: &Areas, fixed: &HashMap<String, V
             let count = v[t.list].as_array().map_or(0, Vec::len);
             let who = format!("{}/{count}", match t.list { "people" => "person", "signs" => "sign", "triggers" => "trigger", l => l });
             let mut e = t.value.clone();
+            if t.list == "collision" {
+                e["position"] = point(position);
+                e["rotation"] = json!(round(scene::heading(&t.at)));
+                push(v, t.list, e);
+                continue;
+            }
             e["number"] = json!(count);
             e["inner_name"] = json!(t.name);
             e["position"] = point(position);
@@ -497,9 +514,12 @@ pub fn maps(fs: &Trpfs, edition: usize, areas: &Areas, fixed: &HashMap<String, V
     for (id, mut v) in maps {
         if pictures(&format!("map/{id}")) {
             v["picture"] = json!(format!("map/{id}"));
+            if !WORLDS.iter().any(|w| w.0 == id) {
+                v["world_view"] = json!(format!("room/{id}"));
+            }
         }
         let title = titles.get(&id).cloned().unwrap_or_else(|| id.trim_start_matches("scene.").to_owned());
-        for list in ["people", "warps", "signs", "triggers", "items", "hidden_items", "pokemon", "raid_dens"] {
+        for list in ["people", "warps", "signs", "triggers", "items", "hidden_items", "pokemon", "raid_dens", "collision"] {
             if v[list].is_null() {
                 v[list] = json!([]);
             }

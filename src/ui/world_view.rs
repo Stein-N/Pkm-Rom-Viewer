@@ -1,6 +1,7 @@
 //! Free camera over a whole map.
 
 use super::data_view::Go;
+use super::map_view::{extent, in_meters, position};
 use super::world_marks::{Known, Marks, matrix_of};
 use super::{Viewport, floating, theme};
 use eframe::egui::{self, Rect, Sense, Ui, vec2};
@@ -9,6 +10,7 @@ use glam::Vec3;
 use pkm_rom_viewer::library::Kind;
 use pkm_rom_viewer::render::{Camera, Renderer, WorldOptions};
 use pkm_rom_viewer::world::{Place, Terrain, World};
+use serde_json::Value;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Tab {
@@ -231,7 +233,7 @@ impl WorldView {
 
     /// Whether the data of the game are needed to show what is on the maps
     pub fn wants_data(&self) -> bool {
-        self.current.as_ref().is_some_and(|c| c.world.matrix.is_some()) && (self.marks.active() || self.pending.is_some())
+        self.current.as_ref().is_some_and(|c| c.world.matrix.is_some() || c.world.map.is_some()) && (self.marks.active() || self.pending.is_some())
     }
 
     /// The data cannot be read.
@@ -244,6 +246,18 @@ impl WorldView {
     fn go(&mut self, to: Go, k: &Known) -> Option<Action> {
         let Go::Place(map, x, y) = to else { return Some(Action::Data(to)) };
         let c = self.current.as_ref()?;
+        if let Some(r) = k.data.get(&map).filter(|r| in_meters(&r.value)) {
+            // Areas are shown in the world they are a part of.
+            let own = |v: &Value| v["world_view"].as_str().map(str::to_owned);
+            let whole = || own(&k.data.get(r.value["part_of"].as_str()?)?.value);
+            let Some(path) = own(&r.value).or_else(whole).filter(|p| k.source.assets().iter().any(|a| a.path == *p)) else {
+                return Some(Action::Data(Go::Place(map, x, y)));
+            };
+            if let Some(f) = &c.flight {
+                self.back.push((c.path.clone(), f.camera));
+            }
+            return self.travel(path, Arrival::Field(map, x, y), k);
+        }
         let matrix = matrix_of(k.data, &map)?;
         let assets = k.source.assets();
         let end = format!("#{matrix}");
@@ -268,17 +282,28 @@ impl WorldView {
         let Some((_, to)) = self.pending.take_if(|p| p.0 == c.path) else { return };
         let jump = c.flight.is_none() || matches!(to, Arrival::Thing(..));
         let flight = c.flight.get_or_insert_with(|| Flight::new(&c.world, aspect));
-        let near = |position| Place { name: String::new(), position, radius: 150.0 };
+        // Rooms are smaller than the surroundings of a place outside.
+        let radius = match (c.world.map.is_some(), c.world.terrain.tiles.is_empty()) {
+            (true, true) => 5.0,
+            (true, false) => 25.0,
+            _ => 150.0,
+        };
+        let near = |position| Place { name: String::new(), position, radius };
+        let ground = |x: f32, z: f32| c.world.terrain.at(x, z);
         match to {
             Arrival::Camera(camera) => (flight.camera, flight.goal, flight.ground) = (camera, None, None),
             Arrival::Field(map, x, y) => {
-                let Some(at) = self.marks.visit(k.data, &map, x, y) else { return };
+                let Some(at) = self.marks.visit(k.data, &map, x, y, &ground) else { return };
                 flight.visit(&near(at), &c.world.terrain);
             }
             Arrival::Thing(map, what) => {
                 let e = what.split_once('/').and_then(|(key, n)| k.data.get(&map)?.value[key].get(n.parse::<usize>().ok()?));
                 let field = |key: &str| e.and_then(|e| e[key].as_f64()).map_or(16.0, |v| v as f32);
-                let Some(at) = self.marks.visit(k.data, &map, field("x"), field("y")) else { return };
+                let place = e.and_then(position).map(|p| (p[0], p[2]));
+                // Without anything special the middle of the area
+                let middle = || k.data.get(&map).and_then(|r| extent(&r.value)).map(|r| (r.center().x, r.center().y));
+                let (x, y) = place.or_else(middle).unwrap_or((field("x"), field("y")));
+                let Some(at) = self.marks.visit(k.data, &map, x, y, &ground) else { return };
                 flight.visit(&near(at), &c.world.terrain);
                 self.marks.select(&map, &what);
             }
@@ -374,6 +399,8 @@ impl WorldView {
         let mut go = None;
         if let (Some(matrix), Some(k)) = (c.world.matrix, &mut known) {
             go = self.marks.show(ui, &resp, &camera, matrix, k);
+        } else if let (Some(map), Some(k)) = (&c.world.map, &mut known) {
+            go = self.marks.show_meters(ui, &resp, &camera, map, k);
         }
         if self.labels {
             for (p, at) in labels(&c.world.places, &camera, rect) {
@@ -405,8 +432,8 @@ impl WorldView {
                     action = Some(Action::Save(super::snapshot(renderer, &c.world.name)));
                 }
             });
-            if c.world.matrix.is_some() {
-                ui.horizontal_wrapped(|ui| self.marks.bar(ui, known.as_ref().map(|k| &**k.data), &camera));
+            if c.world.matrix.is_some() || c.world.map.is_some() {
+                ui.horizontal_wrapped(|ui| self.marks.bar(ui, known.as_ref().map(|k| &**k.data), &camera, c.world.map.is_some()));
             }
         });
         floating(ui, rect, "world_help", egui::Align2::LEFT_BOTTOM, &mut |ui| {

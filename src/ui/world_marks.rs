@@ -1,7 +1,7 @@
 //! What is on the maps of a world: people, warps, signs, triggers and where one
 //! can walk, drawn over the view of the camera.
 
-use super::map_view::{LAYERS, destination, hint, mark, paint, person};
+use super::map_view::{LAYERS, destination, hint, in_meters, mark, paint, person, position, spot as dot};
 use super::pictures::Pictures;
 use super::{data_view::Go, floating, theme};
 use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, Stroke, Ui, vec2};
@@ -9,8 +9,11 @@ use glam::Vec3;
 use pkm_rom_viewer::gamedata::Dataset;
 use pkm_rom_viewer::library::Source;
 use pkm_rom_viewer::render::Camera;
+use pkm_rom_viewer::world::Collision;
 use serde_json::Value;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
+use std::sync::mpsc::{Receiver, channel};
 
 /// World units of a field, and fields along the side of a map piece
 const FIELD: f32 = 16.0;
@@ -31,7 +34,23 @@ struct Spot {
     size: [f32; 2],
 }
 
+/// Something on a map in meters
+struct Point {
+    /// Number in `maps`
+    map: usize,
+    layer: usize,
+    n: usize,
+    at: Vec3,
+}
+
 pub struct Marks {
+    /// World in meters with the maps in it, and everything on them
+    base: Option<String>,
+    maps: Vec<String>,
+    points: Vec<Point>,
+    /// Collision of the world, read in the background once it is wanted
+    shapes: Option<Collision>,
+    reading: Option<Receiver<Collision>>,
     layers: [bool; LAYERS.len()],
     collision: bool,
     /// Matrix the spots belong to
@@ -68,7 +87,7 @@ fn height(map: &Value, x: f32, y: f32) -> f32 {
 
 impl Default for Marks {
     fn default() -> Self {
-        Self { layers: [false; LAYERS.len()], collision: false, matrix: None, spots: Vec::new(), chosen: None, focus: None, target: None }
+        Self { base: None, maps: Vec::new(), points: Vec::new(), shapes: None, reading: None, layers: [false; LAYERS.len()], collision: false, matrix: None, spots: Vec::new(), chosen: None, focus: None, target: None }
     }
 }
 
@@ -96,9 +115,31 @@ impl Marks {
         }
     }
 
+    fn prepare_meters(&mut self, d: &Dataset, base: &str) {
+        if self.base.as_deref() == Some(base) {
+            return;
+        }
+        self.base = Some(base.to_owned());
+        (self.maps, self.points) = (Vec::new(), Vec::new());
+        for r in d.table("maps").iter().filter(|r| r.id == base || r.value["part_of"] == base) {
+            let map = self.maps.len();
+            self.maps.push(r.id.clone());
+            for (layer, (key, ..)) in LAYERS.iter().enumerate() {
+                let list = r.value[*key].as_array().into_iter().flatten().enumerate();
+                self.points.extend(list.filter_map(|(n, e)| Some(Point { map, layer, n, at: position(e)?.into() })));
+            }
+        }
+    }
+
     /// Position of a field of a map in the world, which becomes the target.
-    pub fn visit(&mut self, d: &Dataset, map: &str, x: f32, y: f32) -> Option<Vec3> {
+    /// Maps in meters have x and z, `ground` knows the height there.
+    pub fn visit(&mut self, d: &Dataset, map: &str, x: f32, y: f32, ground: &dyn Fn(f32, f32) -> Option<f32>) -> Option<Vec3> {
         let v = &d.get(map)?.value;
+        if in_meters(v) {
+            let at = Vec3::new(x, ground(x, y).unwrap_or(0.0), y);
+            (self.chosen, self.target, self.focus) = (Some(map.to_owned()), Some(at), None);
+            return Some(at);
+        }
         let s = spot(map, v)?;
         let at = Vec3::new((s.corner[0] + x + 0.5) * FIELD, height(v, x, y) * FIELD, (s.corner[1] + y + 0.5) * FIELD);
         (self.chosen, self.target, self.focus) = (Some(map.to_owned()), Some(at), None);
@@ -125,10 +166,15 @@ impl Marks {
     }
 
     /// Switches for the toolbar
-    pub fn bar(&mut self, ui: &mut Ui, d: Option<&Dataset>, camera: &Camera) {
-        for (i, (_, name, color)) in LAYERS.iter().enumerate().filter(|(_, l)| l.0 != "hidden_objects") {
+    pub fn bar(&mut self, ui: &mut Ui, d: Option<&Dataset>, camera: &Camera, meters: bool) {
+        // Items, Pokémon, raids and places to fly to only have positions in meters.
+        for (i, (_, name, color)) in LAYERS.iter().enumerate().filter(|(i, l)| l.0 != "hidden_objects" && (meters || *i < 6)) {
             let text = egui::RichText::new(*name).color(if self.layers[i] { *color } else { theme::MUTED });
             ui.toggle_value(&mut self.layers[i], text);
+        }
+        if meters {
+            theme::toggle(ui, &mut self.collision, "Kollision").on_hover_text("Woran man hängen bleibt und worauf man steht. Aus der Nähe sichtbar.");
+            return;
         }
         theme::toggle(ui, &mut self.collision, "Begehbarkeit").on_hover_text("Rot: gesperrt, blau: Wasser, grün: Gras, gelb: Kanten und anderes. Aus der Nähe sichtbar.");
         let Some(d) = d.filter(|_| self.active()) else { return };
@@ -147,6 +193,73 @@ impl Marks {
                 (self.chosen, self.focus) = (Some(now), None);
             }
         }
+    }
+
+    fn read_shapes(&mut self, ui: &Ui, base: &str, k: &Known) {
+        if self.shapes.is_some() {
+            return;
+        }
+        if let Some(r) = &self.reading {
+            self.shapes = r.try_recv().ok();
+            return;
+        }
+        let path = k.data.get(base).and_then(|r| r.value["world_view"].as_str()).unwrap_or_default();
+        let Some(asset) = k.source.assets().iter().position(|a| a.path == path) else { return };
+        let (tx, rx) = channel();
+        let (source, ctx) = (k.source.clone(), ui.ctx().clone());
+        self.reading = Some(rx);
+        rayon::spawn(move || {
+            let read = || source.load_collision(asset).unwrap_or_default();
+            let _ = tx.send(catch_unwind(AssertUnwindSafe(read)).unwrap_or_default());
+            ctx.request_repaint();
+        });
+    }
+
+    /// Draws what is on a world in meters.
+    pub fn show_meters(&mut self, ui: &mut Ui, resp: &egui::Response, camera: &Camera, base: &str, k: &mut Known) -> Option<Go> {
+        self.prepare_meters(k.data, base);
+        let rect = resp.rect;
+        let p = ui.painter().with_clip_rect(rect);
+        let aspect = rect.width() / rect.height().max(1.0);
+        let project = |v: Vec3| camera.project(v, aspect).map(|[x, y]| rect.min + vec2(x, y) * rect.size()).filter(|c| rect.contains(*c));
+        if self.collision {
+            self.read_shapes(ui, base, k);
+            match &self.shapes {
+                Some(c) => walls(&p, c, camera, &|v| camera.project(v, aspect).map(|[x, y]| rect.min + vec2(x, y) * rect.size())),
+                None => _ = p.text(rect.center_bottom() - vec2(0.0, 84.0), Align2::CENTER_BOTTOM, "Kollision wird gelesen …", FontId::proportional(13.0), theme::TEXT),
+            }
+        }
+        let pointer = resp.hover_pos();
+        let (mut hovered, mut nearest, mut hidden) = (None, 9.0, false);
+        for t in self.points.iter().filter(|t| self.layers[t.layer]) {
+            let (key, _, color) = LAYERS[t.layer];
+            // Thousands of marks at once would only be a carpet.
+            let reach = match key {
+                "fly_points" => f32::MAX,
+                "warps" => 2500.0,
+                "hidden_items" | "triggers" => 500.0,
+                _ => 1200.0,
+            };
+            if camera.distance > reach || t.at.distance(camera.target) > 2.5 * reach {
+                hidden |= camera.distance > reach;
+                continue;
+            }
+            let Some(c) = project(t.at) else { continue };
+            let focused = self.focus.as_ref().is_some_and(|f| (f.1, f.2) == (t.layer, t.n) && f.0 == self.maps[t.map]);
+            dot(&p, c, key, color, focused);
+            if let Some(away) = pointer.map(|p| p.distance(c)).filter(|a| *a < nearest) {
+                (hovered, nearest) = (Some((self.maps[t.map].clone(), t.layer, t.n)), away);
+            }
+        }
+        if let Some(c) = self.target.and_then(project) {
+            p.circle_stroke(c, 14.0, Stroke::new(5.0, Color32::BLACK));
+            p.circle_stroke(c, 14.0, Stroke::new(3.0, theme::ACCENT));
+        }
+        if hidden {
+            let text = "Näher heranzoomen, um Personen, Items und mehr zu sehen";
+            p.text(rect.center_bottom() - vec2(0.0, 60.0), Align2::CENTER_BOTTOM, text, FontId::proportional(13.0), theme::TEXT);
+        }
+        self.finish(ui, resp, hovered, k)
     }
 
     /// Draws everything and returns where a click leads.
@@ -210,6 +323,10 @@ impl Marks {
             let text = "Näher heranzoomen, um Personen, Warps und mehr zu sehen";
             p.text(rect.center_bottom() - vec2(0.0, 60.0), Align2::CENTER_BOTTOM, text, FontId::proportional(13.0), theme::TEXT);
         }
+        self.finish(ui, resp, hovered, k)
+    }
+
+    fn finish(&mut self, ui: &mut Ui, resp: &egui::Response, hovered: Option<(String, usize, usize)>, k: &mut Known) -> Option<Go> {
         if resp.clicked() {
             (self.focus, self.target) = (hovered.clone(), None);
         }
@@ -220,7 +337,7 @@ impl Marks {
                 resp.clone().on_hover_text_at_pointer(hint(k.data, key, &r.value[key][n]));
             }
         }
-        self.panel(ui, rect, k)
+        self.panel(ui, resp.rect, k)
     }
 
     /// What was clicked, with the target of a warp
@@ -260,6 +377,32 @@ fn ways(p: &egui::Painter, view: Rect, map: &Value, quad: &dyn Fn(f32, f32, f32,
         }
     }
     p.add(egui::Shape::mesh(mesh));
+}
+
+/// Colors the triangles around the camera's target: green to stand on, red
+/// what is too steep.
+fn walls(p: &egui::Painter, c: &Collision, camera: &Camera, project: &dyn Fn(Vec3) -> Option<Pos2>) {
+    if camera.distance > 400.0 {
+        return;
+    }
+    let view = p.clip_rect().expand(50.0);
+    let mut mesh = egui::Mesh::default();
+    let mut lines = Vec::new();
+    // More of them would slow the picture down without showing more.
+    for t in c.near(camera.target, (camera.distance * 0.8).clamp(12.0, 120.0)).take(40_000) {
+        let [Some(a), Some(b), Some(d)] = t.map(project) else { continue };
+        if !view.intersects(Rect::from_points(&[a, b, d])) {
+            continue;
+        }
+        let normal = (t[1] - t[0]).cross(t[2] - t[0]).normalize_or_zero();
+        let color = if normal.y.abs() > 0.7 { Color32::from_rgb(0x40, 0xD0, 0x60) } else { Color32::from_rgb(0xF0, 0x40, 0x40) };
+        let first = mesh.vertices.len() as u32;
+        [a, b, d].iter().for_each(|v| mesh.colored_vertex(*v, color.gamma_multiply(0.22)));
+        mesh.add_triangle(first, first + 1, first + 2);
+        lines.push(egui::Shape::closed_line(vec![a, b, d], Stroke::new(0.6, color.gamma_multiply(0.7))));
+    }
+    p.add(egui::Shape::mesh(mesh));
+    p.extend(lines);
 }
 
 #[cfg(test)]
@@ -340,14 +483,27 @@ pub mod tests {
         m.prepare(&d, 0);
         let shown = |m: &Marks| m.visible().map(|s| s.id.clone()).collect::<Vec<_>>();
         assert_eq!(shown(&m), ["map/0", "map/1"]);
-        m.visit(&d, "map/2", 0.0, 0.0);
+        m.visit(&d, "map/2", 0.0, 0.0, &|_, _| None);
         assert_eq!(shown(&m), ["map/0", "map/2"]);
         assert_eq!(matrix_of(&d, "map/3"), Some(7));
     }
 
     #[test]
+    fn worlds_in_meters_show_all_their_areas() {
+        let mut d = Dataset::default();
+        let person = json!([{"position": [5.0, 1.0, -3.0]}]);
+        d.add("maps", "map/world", "Welt", json!({"unit": "meters"}));
+        d.add("maps", "map/a", "Gebiet", json!({"unit": "meters", "part_of": "map/world", "people": person}));
+        d.add("maps", "map/b", "Raum", json!({"unit": "meters", "people": person}));
+        let mut m = Marks::default();
+        m.prepare_meters(&d, "map/world");
+        assert_eq!((m.maps.as_slice(), m.points.len(), m.points[0].at), (&["map/world".to_owned(), "map/a".to_owned()][..], 1, Vec3::new(5.0, 1.0, -3.0)));
+        assert_eq!(m.visit(&d, "map/a", 1.0, 2.0, &|_, _| Some(7.0)), Some(Vec3::new(1.0, 7.0, 2.0)));
+    }
+
+    #[test]
     fn fields_have_a_place_in_the_world() {
-        let at = Marks::default().visit(&data(), "map/1", 3.0, 4.0).unwrap();
+        let at = Marks::default().visit(&data(), "map/1", 3.0, 4.0, &|_, _| None).unwrap();
         assert_eq!(at, Vec3::new((32.0 + 3.5) * 16.0, 32.0, (32.0 + 4.5) * 16.0));
     }
 }

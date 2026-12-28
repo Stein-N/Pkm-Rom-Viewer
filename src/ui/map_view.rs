@@ -12,29 +12,63 @@ use std::sync::Arc;
 
 /// Fields of a map that hold things with a position, their German names and
 /// colors, from bottom to top
-pub const LAYERS: [(&str, &str, Color32); 6] = [
+pub const LAYERS: [(&str, &str, Color32); 10] = [
     ("triggers", "Auslöser", Color32::from_rgb(0xB9, 0x7A, 0xF0)),
     ("warps", "Warps", Color32::from_rgb(0x4F, 0xA8, 0xFF)),
     ("signs", "Schilder", Color32::from_rgb(0xFF, 0xC4, 0x4D)),
     ("hidden_objects", "Verstecktes", Color32::from_rgb(0xFF, 0x8F, 0x4D)),
     ("hidden_items", "Versteckte Items", Color32::from_rgb(0x4D, 0xE0, 0xC8)),
     ("people", "Personen", Color32::from_rgb(0xF0, 0x52, 0x5C)),
+    ("items", "Items", Color32::from_rgb(0x7D, 0xE0, 0x5A)),
+    ("pokemon", "Wilde Pokémon", Color32::from_rgb(0xFF, 0x6F, 0xC4)),
+    ("raid_dens", "Raids", Color32::from_rgb(0xC8, 0xD8, 0xFF)),
+    ("fly_points", "Flugpunkte", Color32::from_rgb(0xFF, 0xF0, 0x70)),
 ];
+
+/// Names for a single thing of each layer
+const ONE: [&str; LAYERS.len()] =
+    ["Auslöser", "Warp", "Schild", "Versteckt", "Verstecktes Item", "Person", "Item", "Pokémon", "Raid", "Flugpunkt"];
+
+/// Whether the positions of a map are meters instead of fields
+pub fn in_meters(map: &Value) -> bool {
+    map["unit"] == "meters"
+}
+
+/// Position in meters: x, height and z
+pub fn position(e: &Value) -> Option<[f32; 3]> {
+    let p = &e["position"];
+    Some([number(&p[0])?, number(&p[1])?, number(&p[2])?])
+}
+
+/// Corner and size of a map in meters, seen from above
+pub fn extent(map: &Value) -> Option<Rect> {
+    let end = |k: &str| Some(pos2(number(&map["bounds"][k][0])?, number(&map["bounds"][k][2])?));
+    Some(Rect::from_min_max(end("min")?, end("max")?)).filter(|r| r.width() > 0.0 && r.height() > 0.0)
+}
+
+/// The picture for a map in meters and what it covers. Areas of an open
+/// world are a part of its picture.
+pub fn backing<'a>(d: &'a Dataset, map: &'a Value) -> Option<(&'a str, Rect)> {
+    let own = |v: &'a Value| Some((v["picture"].as_str()?, extent(v)?));
+    own(map).or_else(|| own(&d.get(map["part_of"].as_str()?)?.value))
+}
 
 pub struct MapView {
     id: String,
     pan: Pan,
-    layers: [bool; 6],
+    layers: [bool; LAYERS.len()],
     collision: bool,
     /// Layer and number of what was clicked
     focus: Option<(usize, usize)>,
-    /// The field one came to
+    /// The field one came to, or x and z in meters
     target: Option<(f32, f32)>,
+    /// The same until the map is shown in the middle
+    arriving: Option<Pos2>,
 }
 
 impl Default for MapView {
     fn default() -> Self {
-        Self { id: String::new(), pan: Pan::default(), layers: [true; 6], collision: false, focus: None, target: None }
+        Self { id: String::new(), pan: Pan::default(), layers: [true; LAYERS.len()], collision: false, focus: None, target: None, arriving: None }
     }
 }
 
@@ -51,7 +85,7 @@ impl MapView {
 
     /// Moves to a field, for example the end of a warp.
     pub fn visit(&mut self, x: f32, y: f32) {
-        self.target = Some((x, y));
+        (self.target, self.arriving) = (Some((x, y)), Some(pos2(x, y)));
         self.focus = None;
         self.pan.center_on(pos2((x + 0.5) * 16.0, (y + 0.5) * 16.0), 3.0);
     }
@@ -60,8 +94,7 @@ impl MapView {
     pub fn focus<'a>(&self, r: &'a Record) -> Option<(String, &'a Value)> {
         let (layer, n) = self.focus?;
         let v = r.value[LAYERS[layer].0].get(n)?;
-        let one = ["Auslöser", "Warp", "Schild", "Versteckt", "Verstecktes Item", "Person"][layer];
-        Some((format!("{one} {}", v["number"].as_u64().unwrap_or(n as u64)), v))
+        Some((format!("{} {}", ONE[layer], v["number"].as_u64().unwrap_or(n as u64)), v))
     }
 
     /// Selects the thing with this number, e.g. `warps/0`, or
@@ -75,9 +108,10 @@ impl MapView {
         self.focus = LAYERS.iter().position(|l| l.0 == key).zip(n.parse().ok());
     }
 
-    fn show_layers(&mut self, ui: &mut Ui) {
+    fn show_layers(&mut self, ui: &mut Ui, map: &Value) {
+        let used = |key: &str| key != "hidden_objects" && (LAYERS.iter().take(6).any(|l| l.0 == key) || map[key].as_array().is_some_and(|l| !l.is_empty()));
         ui.horizontal_wrapped(|ui| {
-            for (on, (_, name, color)) in self.layers.iter_mut().zip(LAYERS).filter(|(_, l)| l.0 != "hidden_objects").rev() {
+            for (on, (_, name, color)) in self.layers.iter_mut().zip(LAYERS).filter(|(_, l)| used(l.0)).rev() {
                 let button = theme::toggle(ui, on, name);
                 // The color it has on the map
                 let line = [button.rect.left_bottom() + vec2(8.0, -2.0), button.rect.right_bottom() + vec2(-8.0, -2.0)];
@@ -85,13 +119,88 @@ impl MapView {
             }
             // They are signs one cannot see.
             self.layers[3] = self.layers[2];
+            if in_meters(map) {
+                return;
+            }
             let hint = "Rot: blockiert, blau: Wasser, grün: hohes Gras, gelb: Kante, orange: Theke oder Baum, violett: Tür";
             theme::toggle(ui, &mut self.collision, "Begehbarkeit").on_hover_text(hint);
         });
     }
 
+    /// A map in meters: its picture with a mark for everything on it
+    fn show_meters(&mut self, ui: &mut Ui, d: &Dataset, r: &Record, pictures: &mut Pictures, source: &Arc<dyn Source>) -> Option<Go> {
+        let v = &r.value;
+        let rect = ui.available_rect_before_wrap();
+        let resp = ui.allocate_rect(rect, Sense::click_and_drag());
+        let p = ui.painter().with_clip_rect(rect);
+        p.rect_filled(rect, 0.0, theme::BG);
+        let points = LAYERS.iter().flat_map(|l| v[l.0].as_array().into_iter().flatten()).filter_map(position);
+        let around = points.fold(Rect::NOTHING, |r, [x, _, z]| r.union(Rect::from_center_size(pos2(x, z), vec2(4.0, 4.0))));
+        let Some(whole) = extent(v).or_else(|| Some(around).filter(|r| r.is_positive())) else {
+            p.text(rect.center(), Align2::CENTER_CENTER, "Zu diesem Gebiet ist keine Lage bekannt", FontId::proportional(14.0), theme::MUTED);
+            floating(ui, rect, "layers", Align2::LEFT_TOP, &mut |ui| self.show_layers(ui, v));
+            return None;
+        };
+        let free = Rect::from_min_max(rect.min + vec2(0.0, 76.0), rect.max);
+        // As many points as a map with fields would have
+        let k = 1000.0 / whole.width().max(whole.height());
+        let area = self.pan.update(ui, &resp, free, whole.size() * k, 0.88);
+        let size = self.pan.zoom * k;
+        // The position one came to is given in meters.
+        if let Some(at) = self.arriving.take() {
+            self.pan.center_on(((at - whole.min) * k).to_pos2(), 1.5);
+        }
+        match backing(d, v).and_then(|(path, covers)| Some((pictures.get(ui.ctx(), source, path)?, covers))) {
+            Some((t, covers)) => {
+                let part = |a: Pos2| pos2((a.x - covers.min.x) / covers.width(), (a.y - covers.min.y) / covers.height());
+                _ = p.image(t.handle.id(), area, Rect::from_min_max(part(whole.min), part(whole.max)), Color32::WHITE);
+            }
+            None => _ = p.rect_filled(area, 0.0, theme::CARD),
+        }
+        let pointer = resp.hover_pos();
+        let (mut hovered, mut nearest) = (None, 9.0);
+        for (layer, (key, _, color)) in LAYERS.iter().enumerate().filter(|(i, _)| self.layers[*i]) {
+            for (n, e) in v[*key].as_array().into_iter().flatten().enumerate() {
+                let Some([x, _, z]) = position(e) else { continue };
+                let c = area.min + (pos2(x, z) - whole.min) * size;
+                if !rect.contains(c) {
+                    continue;
+                }
+                spot(&p, c, key, *color, self.focus == Some((layer, n)));
+                if let Some(away) = pointer.map(|p| p.distance(c)).filter(|a| *a < nearest) {
+                    (hovered, nearest) = (Some((layer, n)), away);
+                }
+            }
+        }
+        if let Some((x, z)) = self.target {
+            let c = area.min + (pos2(x, z) - whole.min) * size;
+            p.circle_stroke(c, 12.0, Stroke::new(5.0, Color32::BLACK));
+            p.circle_stroke(c, 12.0, Stroke::new(3.0, theme::ACCENT));
+        }
+        if resp.clicked() {
+            self.focus = hovered;
+        }
+        if let Some(m) = pointer.map(|p| whole.min + (p - area.min) / size) {
+            let label = format!("x {:.0} m  z {:.0} m", m.x, m.y);
+            p.text(rect.right_bottom() + vec2(-14.0, -12.0), Align2::RIGHT_BOTTOM, label, FontId::proportional(12.0), theme::MUTED);
+        }
+        if let Some((layer, n)) = hovered {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+            resp.on_hover_text_at_pointer(hint(d, LAYERS[layer].0, &v[LAYERS[layer].0][n]));
+        }
+        floating(ui, rect, "layers", Align2::LEFT_TOP, &mut |ui| self.show_layers(ui, v));
+        let mut go = None;
+        if let Some((1, n)) = self.focus {
+            floating(ui, rect, "warp", Align2::LEFT_BOTTOM, &mut |ui| go = go.take().or(destination(ui, d, &v["warps"][n], pictures, source)));
+        }
+        go
+    }
+
     pub fn show(&mut self, ui: &mut Ui, d: &Dataset, r: &Record, pictures: &mut Pictures, source: &Arc<dyn Source>) -> Option<Go> {
         let v = &r.value;
+        if in_meters(v) {
+            return self.show_meters(ui, d, r, pictures, source);
+        }
         let rect = ui.available_rect_before_wrap();
         let resp = ui.allocate_rect(rect, Sense::click_and_drag());
         let (w, h) = (number(&v["width"]).unwrap_or(1.0), number(&v["height"]).unwrap_or(1.0));
@@ -151,7 +260,7 @@ impl MapView {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
             resp.on_hover_text_at_pointer(hint(d, LAYERS[layer].0, &v[LAYERS[layer].0][n]));
         }
-        floating(ui, rect, "layers", Align2::LEFT_TOP, &mut |ui| self.show_layers(ui));
+        floating(ui, rect, "layers", Align2::LEFT_TOP, &mut |ui| self.show_layers(ui, v));
         if let Some((1, n)) = self.focus {
             let warp = &v["warps"][n];
             floating(ui, rect, "warp", Align2::LEFT_BOTTOM, &mut |ui| {
@@ -168,6 +277,16 @@ impl MapView {
 pub fn destination(ui: &mut Ui, d: &Dataset, warp: &Value, pictures: &mut Pictures, source: &Arc<dyn Source>) -> Option<Go> {
     ui.set_max_width(260.0);
     let Some(map) = warp["to_map"].as_str().and_then(|m| d.get(m)) else {
+        // Doors of shops open a menu instead of leading somewhere.
+        if let Some(shop) = warp["shop"].as_str().and_then(|s| d.get(s)) {
+            ui.label(egui::RichText::new(&shop.name).font(theme::bold(14.0)).color(Color32::WHITE));
+            ui.label("Diese Tür öffnet das Menü des Geschäfts.");
+            return ui.button("Angebot zeigen").clicked().then(|| Go::Record(shop.id.clone()));
+        }
+        if warp["shop_name"].is_string() {
+            ui.label("Diese Tür öffnet das Menü eines Geschäfts.");
+            return None;
+        }
         let maps: Vec<&str> = warp["possible_maps"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
         if maps.is_empty() {
             ui.label(if warp["set_by_program"] == true { "Das Ziel legt erst das laufende Spiel fest." } else { "Dieser Warp hat kein festes Ziel." });
@@ -185,6 +304,9 @@ pub fn destination(ui: &mut Ui, d: &Dataset, warp: &Value, pictures: &mut Pictur
         return go;
     };
     ui.label(egui::RichText::new(&map.name).font(theme::bold(14.0)).color(Color32::WHITE));
+    if in_meters(&map.value) {
+        return destination_in_meters(ui, d, map, warp, pictures, source);
+    }
     let (w, h) = (number(&map.value["width"]).unwrap_or(1.0), number(&map.value["height"]).unwrap_or(1.0));
     let to = number(&warp["to_x"]).zip(number(&warp["to_y"]));
     let picture = map.value["picture"].as_str().and_then(|path| pictures.get(ui.ctx(), source, path));
@@ -213,6 +335,54 @@ pub fn destination(ui: &mut Ui, d: &Dataset, warp: &Value, pictures: &mut Pictur
         Some((x, y)) => Go::Place(map.id.clone(), x, y),
         None => Go::Record(map.id.clone()),
     })
+}
+
+fn destination_in_meters(ui: &mut Ui, d: &Dataset, map: &Record, warp: &Value, pictures: &mut Pictures, source: &Arc<dyn Source>) -> Option<Go> {
+    let to = Some(&warp["to_position"]).and_then(|p| Some(pos2(number(&p[0])?, number(&p[2])?)));
+    if let Some((path, covers)) = backing(d, &map.value) {
+        // Rooms are shown as a whole, open worlds around the target.
+        let part = match to {
+            Some(at) if covers.width().max(covers.height()) > 400.0 => Rect::from_center_size(at, vec2(320.0, 240.0)),
+            _ => covers,
+        };
+        let k = (240.0 / part.width()).min(180.0 / part.height());
+        let (area, _) = ui.allocate_exact_size(part.size() * k, Sense::hover());
+        match pictures.get(ui.ctx(), source, path) {
+            Some(t) => {
+                let uv = |a: Pos2| pos2((a.x - covers.min.x) / covers.width(), (a.y - covers.min.y) / covers.height());
+                ui.painter().image(t.handle.id(), area, Rect::from_min_max(uv(part.min), uv(part.max)), Color32::WHITE);
+            }
+            None => _ = ui.painter().rect_filled(area, 0.0, theme::CARD),
+        }
+        if let Some(at) = to {
+            let c = area.min + (at - part.min) * k;
+            ui.painter().circle_stroke(c, 7.0, Stroke::new(4.0, Color32::BLACK));
+            ui.painter().circle_stroke(c, 7.0, Stroke::new(2.0, theme::ACCENT));
+        }
+    }
+    let clicked = ui.add(theme::primary("Zur Karte").min_size(vec2(ui.available_width().min(240.0), 28.0))).clicked();
+    clicked.then(|| match to {
+        Some(at) => Go::Place(map.id.clone(), at.x, at.y),
+        None => Go::Record(map.id.clone()),
+    })
+}
+
+/// A mark that keeps its size, for maps without fields
+pub fn spot(p: &egui::Painter, c: Pos2, key: &str, color: Color32, focused: bool) {
+    let r = match key {
+        "hidden_items" | "triggers" => 2.5,
+        "warps" | "fly_points" => 5.0,
+        _ => 4.0,
+    };
+    if key == "warps" {
+        p.rect_filled(Rect::from_center_size(c, vec2(2.0 * r, 2.0 * r)), 2.0, color);
+    } else {
+        p.circle_filled(c, r, color);
+    }
+    p.circle_stroke(c, r + 0.5, Stroke::new(1.0, Color32::from_black_alpha(160)));
+    if focused {
+        p.circle_stroke(c, r + 4.0, Stroke::new(2.0, Color32::WHITE));
+    }
 }
 
 /// Names of the neighbors at the edges, to go there
@@ -254,10 +424,10 @@ fn neighbors(ui: &Ui, p: &egui::Painter, d: &Dataset, v: &Value, area: Rect, siz
 pub fn hint(d: &Dataset, kind: &str, e: &Value) -> String {
     let name = |key: &str| e[key].as_str().map(|s| d.label(s));
     if kind == "warps" {
-        let to = name("to_map").unwrap_or_else(|| if e["to_last_map"] == true { "letzte Karte".into() } else { "Ziel nicht festgelegt".into() });
+        let to = name("to_map").or_else(|| name("shop")).unwrap_or_else(|| if e["to_last_map"] == true { "letzte Karte".into() } else { "Ziel nicht festgelegt".into() });
         return format!("Warp {}: {to}", e["number"]);
     }
-    let what = name("trainer").map(|t| format!("Trainer {t}")).or_else(|| Some(format!("Item {}", name("item")?))).or_else(|| name("pokemon"));
+    let what = name("trainer").map(|t| format!("Trainer {t}")).or_else(|| Some(format!("Item {}", name("item")?))).or_else(|| Some(format!("{} Lv. {}", name("pokemon")?, e["level"]))).or_else(|| e["place"].as_str().map(str::to_owned));
     let text = spoken(d, e).first().and_then(|t| d.get(t)).map(|t| t.name.clone());
     let parts: Vec<String> = [what, text].into_iter().flatten().collect();
     if parts.is_empty() { format!("{} {}", LAYERS.iter().find(|l| l.0 == kind).map_or("", |l| l.1), e["number"]) } else { parts.join("\n") }
@@ -384,6 +554,19 @@ mod tests {
         assert_eq!(hint(&d, "warps", &json!({"number": 1, "to_map": "map/2"})), "Warp 1: Haus");
         assert_eq!(hint(&d, "signs", &json!({"number": 0, "text": "text/1"})), "Willkommen");
         assert_eq!(hint(&d, "people", &json!({"number": 4})), "Personen 4");
+    }
+
+    #[test]
+    fn areas_use_a_part_of_the_picture_of_their_world() {
+        let bounds = |a: f32, b: f32| json!({"min": [a, 0, a], "max": [b, 0, b]});
+        let mut d = Dataset::default();
+        d.add("maps", "map/world", "Welt", json!({"unit": "meters", "picture": "map/world", "bounds": bounds(0.0, 1000.0)}));
+        d.add("maps", "map/area", "Gebiet", json!({"unit": "meters", "part_of": "map/world", "bounds": bounds(100.0, 200.0)}));
+        d.add("maps", "map/lost", "Nirgendwo", json!({"unit": "meters"}));
+        let of = |id: &str| backing(&d, &d.get(id).unwrap().value);
+        assert_eq!(of("map/area"), Some(("map/world", Rect::from_min_max(pos2(0.0, 0.0), pos2(1000.0, 1000.0)))));
+        assert_eq!((of("map/lost"), extent(&d.get("map/area").unwrap().value).map(|r| r.width())), (None, Some(100.0)));
+        assert_eq!((position(&json!({"position": [1, 2, 3]})), position(&json!({"x": 1}))), (Some([1.0, 2.0, 3.0]), None));
     }
 
     #[test]

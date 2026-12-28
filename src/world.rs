@@ -178,6 +178,41 @@ pub struct Prop {
     pub radius: f32,
 }
 
+/// Triangles one cannot walk through or stands on, sorted into squares
+#[derive(Default)]
+pub struct Collision {
+    squares: HashMap<(i32, i32), Vec<[Vec3; 3]>>,
+}
+
+impl Collision {
+    const SIDE: f32 = 32.0;
+
+    fn square(x: f32, z: f32) -> (i32, i32) {
+        ((x / Self::SIDE).floor() as i32, (z / Self::SIDE).floor() as i32)
+    }
+
+    pub fn add(&mut self, t: [Vec3; 3]) {
+        let middle = (t[0] + t[1] + t[2]) / 3.0;
+        if middle.is_finite() {
+            self.squares.entry(Self::square(middle.x, middle.z)).or_default().push(t);
+        }
+    }
+
+    pub fn len(&self) -> usize {
+        self.squares.values().map(Vec::len).sum()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.squares.is_empty()
+    }
+
+    /// Triangles around a place
+    pub fn near(&self, at: Vec3, reach: f32) -> impl Iterator<Item = &[Vec3; 3]> {
+        let (a, b) = (Self::square(at.x - reach, at.z - reach), Self::square(at.x + reach, at.z + reach));
+        (a.0..=b.0).flat_map(move |x| (a.1..=b.1).map(move |z| (x, z))).filter_map(|k| self.squares.get(&k)).flatten()
+    }
+}
+
 #[derive(Default)]
 pub struct World {
     pub name: String,
