@@ -67,6 +67,11 @@ impl DataView {
         *self = Self::default();
     }
 
+    /// The data and pictures, for other views
+    pub fn shared(&mut self) -> Option<(&Arc<Dataset>, &mut Pictures)> {
+        Some((self.data.as_ref()?, &mut self.pictures))
+    }
+
     pub fn is_loaded(&self) -> bool {
         self.data.is_some()
     }
@@ -127,7 +132,7 @@ impl DataView {
         }
     }
 
-    fn go(&mut self, to: Go) -> Option<Action> {
+    pub fn go(&mut self, to: Go) -> Option<Action> {
         match to {
             Go::Record(id) => self.open(&id),
             Go::Asset(path) => return Some(Action::Open(path)),

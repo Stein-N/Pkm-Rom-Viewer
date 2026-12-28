@@ -1,9 +1,12 @@
 //! Free camera over a whole map.
 
+use super::data_view::Go;
+use super::world_marks::{Known, Marks, matrix_of};
 use super::{Viewport, floating, theme};
 use eframe::egui::{self, Rect, Sense, Ui, vec2};
 use eframe::egui_wgpu;
 use glam::Vec3;
+use pkm_rom_viewer::library::Kind;
 use pkm_rom_viewer::render::{Camera, Renderer, WorldOptions};
 use pkm_rom_viewer::world::{Place, Terrain, World};
 
@@ -23,6 +26,20 @@ pub struct WorldView {
     current: Option<Current>,
     tab: Tab,
     search: String,
+    marks: Marks,
+    /// Worlds one came from through warps, with the camera there
+    back: Vec<(String, Camera)>,
+    /// What to do in the world with this path once it is loaded
+    pending: Option<(String, Arrival)>,
+}
+
+#[derive(Clone)]
+enum Arrival {
+    /// Map and field
+    Field(String, f32, f32),
+    Camera(Camera),
+    /// Map and something on it, e.g. `warps/0`
+    Thing(String, String),
 }
 
 struct Current {
@@ -51,6 +68,10 @@ pub enum Action {
     /// Write the map with all models in this variant
     Export(usize),
     Save(super::Output),
+    /// Show another world, by the number of its asset
+    Load(usize),
+    /// Show something in the tab for data
+    Data(Go),
 }
 
 /// Viewport input of one frame, independent of the UI library.
@@ -181,11 +202,17 @@ impl WorldView {
             current: None,
             tab: Tab::Places,
             search: String::new(),
+            marks: Marks::default(),
+            back: Vec::new(),
+            pending: None,
         }
     }
 
     pub fn clear(&mut self) {
         self.current = None;
+        self.marks.leave();
+        self.back.clear();
+        self.pending = None;
         if let Some(r) = &mut self.renderer {
             r.set_world(None);
         }
@@ -194,14 +221,84 @@ impl WorldView {
     pub fn set(&mut self, world: World, path: String, variant: usize) {
         // Another season keeps the camera.
         let before = self.current.take().filter(|c| c.path == path);
+        if before.is_none() {
+            self.marks.leave();
+        }
         let (flight, time) = before.map_or((None, 0.0), |c| (c.flight, c.time));
         self.tab = if world.places.is_empty() { Tab::Info } else { Tab::Places };
         self.current = Some(Current { world, path, variant, fresh: true, flight, time, in_view: 0 });
     }
 
-    /// Flies to the first place containing `name`.
+    /// Whether the data of the game are needed to show what is on the maps
+    pub fn wants_data(&self) -> bool {
+        self.current.as_ref().is_some_and(|c| c.world.matrix.is_some()) && (self.marks.active() || self.pending.is_some())
+    }
+
+    /// The data cannot be read.
+    pub fn no_data(&mut self) {
+        self.marks.switch(false);
+        self.pending = None;
+    }
+
+    /// Goes where a warp leads. That may be another world.
+    fn go(&mut self, to: Go, k: &Known) -> Option<Action> {
+        let Go::Place(map, x, y) = to else { return Some(Action::Data(to)) };
+        let c = self.current.as_ref()?;
+        let matrix = matrix_of(k.data, &map)?;
+        let assets = k.source.assets();
+        let end = format!("#{matrix}");
+        let path = if c.world.matrix == Some(matrix) { Some(c.path.clone()) } else { assets.iter().find(|a| a.kind == Kind::World && a.path.ends_with(&end)).map(|a| a.path.clone()) };
+        let Some(path) = path else { return Some(Action::Data(Go::Place(map, x, y))) };
+        if let Some(f) = &c.flight {
+            self.back.push((c.path.clone(), f.camera));
+        }
+        self.travel(path, Arrival::Field(map, x, y), k)
+    }
+
+    fn travel(&mut self, path: String, to: Arrival, k: &Known) -> Option<Action> {
+        let here = self.current.as_ref().is_some_and(|c| c.path == path);
+        let load = k.source.assets().iter().position(|a| a.path == path).filter(|_| !here);
+        self.pending = Some((path, to));
+        load.map(Action::Load)
+    }
+
+    /// Moves the camera once the right world is there.
+    fn arrive(&mut self, k: &Known, aspect: f32) {
+        let Some(c) = &mut self.current else { return };
+        let Some((_, to)) = self.pending.take_if(|p| p.0 == c.path) else { return };
+        let jump = c.flight.is_none() || matches!(to, Arrival::Thing(..));
+        let flight = c.flight.get_or_insert_with(|| Flight::new(&c.world, aspect));
+        let near = |position| Place { name: String::new(), position, radius: 150.0 };
+        match to {
+            Arrival::Camera(camera) => (flight.camera, flight.goal, flight.ground) = (camera, None, None),
+            Arrival::Field(map, x, y) => {
+                let Some(at) = self.marks.visit(k.data, &map, x, y) else { return };
+                flight.visit(&near(at), &c.world.terrain);
+            }
+            Arrival::Thing(map, what) => {
+                let e = what.split_once('/').and_then(|(key, n)| k.data.get(&map)?.value[key].get(n.parse::<usize>().ok()?));
+                let field = |key: &str| e.and_then(|e| e[key].as_f64()).map_or(16.0, |v| v as f32);
+                let Some(at) = self.marks.visit(k.data, &map, field("x"), field("y")) else { return };
+                flight.visit(&near(at), &c.world.terrain);
+                self.marks.select(&map, &what);
+            }
+        }
+        // There is no way to fly along from another world.
+        if let Some((target, distance, pitch)) = flight.goal.take_if(|_| jump) {
+            (flight.camera.target, flight.camera.distance, flight.camera.pitch) = (target, distance, pitch);
+        }
+    }
+
+    /// Flies to the first place containing `name`, or shows a map with
+    /// everything on it: `map/3` or `map/3:warps/0`.
     pub fn visit(&mut self, name: &str) {
         let Some(c) = &mut self.current else { return };
+        if name.starts_with("map/") {
+            let (map, what) = name.split_once(':').unwrap_or((name, ""));
+            self.marks.switch(true);
+            self.pending = Some((c.path.clone(), Arrival::Thing(map.to_owned(), what.to_owned())));
+            return;
+        }
         let mut f = Flight::new(&c.world, 1.5);
         if let Some(p) = c.world.places.iter().find(|p| p.name.contains(name)) {
             f.visit(p, &c.world.terrain);
@@ -241,9 +338,12 @@ impl WorldView {
         action
     }
 
-    pub fn show(&mut self, ui: &mut Ui, state: &egui_wgpu::RenderState) -> Option<Action> {
+    pub fn show(&mut self, ui: &mut Ui, state: &egui_wgpu::RenderState, mut known: Option<Known>) -> Option<Action> {
         let rect = ui.available_rect_before_wrap();
         let resp = ui.allocate_rect(rect, Sense::click_and_drag());
+        if let Some(k) = &known {
+            self.arrive(k, rect.width() / rect.height().max(1.0));
+        }
         let c = self.current.as_mut()?;
         let renderer =
             self.renderer.get_or_insert_with(|| Renderer::new(state.device.clone(), state.queue.clone()));
@@ -271,6 +371,10 @@ impl WorldView {
         let (view, recreated, in_view) = renderer.render_world(&c.world, &camera, &self.options, c.time, size);
         c.in_view = in_view;
         self.viewport.paint(ui, rect, state, view, recreated);
+        let mut go = None;
+        if let (Some(matrix), Some(k)) = (c.world.matrix, &mut known) {
+            go = self.marks.show(ui, &resp, &camera, matrix, k);
+        }
         if self.labels {
             for (p, at) in labels(&c.world.places, &camera, rect) {
                 name_tag(ui, rect, at, &p.name);
@@ -301,11 +405,22 @@ impl WorldView {
                     action = Some(Action::Save(super::snapshot(renderer, &c.world.name)));
                 }
             });
+            if c.world.matrix.is_some() {
+                ui.horizontal_wrapped(|ui| self.marks.bar(ui, known.as_ref().map(|k| &**k.data), &camera));
+            }
         });
         floating(ui, rect, "world_help", egui::Align2::LEFT_BOTTOM, &mut |ui| {
             ui.label(theme::muted("Ziehen: bewegen  ·  Rechte Maustaste: drehen  ·  Mausrad: zoomen  ·  WASD, Q, E: fliegen"));
         });
-        action
+        let Some(k) = &known else { return action };
+        if !self.back.is_empty() {
+            let mut clicked = false;
+            floating(ui, rect, "world_back", egui::Align2::LEFT_TOP, &mut |ui| clicked |= ui.button("⏴ Zurück").clicked());
+            if let Some((path, camera)) = self.back.pop_if(|_| clicked) {
+                return self.travel(path, Arrival::Camera(camera), k);
+            }
+        }
+        action.or_else(|| self.go(go?, k))
     }
 }
 
@@ -415,6 +530,30 @@ mod tests {
             }
         });
         assert_eq!(exported, [3]);
+    }
+
+    #[test]
+    fn warps_lead_to_other_worlds_and_back() {
+        use crate::ui::world_marks::tests::{Fake, data};
+        let (data, source, mut pictures) = (std::sync::Arc::new(data()), Fake::new(), crate::ui::pictures::Pictures::default());
+        let k = Known { data: &data, pictures: &mut pictures, source: &source };
+        let world = |n| World { matrix: Some(n), ..Default::default() };
+        let mut v = WorldView::new();
+        v.set(world(0), "karten#0".into(), 0);
+        let start = flight();
+        v.current.as_mut().unwrap().flight = Some(flight());
+        // Not the world 17, whose number ends the same way
+        assert!(matches!(v.go(Go::Place("map/3".into(), 5.0, 6.0), &k), Some(Action::Load(1))));
+        v.set(world(7), "karten#7".into(), 0);
+        v.arrive(&k, 1.0);
+        let at = |v: &WorldView| v.current.as_ref().unwrap().flight.as_ref().unwrap().camera.target;
+        assert_eq!(at(&v), Vec3::new(5.5, 2.0, 32.0 + 6.5) * 16.0);
+        let (path, camera) = v.back.pop().unwrap();
+        assert!(matches!(v.travel(path, Arrival::Camera(camera), &k), Some(Action::Load(2))));
+        v.set(world(0), "karten#0".into(), 0);
+        v.arrive(&k, 1.0);
+        assert_eq!(at(&v), start.camera.target);
+        assert!(v.pending.is_none());
     }
 
     #[test]

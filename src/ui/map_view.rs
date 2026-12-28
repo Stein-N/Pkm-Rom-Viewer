@@ -12,7 +12,7 @@ use std::sync::Arc;
 
 /// Fields of a map that hold things with a position, their German names and
 /// colors, from bottom to top
-const LAYERS: [(&str, &str, Color32); 6] = [
+pub const LAYERS: [(&str, &str, Color32); 6] = [
     ("triggers", "Auslöser", Color32::from_rgb(0xB9, 0x7A, 0xF0)),
     ("warps", "Warps", Color32::from_rgb(0x4F, 0xA8, 0xFF)),
     ("signs", "Schilder", Color32::from_rgb(0xFF, 0xC4, 0x4D)),
@@ -186,16 +186,25 @@ pub fn destination(ui: &mut Ui, d: &Dataset, warp: &Value, pictures: &mut Pictur
     };
     ui.label(egui::RichText::new(&map.name).font(theme::bold(14.0)).color(Color32::WHITE));
     let (w, h) = (number(&map.value["width"]).unwrap_or(1.0), number(&map.value["height"]).unwrap_or(1.0));
-    let k = (240.0 / w).min(180.0 / h).min(16.0);
-    let (area, _) = ui.allocate_exact_size(vec2(w, h) * k, Sense::hover());
-    let whole = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
-    match map.value["picture"].as_str().and_then(|path| pictures.get(ui.ctx(), source, path)) {
-        Some(t) => _ = ui.painter().image(t.handle.id(), area, whole, Color32::WHITE),
+    let to = number(&warp["to_x"]).zip(number(&warp["to_y"]));
+    let picture = map.value["picture"].as_str().and_then(|path| pictures.get(ui.ctx(), source, path));
+    // Many rooms of the DS games fill only a corner of their map.
+    let whole = Rect::from_min_size(Pos2::ZERO, vec2(w, h));
+    let mut part = picture.map_or(whole, |t| Rect::from_min_max((t.filled.min / 16.0).floor(), (t.filled.max / 16.0).ceil())).intersect(whole);
+    if let Some((x, y)) = to {
+        part = part.union(Rect::from_min_size(pos2(x, y), vec2(1.0, 1.0)));
+    }
+    let k = (240.0 / part.width().max(1.0)).min(180.0 / part.height().max(1.0)).min(16.0);
+    let (area, _) = ui.allocate_exact_size(part.size() * k, Sense::hover());
+    match picture {
+        Some(t) => {
+            let uv = Rect::from_min_max(pos2(part.left() / w, part.top() / h), pos2(part.right() / w, part.bottom() / h));
+            ui.painter().image(t.handle.id(), area, uv, Color32::WHITE);
+        }
         None => _ = ui.painter().rect_filled(area, 0.0, theme::CARD),
     }
-    let to = number(&warp["to_x"]).zip(number(&warp["to_y"]));
     if let Some((x, y)) = to {
-        let c = area.min + vec2(x + 0.5, y + 0.5) * k;
+        let c = area.min + (pos2(x + 0.5, y + 0.5) - part.min) * k;
         ui.painter().circle_stroke(c, k.max(5.0), Stroke::new(4.0, Color32::BLACK));
         ui.painter().circle_stroke(c, k.max(5.0), Stroke::new(2.0, theme::ACCENT));
     }
@@ -242,7 +251,7 @@ fn neighbors(ui: &Ui, p: &egui::Painter, d: &Dataset, v: &Value, area: Rect, siz
 }
 
 /// What appears next to the pointer
-fn hint(d: &Dataset, kind: &str, e: &Value) -> String {
+pub fn hint(d: &Dataset, kind: &str, e: &Value) -> String {
     let name = |key: &str| e[key].as_str().map(|s| d.label(s));
     if kind == "warps" {
         let to = name("to_map").unwrap_or_else(|| if e["to_last_map"] == true { "letzte Karte".into() } else { "Ziel nicht festgelegt".into() });
@@ -254,7 +263,7 @@ fn hint(d: &Dataset, kind: &str, e: &Value) -> String {
     if parts.is_empty() { format!("{} {}", LAYERS.iter().find(|l| l.0 == kind).map_or("", |l| l.1), e["number"]) } else { parts.join("\n") }
 }
 
-fn mark(p: &egui::Painter, c: Rect, key: &str, color: Color32) {
+pub fn mark(p: &egui::Painter, c: Rect, key: &str, color: Color32) {
     let r = c.shrink(c.width() * 0.08);
     let line = Stroke::new((c.width() / 14.0).clamp(1.0, 3.0), color);
     match key {
@@ -270,7 +279,7 @@ fn mark(p: &egui::Painter, c: Rect, key: &str, color: Color32) {
 
 /// Draws the picture for the direction. The sheets hold down, up and left side
 /// by side; right is left in the mirror.
-fn person(p: &egui::Painter, c: Rect, t: &super::pictures::Picture, e: &Value) {
+pub fn person(p: &egui::Painter, c: Rect, t: &super::pictures::Picture, e: &Value) {
     let (w, h) = (t.width as f32, t.height as f32);
     let side = |key: &str, all: f32| number(&e["sprite_size"][key]).unwrap_or(16.0).clamp(1.0, all);
     let (fw, fh) = (side("width", w), side("height", h));
@@ -314,16 +323,7 @@ fn collision(p: &egui::Painter, view: Rect, v: &Value, cell: &dyn Fn(f32, f32) -
         }
         for (x, sign) in row.as_str().unwrap_or_default().chars().enumerate() {
             let c = cell(x as f32, y as f32);
-            let color = match sign {
-                field::FREE => continue,
-                field::BLOCKED => Color32::from_rgb(0xE0, 0x30, 0x30),
-                field::WATER | field::WATERFALL | field::WHIRLPOOL => Color32::from_rgb(0x30, 0x70, 0xF0),
-                field::GRASS => Color32::from_rgb(0x30, 0xC0, 0x40),
-                field::DOOR => Color32::from_rgb(0xD0, 0x60, 0xF0),
-                field::ICE => Color32::from_rgb(0x70, 0xE0, 0xF0),
-                field::COUNTER | field::CUT_TREE => Color32::from_rgb(0xF0, 0x90, 0x30),
-                _ => Color32::from_rgb(0xF0, 0xD0, 0x30),
-            };
+            let Some(color) = paint(sign) else { continue };
             if view.intersects(c) {
                 p.rect_filled(c.shrink(c.width() * 0.03), 0.0, color.gamma_multiply(0.45));
                 ledge(p, c, sign);
@@ -344,6 +344,20 @@ fn collision(p: &egui::Painter, view: Rect, v: &Value, cell: &dyn Fn(f32, f32) -
 }
 
 /// An arrow in the direction one can jump
+/// Color for a sign in the grid, none for free fields
+pub fn paint(sign: char) -> Option<Color32> {
+    Some(match sign {
+        field::FREE | field::OUTSIDE => return None,
+        field::BLOCKED => Color32::from_rgb(0xE0, 0x30, 0x30),
+        field::WATER | field::WATERFALL | field::WHIRLPOOL => Color32::from_rgb(0x30, 0x70, 0xF0),
+        field::GRASS | field::DARK_GRASS => Color32::from_rgb(0x30, 0xC0, 0x40),
+        field::DOOR => Color32::from_rgb(0xD0, 0x60, 0xF0),
+        field::ICE => Color32::from_rgb(0x70, 0xE0, 0xF0),
+        field::COUNTER | field::CUT_TREE => Color32::from_rgb(0xF0, 0x90, 0x30),
+        _ => Color32::from_rgb(0xF0, 0xD0, 0x30),
+    })
+}
+
 fn ledge(p: &egui::Painter, c: Rect, sign: char) {
     let d = match sign {
         field::LEDGE_DOWN => vec2(0.0, 1.0),

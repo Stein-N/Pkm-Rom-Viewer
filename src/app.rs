@@ -13,6 +13,7 @@ use crate::ui::sound_view::SoundView;
 use crate::ui::texture_view::TextureView;
 use crate::ui::theme;
 use crate::ui::update::Update;
+use crate::ui::world_marks::Known;
 use crate::ui::world_view::{self, WorldView};
 use eframe::egui::containers::menu::{MenuButton, MenuConfig};
 use eframe::egui::{self, Ui};
@@ -543,6 +544,9 @@ impl App {
                 Err(e) => {
                     self.fail(e);
                     // Otherwise they would be read again and again.
+                    if !self.data.is_loaded() {
+                        self.worlds.no_data();
+                    }
                     if let Some(g) = self.game.as_mut().filter(|g| g.browser.data && !self.data.is_loaded()) {
                         (g.browser.data, g.browser.has_data) = (false, false);
                     }
@@ -949,6 +953,9 @@ impl eframe::App for App {
         if source.is_some() && !self.data.is_loaded() {
             self.load_data(&ctx);
         }
+        if view == View::World && self.worlds.wants_data() {
+            self.load_data(&ctx);
+        }
         if matches!(view, View::Model | View::Texture | View::World) || view == View::Data && self.data.is_loaded() {
             let side = egui::Panel::right("details").default_size(330.0).size_range(260.0..=560.0);
             side.frame(theme::panel(theme::PANEL, 12)).show(ui, |ui| match view {
@@ -969,7 +976,9 @@ impl eframe::App for App {
             }
             View::World => {
                 if let Some(state) = frame.wgpu_render_state() {
-                    world_action = world_action.take().or(self.worlds.show(ui, state));
+                    let source = self.game.as_ref().map(|g| g.source.clone());
+                    let known = self.data.shared().zip(source.as_ref()).map(|((data, pictures), source)| Known { data, pictures, source });
+                    world_action = world_action.take().or(self.worlds.show(ui, state, known));
                 }
             }
             View::Texture => self.textures.show(ui),
@@ -981,6 +990,22 @@ impl eframe::App for App {
         let action = match world_action {
             Some(world_view::Action::Variant(v)) => Some(Action::Variant(v)),
             Some(world_view::Action::Save(o)) => Some(Action::Save(o)),
+            Some(world_view::Action::Load(i)) => {
+                if let Some(g) = &mut self.game {
+                    g.browser.select(g.source.assets(), i);
+                }
+                self.load(&ctx, i, 0);
+                None
+            }
+            Some(world_view::Action::Data(to)) => {
+                if let Some(g) = &mut self.game {
+                    g.browser.data = true;
+                }
+                if let Some(a) = self.data.go(to) {
+                    self.data_action(&ctx, a);
+                }
+                None
+            }
             Some(world_view::Action::Export(v)) => {
                 if let Some(i) = self.game.as_ref().and_then(|g| g.browser.selected) {
                     self.export_many(&ctx, vec![i], v);
