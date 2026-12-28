@@ -181,7 +181,15 @@ impl KatanaSource {
             .collect();
         pictures.sort();
         pictures.dedup();
-        for (_, name, path, group, file) in pictures {
+        // Every language has its own picture with the same name.
+        let mut seen: HashMap<String, usize> = HashMap::new();
+        for (_, mut name, mut path, group, file) in pictures {
+            let count = seen.entry(path.clone()).or_default();
+            *count += 1;
+            if *count > 1 {
+                name += &format!(" · {count}");
+                path += &format!("#{file:08x}");
+            }
             out.add(Asset { kind: Kind::Texture, group: group.into(), name, path }, Place::Picture(file));
         }
         textured.into_iter().for_each(|(asset, place)| out.add(asset, place));

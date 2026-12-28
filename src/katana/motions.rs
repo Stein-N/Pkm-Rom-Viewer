@@ -5,7 +5,7 @@ use super::hash;
 
 /// Animations of the older games, with the names they have there. Those for the
 /// water are 10000 higher, those for the air 20000.
-const COMMON: [&str; 54] = [
+const COMMON: [&str; 53] = [
     "00000_defaultwait01_loop", "00001_battlewait01_loop", "00010_defaultidle01", "00011_defaultidle02", "00021_turn_r090", "00024_turn_l090",
     "00030_walk01_loop", "00100_run01_loop", "00140_stepin01", "00145_stepout01", "00150_jump01", "00270_rest01", "00280_sleep01", "00290_eat01",
     "00293_eat02", "00300_roar01", "00320_refresh01", "00330_search01", "00400_attack01", "00410_attack02", "00420_attack03", "00450_rangeattack01",
@@ -14,7 +14,14 @@ const COMMON: [&str; 54] = [
     // Numbers of species that were not taken from Scarlet and Violet
     "00011_defaultidle01", "00041_walk01_loop", "00071_run01_loop", "00250_refresh01", "00260_search01", "00350_glad01", "00360_notice01",
     "00363_hate01", "01000_battlewait01", "01300_roar01", "01400_attack01", "01410_attack02", "01450_rangeattack01", "01460_rangeattack02",
-    "01500_damage01", "01501_damage02", "01520_down01", "00200_sleep01",
+    "01500_damage01", "01501_damage02", "01520_down01",
+];
+
+/// More of them, of which only the hash of the end of the name is known. The
+/// labels tell what they look like.
+const NAMELESS: [(u32, &str); 6] = [
+    (0x5317_FF74, "Brüllen 2"), (0xB6AB_C471, "Verharren"), (0xB99E_74D6, "Ducken"), (0x6A41_9171, "Aufrichten"),
+    (0xBCF9_2946, "Drehung 1"), (0xC040_8E4F, "Drehung 2"),
 ];
 
 /// Labels for the beginning, the repeated part and the end of a movement by
@@ -23,26 +30,26 @@ type Phases = &'static [(u32, &'static str)];
 type Labels = &'static [(u32, &'static str)];
 
 const CREATURE_PHASES: Phases = &[
-    (1500, "Gehen · Wasser/Luft"), (1600, "Rennen · Wasser/Luft"), (2020, "Schlafen"), (2025, "Schlafen · Wasser/Luft"), (2030, "Essen"),
-    (2035, "Essen · Wasser/Luft"), (2280, "Ohnmacht"), (2285, "Ohnmacht · Wasser/Luft"), (2290, "Ohnmacht · Wasser/Luft"),
+    (1500, "Gehen · Wasser oder Luft"), (1600, "Rennen · Wasser oder Luft"), (2020, "Schlafen"), (2025, "Schlafen · Wasser oder Luft"), (2030, "Essen"),
+    (2035, "Essen · Wasser oder Luft"), (2280, "Ohnmacht"), (2285, "Ohnmacht · Wasser oder Luft"), (2290, "Ohnmacht · Wasser oder Luft"),
 ];
 const CREATURE: Labels = &[
-    (0, "Stehen"), (5, "Stehen"), (100, "Stehen · Wasser/Luft"), (1000, "Gehen"), (1001, "Gehen · Schleife"), (1002, "Gehen · Ende"),
-    (1010, "Gehen · Wasser/Luft"), (1100, "Rennen"), (1101, "Rennen · Schleife"), (1102, "Rennen · Ende"), (1110, "Rennen · Wasser/Luft"),
-    (1200, "Sprung · Start"), (1201, "Sprung · Luft"), (1202, "Sprung · Landung"), (1210, "Sprung · Wasser/Luft · Start"),
-    (1211, "Sprung · Wasser/Luft"), (1212, "Sprung · Wasser/Luft · Landung"), (1400, "Drehung nach rechts"), (1401, "Drehung nach links"),
-    (1700, "Sprung · Wasser/Luft · Start"), (1701, "Sprung · Wasser/Luft"), (1702, "Sprung · Wasser/Luft · Ende"), (2000, "Reden"),
-    (2005, "Reden · Wasser"), (2040, "Brüllen"), (2045, "Brüllen · Wasser/Luft"), (2050, "Warten 1"), (2055, "Warten 1 · Wasser/Luft"),
-    (2060, "Warten 2"), (2065, "Warten 2 · Wasser/Luft"), (2070, "Schütteln"), (2075, "Schütteln · Wasser/Luft"), (2080, "Freude"),
-    (2085, "Freude"), (2090, "Bemerken"), (2095, "Bemerken · Wasser/Luft"), (2100, "Ablehnung"), (2105, "Ablehnung · Wasser/Luft"),
+    (0, "Stehen"), (5, "Stehen"), (100, "Stehen · Wasser oder Luft"), (1000, "Gehen"), (1001, "Gehen · Schleife"), (1002, "Gehen · Ende"),
+    (1010, "Gehen · Wasser oder Luft"), (1100, "Rennen"), (1101, "Rennen · Schleife"), (1102, "Rennen · Ende"), (1110, "Rennen · Wasser oder Luft"),
+    (1200, "Sprung · Start"), (1201, "Sprung · Luft"), (1202, "Sprung · Landung"), (1210, "Sprung · Wasser oder Luft · Start"),
+    (1211, "Sprung · Wasser oder Luft"), (1212, "Sprung · Wasser oder Luft · Landung"), (1400, "Drehung nach rechts"), (1401, "Drehung nach links"),
+    (1700, "Sprung · Wasser oder Luft · Start"), (1701, "Sprung · Wasser oder Luft"), (1702, "Sprung · Wasser oder Luft · Ende"), (2000, "Reden"),
+    (2005, "Reden · Wasser"), (2040, "Brüllen"), (2045, "Brüllen · Wasser oder Luft"), (2050, "Warten 1"), (2055, "Warten 1 · Wasser oder Luft"),
+    (2060, "Warten 2"), (2065, "Warten 2 · Wasser oder Luft"), (2070, "Schütteln"), (2075, "Schütteln · Wasser oder Luft"), (2080, "Freude"),
+    (2085, "Freude"), (2090, "Bemerken"), (2095, "Bemerken · Wasser oder Luft"), (2100, "Ablehnung"), (2105, "Ablehnung · Wasser oder Luft"),
     (2110, "Geben"), (2115, "Geben · Wasser"), (2120, "Nehmen"), (2125, "Nehmen · Wasser"), (2170, "Wut"), (2175, "Wut · Wasser"),
     (2180, "Niedergeschlagen"), (2185, "Niedergeschlagen · Wasser"), (2190, "Tatendrang"), (2195, "Tatendrang · Wasser"), (2200, "Staunen"),
     (2205, "Staunen · Wasser"), (2210, "Nachdenken"), (2215, "Nachdenken · Wasser"), (2230, "Gefühl 1"), (2240, "Gefühl 2"),
-    (2510, "Brüllen · Wasser/Luft"), (2540, "Freude · Luft"), (2550, "Bemerken · Wasser"), (2560, "Ablehnung · Luft"), (3000, "Nahangriff 1"),
-    (3005, "Nahangriff 1 · Wasser/Luft"), (3010, "Nahangriff 2"), (3015, "Nahangriff 2 · Wasser/Luft"), (3020, "Fernangriff 1"),
-    (3025, "Fernangriff 1 · Wasser/Luft"), (3030, "Fernangriff 2"), (3035, "Fernangriff 2 · Wasser/Luft"), (3040, "Spezial 1"),
-    (3050, "Spezial 2"), (3100, "Nahangriff 1 · Wasser/Luft"), (3110, "Fernangriff 2 · Wasser/Luft"), (3150, "Treffer 1"), (3151, "Treffer 2"),
-    (3155, "Treffer 1 · Wasser/Luft"), (3156, "Treffer 2 · Wasser"), (3160, "Lähmung"), (3165, "Treffer 2 · Wasser/Luft"), (3170, "Lähmung"),
+    (2510, "Brüllen · Wasser oder Luft"), (2540, "Freude · Luft"), (2550, "Bemerken · Wasser"), (2560, "Ablehnung · Luft"), (3000, "Nahangriff 1"),
+    (3005, "Nahangriff 1 · Wasser oder Luft"), (3010, "Nahangriff 2"), (3015, "Nahangriff 2 · Wasser oder Luft"), (3020, "Fernangriff 1"),
+    (3025, "Fernangriff 1 · Wasser oder Luft"), (3030, "Fernangriff 2"), (3035, "Fernangriff 2 · Wasser oder Luft"), (3040, "Spezial 1"),
+    (3050, "Spezial 2"), (3100, "Nahangriff 1 · Wasser oder Luft"), (3110, "Fernangriff 2 · Wasser oder Luft"), (3150, "Treffer 1"), (3151, "Treffer 2"),
+    (3155, "Treffer 1 · Wasser oder Luft"), (3156, "Treffer 2 · Wasser"), (3160, "Lähmung"), (3165, "Treffer 2 · Wasser oder Luft"), (3170, "Lähmung"),
     (3175, "Lähmung · Wasser"),
 ];
 
@@ -194,6 +201,8 @@ pub fn of_model(path: &str) -> Vec<Motion> {
                     common.push(Motion { name, id, kind: BODY });
                 }
             }
+            let start = format!("{TYPE}gf_pm{number:04}_{form}_{version}");
+            common.extend(NAMELESS.iter().map(|&(rest, name)| Motion { name: name.to_owned(), id: join(&start, rest), kind: BODY }));
         }
         return own.chain(common).chain(faces).collect();
     }
@@ -218,7 +227,7 @@ mod tests {
     fn names_lead_to_the_animations() {
         // Numbers of objects in the game
         assert!(find("PM00838_TOROGGON_00_00", "00300_roar01").contains(&(BODY, 0xCC31_AACC)));
-        assert!(find("PM00143_KABIGON_00_01", "2026 Schlafen · Wasser/Luft · Schleife").contains(&(BODY, 0x1ABA_63B3)));
+        assert!(find("PM00143_KABIGON_00_01", "2026 Schlafen · Wasser oder Luft · Schleife").contains(&(BODY, 0x1ABA_63B3)));
         assert!(find("PC00000_00_00", "1101 Rennen · Panzer").contains(&(BODY, 0x8F1F_2749)));
         assert_eq!(find("PC00001_NAMINORI_00_00", "1000 Gehen"), [(BODY, id("NAMINORI_1000"))]);
         assert!(of_objects().iter().any(|m| m.name == "BP_1009" && m.id == id("BP_1009")));

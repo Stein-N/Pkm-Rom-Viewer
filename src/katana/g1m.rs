@@ -52,8 +52,10 @@ pub fn load(d: &[u8], groups: Option<&[u8]>, name: &str) -> Result<Loaded> {
         }
         at += part.len();
     }
-    let (rest, parents, bones) = skeleton.context("Modell ohne Skelett")?;
-    let mut rig = TreeRig { scale_compensate: vec![false; rest.len()], parents, skin: Vec::new() };
+    let (mut rest, parents, bones) = skeleton.context("Modell ohne Skelett")?;
+    let own: Vec<Vec3> = rest.iter().map(|j| j.scale).collect();
+    set_scales(&parents, &own, &mut rest);
+    let mut rig = TreeRig { scale_compensate: vec![true; rest.len()], parents, skin: Vec::new() };
     let mut model = Model {
         name: name.to_owned(),
         vertices: Vec::new(),
@@ -106,6 +108,23 @@ fn read_skeleton(d: &[u8]) -> Result<Skeleton> {
         out.1.push(Some(d.u32_at(o + 12)? as usize).filter(|p| *p < count));
     }
     Ok(out)
+}
+
+/// The game multiplies the scales of bones apart from their turns, so that
+/// every bone is stretched along its own axes. That is the same as joints that
+/// ignore the scale of their parent but already have the product as their own.
+/// `own` are the scales without the parents.
+pub fn set_scales(parents: &[Option<usize>], own: &[Vec3], joints: &mut [Joint]) {
+    for (i, j) in joints.iter_mut().enumerate() {
+        let mut at = Some(i);
+        j.scale = Vec3::ONE;
+        // The number of steps is limited, as damaged files may have circles.
+        for _ in 0..own.len() {
+            let Some(p) = at else { break };
+            j.scale *= own[p];
+            at = parents[p];
+        }
+    }
 }
 
 fn matrix(d: &[u8], at: usize) -> Result<Mat4> {

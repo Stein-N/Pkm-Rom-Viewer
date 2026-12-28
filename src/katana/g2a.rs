@@ -1,5 +1,6 @@
 //! G2A animations: curves of the third degree for turn, place and size of bones.
 
+use super::g1m::set_scales;
 use crate::bytes::Bytes;
 use crate::scene::*;
 use anyhow::{Result, ensure};
@@ -132,15 +133,23 @@ impl Clip for G2aClip {
     fn matches(&self, model: &Model) -> usize {
         self.tracks.iter().filter(|t| t.joint < model.rest.len()).count()
     }
-    fn apply(&self, _: &Model, frame: f32, pose: &mut Pose) {
+    fn apply(&self, model: &Model, frame: f32, pose: &mut Pose) {
+        let Rig::Tree(rig) = &model.rig else { return };
+        // Scales in the pose include the ones of the parents.
+        let own = |(j, p): (&Joint, &Option<usize>)| match p.and_then(|p| pose.joints.get(p)) {
+            Some(p) if p.scale.abs().min_element() > 1e-6 => j.scale / p.scale,
+            _ => j.scale,
+        };
+        let mut scales: Vec<Vec3> = pose.joints.iter().zip(&rig.parents).map(own).collect();
         for t in &self.tracks {
             let (Some(joint), Some(v)) = (pose.joints.get_mut(t.joint), t.sample(frame, self.frames)) else { continue };
             match t.target {
                 Target::Rotation => joint.rot = Mat3::from_quat(Quat::from_scaled_axis(v)),
                 Target::Translation => joint.trans = v,
-                Target::Scale => joint.scale = v,
+                Target::Scale => scales[t.joint] = v,
             }
         }
+        set_scales(&rig.parents, &scales, &mut pose.joints);
     }
 }
 
@@ -197,6 +206,28 @@ pub mod tests {
         assert!((at(6.0)[1].trans.x - 4.125).abs() < 1e-6);
         assert!((at(3.0)[0].rot * Vec3::X).abs_diff_eq(Vec3::new(1f32.cos(), 1f32.sin(), 0.0), 1e-5));
         assert!(clip.fits(&m.rest));
+    }
+
+    #[test]
+    fn bones_are_stretched_along_their_own_axes() {
+        // The first bone is squeezed along x. The second one is turned by a
+        // quarter and stretched to its former size along its own x.
+        let still = |v| [[v, Z, Z, Z]];
+        let squeeze: Curve = (2, &[0], &still([1, 8, 8]));
+        let stretch: Curve = (2, &[0], &still([8, 1, 1]));
+        let bones = HashMap::from([(1, 0), (2, 1)]);
+        let m = model();
+        let mut p = m.rest_pose();
+        p.joints[1].rot = Mat3::from_rotation_z(std::f32::consts::FRAC_PI_2);
+        for clip in [file(1, &[(1, squeeze)]), file(1, &[(2, stretch)])] {
+            G2aClip::load(&clip, &bones).unwrap().apply(&m, 0.0, &mut p);
+        }
+        assert_eq!((p.joints[0].scale, p.joints[1].scale), (Vec3::new(1.0, 8.0, 8.0), Vec3::splat(8.0)));
+        let Rig::Tree(rig) = &m.rig else { panic!() };
+        let world = rig.world(&p.joints)[1];
+        assert!(world.transform_vector3(Vec3::X).abs_diff_eq(Vec3::Y * 8.0, 1e-4));
+        // The place of the second bone, five above the first, moves along.
+        assert!(world.transform_point3(Vec3::ZERO).abs_diff_eq(Vec3::Y * 40.0, 1e-4));
     }
 
     #[test]
