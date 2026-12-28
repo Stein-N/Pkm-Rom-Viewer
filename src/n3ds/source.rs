@@ -203,6 +203,39 @@ fn pokemon_clips(members: &[std::borrow::Cow<[u8]>], model: &Model) -> Vec<Named
     clips
 }
 
+/// Motions of trainers in battle, in the files behind their model: a pack of
+/// motions and two lists with what else moves, such as the mouth
+fn trainer_clips(g: &Garc, member: usize, model: &Model) -> Vec<NamedClip> {
+    let mut out: Vec<NamedClip> = Vec::new();
+    for i in member + 1..(member + 6).min(g.members.len()) {
+        let d = g.get(i);
+        let parts = match package(&d) {
+            Some(("BB", _)) => continue,
+            Some(("BS", parts)) if parts.first().is_some_and(|p| motion::is_pack(p)) => parts,
+            _ => break,
+        };
+        let lists: Vec<Vec<&[u8]>> = parts[1..].iter().filter_map(|p| Some(package(p)?.1)).collect();
+        for (n, m) in motion::pack(parts[0]).unwrap_or_default() {
+            let mut clips: Vec<Box<dyn Clip>> = vec![Box::new(m)];
+            let mut name = None;
+            for list in &lists {
+                for (full, c) in list.get(n).and_then(|p| Bch::parse(p).ok()).map(|b| b.clips()).unwrap_or_default() {
+                    name = name.or_else(|| full.splitn(3, '_').nth(2).map(str::to_owned));
+                    clips.push(Box::new(c));
+                }
+            }
+            let clip = Joined(clips);
+            if clip.matches(model) > 0 {
+                let name = name.unwrap_or_else(|| format!("motion_{i}_{n:02}"));
+                if !out.iter().any(|c| c.name == name) {
+                    out.push(NamedClip { name, kind: "Skelett", clip: Arc::new(clip) });
+                }
+            }
+        }
+    }
+    out
+}
+
 /// Several clips that always play together.
 struct Joined(Vec<Box<dyn Clip>>);
 
@@ -609,7 +642,10 @@ impl Source for N3dsSource {
                 };
                 let bch = Bch::parse(parts.get(part).context("model file")?)?;
                 let model = bch.model(index, &mut find)?;
-                let clips = collect_clips(parts, &model, "Bewegung ");
+                let mut clips = collect_clips(parts, &model, "Bewegung ");
+                if clips.is_empty() {
+                    clips = trainer_clips(&Garc::parse(self.rom.data(file))?, member, &model);
+                }
                 Ok(LoadedModel { model, clips, variants: Vec::new() })
             }),
             _ => bail!("not a model"),
