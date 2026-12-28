@@ -59,7 +59,7 @@ fn curves<const N: usize>(d: &[u8], p: &mut usize, frames: u32) -> Result<([Curv
 }
 
 fn curve(d: &[u8], p: &mut usize, code: u32, frames: u32) -> Result<Curve> {
-    let mut float = |p: &mut usize| {
+    let float = |p: &mut usize| {
         *p += 4;
         d.f32_at(*p - 4)
     };
