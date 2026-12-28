@@ -98,7 +98,13 @@ impl Scripts {
         for (event, class) in found.into_iter().filter(|(_, c)| classes.contains_key(c)) {
             events.entry(event).or_insert(class);
         }
-        Self { files, names: Names::default(), classes, events, users: BTreeMap::new() }
+        let names = Names::default();
+        // Legends: Z-A has no such list, but names the classes after the events.
+        if events.is_empty() {
+            let event = |c: &String| Some((names.get(c)?.strip_prefix("Ev_")?.to_owned(), c.clone()));
+            events = classes.keys().filter_map(event).collect();
+        }
+        Self { files, names, classes, events, users: BTreeMap::new() }
     }
 
     /// Whether the program has an event of this name
@@ -161,11 +167,18 @@ impl Scripts {
                 Action::Call { function, arguments, position } => {
                     let name = show(function);
                     let name = name.strip_prefix("_G.").unwrap_or(&name).to_owned();
-                    let hashed = name.split('.').any(is_hash);
-                    if hashed {
-                        unknown += 1;
-                        // What the program itself does is not in the scripts.
-                        set("unknown", json!(if name.split('.').any(is_native) { "machine_code" } else { "name" }));
+                    let last = name.rsplit('.').next().unwrap_or(&name);
+                    // What the program itself does is not in the scripts.
+                    let missing = match () {
+                        _ if name.split('.').any(is_native) => Some("machine_code"),
+                        _ if is_hash(last) => Some("name"),
+                        // The function is known, but not what it belongs to.
+                        _ if name.split('.').any(is_hash) => Some("class"),
+                        _ => None,
+                    };
+                    if let Some(m) = missing {
+                        unknown += usize::from(m != "class");
+                        set("unknown", json!(m));
                     }
                     set("command", json!(name));
                     for a in arguments {

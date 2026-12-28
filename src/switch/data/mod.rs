@@ -1,5 +1,6 @@
 //! Values, maps, texts and scripts of the games for the Switch.
 
+pub mod lumiose;
 pub mod paldea;
 pub mod places;
 pub mod scripts;
@@ -21,7 +22,7 @@ use texts::{Packed, Texts};
 
 /// Whether `read` knows the game
 pub fn known(fs: &Trpfs) -> bool {
-    !fs.is_legends() && fs.contains("avalon/data/personal_array.bin")
+    fs.contains("avalon/data/personal_array.bin")
 }
 
 /// Pictures of the viewer by what they show
@@ -113,8 +114,47 @@ fn without_items(texts: &Texts, out: &mut Dataset) {
     }
 }
 
-/// Reads everything about Scarlet or Violet. `game` holds `exefs` and `romfs`.
+/// Reads everything about Legends: Z-A.
+fn read_lumiose(fs: &Arc<Trpfs>, game: &Path, assets: &[Asset]) -> Dataset {
+    let mut out = Dataset::default();
+    let mut texts = Texts::read(Arc::new(Packed(fs.clone())));
+    let sheets = Sheets::find(fs, |n| (n.starts_with("arc/worldik_data") || n.starts_with("arc/param_ai")) && !n.contains("species") && !n.contains("collision"));
+    let (Ok(personal), Ok(moves)) = (fs.read("avalon/data/personal_array.bin"), fs.read("avalon/data/waza_array.bin")) else { return out };
+    let mut index = Index::read(&personal, tables::LUMIOSE);
+    Paldea::links(fs, &sheets, &mut index);
+    let pictures = Pictures::read(assets);
+    index.machines = lumiose::items(fs, &texts, &|i| pictures.items.get(&i).cloned(), &mut out);
+    tables::types(&texts, program::chart_of(game).as_ref(), &mut out);
+    let timing = lumiose::timing(fs, &sheets);
+    let more = |i: i64, v: &mut Value| {
+        timing.get(&i).and_then(Value::as_object).into_iter().flatten().for_each(|(k, x)| v[k] = x.clone());
+    };
+    tables::moves(&moves, tables::LUMIOSE, &texts, more, &mut out);
+    tables::abilities(&texts, &mut out);
+    tables::natures(&texts, &mut out);
+    let icon = |species: usize, form: usize| {
+        let number = index.number(species);
+        pictures.icon(number, form, texts.name(&format!("ZKN_FORM_{number:03}_{form:03}")))
+    };
+    tables::pokemon(&personal, tables::LUMIOSE, &index, &texts, None, &icon, &mut out);
+    without_items(&texts, &mut out);
+    let p = Paldea { fs, sheets: &sheets, index: &index, edition: 0 };
+    p.trainers(&mut texts, &mut out);
+    lumiose::trainer_extras(&p, &texts, &mut out);
+    lumiose::shops(fs, &texts, &mut out);
+    lumiose::places(&p, &texts, &mut out);
+    if let Some(s) = lumiose::scripts(fs) {
+        s.finish(&mut texts, &mut out);
+    }
+    texts.finish(|_| None, &mut out);
+    out
+}
+
+/// Reads everything about a game. `game` holds `exefs` and `romfs`.
 pub fn read(fs: &Arc<Trpfs>, game: &Path, assets: &[Asset]) -> Dataset {
+    if fs.is_legends() {
+        return read_lumiose(fs, game, assets);
+    }
     let mut out = Dataset::default();
     let mut texts = Texts::read(Arc::new(Packed(fs.clone())));
     // What Pokémon do on their own takes up most of the space.

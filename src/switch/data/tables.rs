@@ -234,7 +234,9 @@ fn one(t: &Table, species: usize, number: usize, form: usize, layout: Layout, in
     let dex: Map<String, Value> = layout.dex.iter().filter(|(i, _)| short(t, *i, 0) > 0).map(|(i, n)| ((*n).to_owned(), json!(short(t, *i, 0)))).collect();
     // Texts have numbers with three digits at least.
     let text = |kind: &str| texts.name(&format!("{kind}_{number:03}_{form:03}"));
-    let entries: Map<String, Value> = [("A", "scarlet"), ("B", "violet")].iter()
+    // Only Scarlet and Violet are two editions, others have two texts for all.
+    let editions = if edition.is_some() { [("A", "scarlet"), ("B", "violet")] } else { [("A", "a"), ("B", "b")] };
+    let entries: Map<String, Value> = editions.iter()
         .filter_map(|(k, e)| Some(((*e).to_owned(), json!(texts.place(&format!("ZKN_COMMENT_{k}_{number:03}_{form:03}")).map(|p| texts.get(p)).filter(|t| !t.trim().is_empty())?))))
         .collect();
     let (height, weight) = (text("ZKN_HEIGHT"), text("ZKN_WEIGHT"));

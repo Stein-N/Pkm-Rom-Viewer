@@ -75,7 +75,8 @@ impl Paldea<'_> {
         }
         let (form, level) = (p.int("formId").max(0) as usize, p.int("level"));
         let own: Vec<Value> = (1..=4).filter_map(|i| p.row(&format!("waza{i}"))).map(|w| w.int("wazaId")).filter(|m| *m > 0).map(move_id).collect();
-        let chosen = p.word("wazaType") == Some("MANUAL");
+        // Without the word the game goes by whether there are any.
+        let chosen = p.word("wazaType").map_or(!own.is_empty(), |w| w == "MANUAL");
         let species = species as usize;
         let key = if p.has("tokuseiIndex") { "tokuseiIndex" } else { "tokusei" };
         let (ability, choice) = match p.int(key) {
@@ -104,7 +105,15 @@ impl Paldea<'_> {
         match p.word("talentType") {
             Some("VALUE") => v["iv"] = p.row("talentValue").map_or(Value::Null, |r| stats(six(r), true)),
             Some("V_NUM") => v["perfect_ivs"] = json!(p.int(if p.has("talentVnum") { "talentVnum" } else { "talentVNum" })),
+            None => v["iv"] = p.row("talentValue").map_or(Value::Null, |r| stats(six(r), true)),
             _ => {}
+        }
+        if p.flag("isOybn") {
+            v["alpha"] = json!(true);
+        }
+        let plus: Vec<Value> = (1..=4).filter_map(|i| p.row(&format!("waza{i}"))).filter(|w| w.flag("isPlusWaza")).map(|w| move_id(w.int("wazaId"))).collect();
+        if !plus.is_empty() {
+            v["plus_moves"] = json!(plus);
         }
         if let Some(ev) = p.row("effortValue").map(six).filter(|e| e.iter().any(|n| *n > 0)) {
             v["ev"] = stats(ev, false);
