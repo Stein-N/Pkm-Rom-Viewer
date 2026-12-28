@@ -1463,6 +1463,33 @@ fn main() -> Result<()> {
             found.sort();
             found.iter().for_each(|f| println!("{f}"));
         }
+        // tr-pairs <arc>: scenes that exist once per edition, and in what the two files differ
+        "tr-pairs" => {
+            use pkm_rom_viewer::switch::{scene, trpfs::other_ending};
+            let fs = Trpfs::open(Path::new(arg(1)?))?;
+            let mut all = std::collections::HashMap::new();
+            for p in (0..fs.packs.len() as u32).filter(|p| fs.packs[*p as usize].name.starts_with("arc/worldscene")) {
+                for (h, d) in fs.unpack(p)?.iter().filter(|(_, d)| scene::name(d).is_some()) { all.insert(*h, (p, d.clone())); }
+            }
+            let (mut same, mut different, mut single, mut across) = (0, Vec::new(), Vec::new(), 0);
+            for (h, (p, d)) in &all {
+                let other = [".trscn", ".trsog"].iter().map(|k| other_ending(*h, &format!("_0{k}"), &format!("_1{k}"))).find(|o| all.contains_key(o));
+                let name = scene::name(d).unwrap_or("?");
+                match other.map(|o| &all[&o]) {
+                    None => single.push(name),
+                    Some((q, e)) => {
+                        across += usize::from(p != q);
+                        let n = d.iter().zip(e.iter()).filter(|(a, b)| a != b).count();
+                        if d.len() == e.len() && n == 0 { same += 1 } else { different.push(format!("{name} {} {} bytes, {n} differ", d.len(), e.len())) }
+                    }
+                }
+            }
+            different.sort();
+            single.sort();
+            println!("{} scenes, {same} equal, {across} in another pack, {} different, {} alone", all.len(), different.len(), single.len());
+            different.iter().take(40).for_each(|d| println!("  {d}"));
+            println!("alone {:?}", &single[..single.len().min(30)]);
+        }
         // tr-packs <arc>: names and sizes of all packs
         "tr-packs" => {
             let fs = Trpfs::open(Path::new(arg(1)?))?;

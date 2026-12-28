@@ -124,6 +124,9 @@ impl Trpfs {
     pub fn contains(&self, path: &str) -> bool {
         self.files.contains_key(&self.hash_of(path))
     }
+    pub fn pack_of_hash(&self, hash: u64) -> Option<u32> {
+        self.files.get(&hash).copied()
+    }
     pub fn pack_of(&self, path: &str) -> Option<u32> {
         self.files.get(&self.hash_of(path)).copied()
     }

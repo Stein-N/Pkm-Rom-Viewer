@@ -80,7 +80,9 @@ pub fn entries(d: &[u8]) -> impl Iterator<Item = Entry<'_>> {
 /// Name of a scene file
 pub fn name(d: &[u8]) -> Option<&str> {
     let r = flat::root(d).ok()?;
-    r.vec(4).table(0)?.str(0).filter(|k| k.starts_with("trinity_"))?;
+    // Entries are components of the engine or the game, or other scenes.
+    let known = |k: &&str| ["trinity_", "ti_", "pe_"].iter().any(|p| k.starts_with(p)) || *k == "SubScene";
+    r.vec(4).table(0)?.str(0).filter(known)?;
     r.str(0)
 }
 

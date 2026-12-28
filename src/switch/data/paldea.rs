@@ -483,6 +483,26 @@ impl Paldea<'_> {
         }
     }
 
+    /// Places on the map to fly to: region, what is known, position
+    pub fn fly_points(&self, texts: &Texts) -> Vec<(usize, Map<String, Value>, glam::Vec3)> {
+        let mut out = Vec::new();
+        for (table, region) in [("EventSkyFlyArray", 0), ("EventSudachiOneSkyFlyArray", 1), ("EventSudachi2SkyFlyArray", 2)] {
+            for r in self.sheet(table).iter().flat_map(Sheet::rows) {
+                let Some(p) = r.row("iconPosition") else { continue };
+                let at = glam::Vec3::new(p.float("x") as f32, p.float("y") as f32, p.float("z") as f32);
+                let name = r.text("pointName").and_then(|l| texts.name(l));
+                let mut v = Map::new();
+                v.insert("inner_name".into(), json!(r.text("ID")));
+                v.insert("place".into(), json!(name));
+                v.insert("kind".into(), json!(r.word("mapIconKind").map(snake)));
+                v.insert("can_fly".into(), json!(r.flag("isIncludeSkyFly")));
+                v.insert("shown_by_flag".into(), json!(r.text("releasePointFlagStr")));
+                out.push((region, v, at));
+            }
+        }
+        out
+    }
+
     /// Pokémon that always stand at the same place, by the key of their point
     pub fn fixed(&self) -> HashMap<String, Value> {
         let sheet = self.sheet("FixedSymbolTableArray");

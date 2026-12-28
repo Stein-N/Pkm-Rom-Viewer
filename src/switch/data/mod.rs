@@ -1,6 +1,7 @@
 //! Values, maps, texts and scripts of the games for the Switch.
 
 pub mod paldea;
+pub mod places;
 pub mod tables;
 pub mod texts;
 
@@ -93,6 +94,9 @@ pub fn read(fs: &Arc<Trpfs>, game: &Path, assets: &[Asset]) -> Dataset {
     p.rewards(&mut out);
     p.shops(&texts, &mut out);
     p.gifts(&texts, &mut out);
+    let fixed = p.fixed();
+    places::maps(fs, edition, &areas, &fixed, &|_| None, &mut texts, &mut out);
+    places::fly_points(p.fly_points(&texts).into_iter(), &mut out);
     texts.finish(|_| None, &mut out);
     out
 }
