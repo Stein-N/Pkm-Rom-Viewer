@@ -62,6 +62,23 @@ fn edition(game: &Path) -> usize {
     std::fs::read(game.join("exefs/main.npdm")).is_ok_and(has).into()
 }
 
+/// Names of the places that rooms belong to, for lists
+pub fn room_names(fs: &Trpfs) -> HashMap<String, String> {
+    let sheets = Sheets::find(fs, |n| n.starts_with("arc/worlddatafield"));
+    let names = super::source::messages(fs, "place_name").unwrap_or_default();
+    let list = sheets.one(fs, "FieldInsideAreaArray").into_iter().chain(sheets.one(fs, "FieldInsideArea_su1Array")).chain(sheets.one(fs, "FieldInsideArea_su2Array"));
+    let mut out = HashMap::new();
+    for sheet in list {
+        for r in sheet.rows() {
+            let Some((name, i)) = r.text("name").zip(r.row("areaInfo")) else { continue };
+            if let Some(n) = i.text("locationNameMain").and_then(|l| names.get(l)).filter(|n| crate::cast::readable(n)) {
+                out.insert(name.to_owned(), n.clone());
+            }
+        }
+    }
+    out
+}
+
 /// Reads everything about Scarlet or Violet. `game` holds `exefs` and `romfs`.
 pub fn read(fs: &Arc<Trpfs>, game: &Path, assets: &[Asset]) -> Dataset {
     let mut out = Dataset::default();
@@ -102,7 +119,7 @@ pub fn read(fs: &Arc<Trpfs>, game: &Path, assets: &[Asset]) -> Dataset {
     if scripts.is_none() {
         out.notes.push("Die Skripte wurden nicht gefunden.".into());
     }
-    places::maps(fs, edition, &areas, &fixed, scripts.as_mut(), &mut texts, &mut out);
+    places::maps(fs, edition, &areas, &fixed, scripts.as_mut(), &|path| assets.iter().any(|a| a.kind == Kind::Texture && a.path == path), &mut texts, &mut out);
     places::fly_points(p.fly_points(&texts).into_iter(), &mut out);
     if let Some(s) = scripts {
         s.finish(&mut texts, &mut out);

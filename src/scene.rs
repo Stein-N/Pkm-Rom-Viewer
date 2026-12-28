@@ -198,6 +198,7 @@ impl Joint {
     }
 }
 
+#[derive(Clone)]
 pub enum Rig {
     Tree(TreeRig),
     Nitro(NitroRig),
@@ -247,6 +248,7 @@ impl TreeRig {
     }
 }
 
+#[derive(Clone)]
 pub struct Model {
     pub name: String,
     pub vertices: Vec<Vertex>,

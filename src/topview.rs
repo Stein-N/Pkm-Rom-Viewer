@@ -5,7 +5,7 @@
 //! doors can be marked in the picture.
 
 use crate::scene::{Alpha, Texture, Wrap};
-use crate::world::{Layer, World};
+use crate::world::{Layer, Terrain, World};
 use rayon::prelude::*;
 
 /// Part of a world to draw, in world units, and the pixels for each unit
@@ -14,6 +14,8 @@ pub struct View {
     pub corner: [f32; 2],
     pub size: [f32; 2],
     pub scale: f32,
+    /// Leaves out what faces down, such as the ceiling of a room.
+    pub open: bool,
 }
 
 struct Corner {
@@ -67,6 +69,10 @@ fn triangles(world: &World, view: View, blended: bool, f: &mut dyn FnMut(&[Corne
             let indices = cell.indices.get(b.indices.start as usize..b.indices.end as usize).unwrap_or(&[]);
             for t in indices.as_chunks::<3>().0 {
                 if let [Some(a), Some(b2), Some(c)] = t.map(corner) {
+                    // Counted the other way round, seen from above
+                    if view.open && (b2.x - a.x) * (c.y - a.y) - (b2.y - a.y) * (c.x - a.x) > 0.0 {
+                        continue;
+                    }
                     f(&[a, b2, c], b.material);
                 }
             }
@@ -125,6 +131,38 @@ fn band(world: &World, t: &[Corner; 3], material: usize, width: usize, top: usiz
     }
 }
 
+/// Ground of a large world in the colors of its layers with light from the
+/// north-west. What lies below `sea` is water.
+pub fn terrain(t: &Terrain, view: View, sea: f32) -> Texture {
+    let mean = |l: &Texture| {
+        let n = (l.rgba.len() / 4).max(1) as f32;
+        let sum = l.rgba.as_chunks::<4>().0.iter().fold([0.0f32; 3], |a, p| std::array::from_fn(|k| a[k] + p[k] as f32));
+        sum.map(|v| v / n / 255.0)
+    };
+    let colors: Vec<[f32; 3]> = t.layers.iter().map(mean).collect();
+    let (w, h) = ((view.size[0] * view.scale).round().max(1.0) as usize, (view.size[1] * view.scale).round().max(1.0) as usize);
+    let mut rgba = vec![0u8; 4 * w * h];
+    let step = 1.0 / view.scale;
+    rgba.par_chunks_mut(4 * w).enumerate().for_each(|(row, line)| {
+        for (column, out) in line.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            let (x, z) = (view.corner[0] + (column as f32 + 0.5) * step, view.corner[1] + (row as f32 + 0.5) * step);
+            let Some(height) = t.at(x, z) else { continue };
+            let color = if height <= sea { [0.16, 0.42, 0.58] } else {
+                let slope = |dx: f32, dz: f32| height - t.at(x - dx, z - dz).unwrap_or(height);
+                let light = (1.0 + 0.5 * (slope(step, 0.0) + slope(0.0, step)) / step).clamp(0.55, 1.35);
+                let ground = t.blend(x, z).map_or([0.5; 3], |(a, b, mix)| {
+                    let of = |i: u8| colors.get(i as usize).copied().unwrap_or([0.5; 3]);
+                    let (a, b) = (of(a), of(b));
+                    std::array::from_fn(|k| a[k] * (1.0 - mix) + b[k] * mix)
+                });
+                ground.map(|c: f32| c * light)
+            };
+            *out = [color[0], color[1], color[2], 1.0].map(|c: f32| (c.clamp(0.0, 1.0) * 255.0) as u8);
+        }
+    });
+    Texture { name: String::new(), width: w as u32, height: h as u32, rgba, format: "Draufsicht".into() }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -146,7 +184,7 @@ mod tests {
             ..Default::default()
         };
         let world = World { materials: vec![paint([1.0, 0.0, 0.0, 1.0]), paint([0.0, 1.0, 0.0, 1.0])], cells: vec![cell], ..Default::default() };
-        let t = draw(&world, View { corner: [0.0, 0.0], size: [5.0, 4.0], scale: 1.0 });
+        let t = draw(&world, View { corner: [0.0, 0.0], size: [5.0, 4.0], scale: 1.0, open: false });
         let at = |x: u32, y: u32| t.rgba[4 * (y * t.width + x) as usize..][..4].to_vec();
         assert_eq!((t.width, t.height), (5, 4));
         assert_eq!([at(0, 0), at(3, 3), at(4, 0)], [vec![0, 255, 0, 255], vec![255, 0, 0, 255], vec![0; 4]]);
@@ -155,5 +193,30 @@ mod tests {
     #[test]
     fn textures_repeat_or_stop() {
         assert_eq!([wrap(1.25, 4, Wrap::Repeat), wrap(1.25, 4, Wrap::Clamp), wrap(1.25, 4, Wrap::Mirror), wrap(-0.25, 4, Wrap::Repeat)], [1, 3, 2, 3]);
+    }
+
+    #[test]
+    fn a_terrain_shows_land_and_sea() {
+        use crate::world::Tile;
+        use glam::Vec2;
+        let heights = (0..9).map(|i| if i % 3 < 2 { 0 } else { u16::MAX }).collect();
+        let tile = Tile { corner: Vec2::ZERO, samples: 3, heights, blend_size: 1, blend: vec![0, 0, 0, 0] };
+        let layer = Texture { width: 1, height: 1, rgba: vec![0, 200, 0, 255], ..Default::default() };
+        let t = Terrain { size: 8.0, height: 4.0, tiles: vec![tile], layers: vec![layer], repeat: vec![1.0] };
+        let p = terrain(&t, View { corner: [0.0, 0.0], size: [16.0, 8.0], scale: 1.0, open: false }, 0.1);
+        let at = |x: usize, y: usize| &p.rgba[4 * (16 * y + x)..][..4];
+        // Water, green land behind it, and nothing outside
+        assert!(at(0, 0)[2] > at(0, 0)[1] && at(7, 4)[1] > 90 && at(7, 4)[0] == 0 && at(12, 0)[3] == 0);
+    }
+
+    #[test]
+    fn ceilings_are_left_out() {
+        let v = |x: f32, y: f32, z: f32, c: f32| Vertex { pos: [x, y, z], color: [c, c, c, 1.0], ..Default::default() };
+        // The floor looks up, the ceiling above it down.
+        let vertices = vec![v(0.0, 0.0, 0.0, 1.0), v(4.0, 0.0, 0.0, 1.0), v(0.0, 0.0, 4.0, 1.0), v(0.0, 3.0, 0.0, 0.0), v(4.0, 3.0, 0.0, 0.0), v(0.0, 3.0, 4.0, 0.0)];
+        let cell = Cell { vertices, indices: vec![0, 2, 1, 3, 4, 5], batches: vec![Batch { layer: Layer::Ground, material: 0, indices: 0..6 }], ..Default::default() };
+        let world = World { cells: vec![cell], materials: vec![Material { color: [1.0; 4], ..Default::default() }], ..Default::default() };
+        let shot = |open| draw(&world, View { corner: [0.0, 0.0], size: [4.0, 4.0], scale: 1.0, open }).rgba[0];
+        assert_eq!((shot(false), shot(true)), (0, 255));
     }
 }

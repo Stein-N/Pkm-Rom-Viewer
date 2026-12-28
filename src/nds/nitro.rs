@@ -205,6 +205,7 @@ enum Op {
     Mix(Vec<(usize, usize, f32)>),
 }
 
+#[derive(Clone)]
 pub struct NitroRig {
     ops: Vec<Op>,
     inv_bind: Vec<Mat4>,

@@ -292,7 +292,7 @@ impl NdsSource {
         let matrix = plan.zones.get(zone).context("map")?.matrix;
         let world = self.matrix(matrix, 0, Some(&cells))?;
         let size = |n: usize| n as f32 * world::PIECE;
-        Ok(topview::draw(&world, topview::View { corner: [size(x), size(y)], size: [size(w), size(h)], scale: 1.0 }))
+        Ok(topview::draw(&world, topview::View { corner: [size(x), size(y)], size: [size(w), size(h)], scale: 1.0, open: false }))
     }
 
     /// What the records of the game data refer to

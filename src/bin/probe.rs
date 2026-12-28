@@ -551,6 +551,13 @@ fn main() -> Result<()> {
                     }
                 }
             }
+            // MATERIALS: materials with their color, texture and the heights they cover
+            if std::env::var("MATERIALS").is_ok() {
+                for (i, m) in w.materials.iter().enumerate() {
+                    let ys = || w.cells.iter().flat_map(|c| c.batches.iter().filter(|b| b.material == i).flat_map(move |b| c.indices[b.indices.start as usize..b.indices.end as usize].iter().map(move |k| c.vertices[*k as usize].pos[1])));
+                    println!("  {} {:?} {:?} color {:?} y {:.2}..{:.2}", m.name, m.alpha, m.texture.map(|t| w.textures[t].name.as_str()), m.color, ys().fold(f32::MAX, f32::min), ys().fold(f32::MIN, f32::max));
+                }
+            }
             // LEVELS=<part of a name>: size, triangles and materials of each level of detail
             if let Ok(part) = std::env::var("LEVELS") {
                 for p in w.props.iter().filter(|p| p.name.contains(&part)) {
@@ -830,7 +837,8 @@ fn main() -> Result<()> {
         // texture <game> <name part> <out>
         "texture" => {
             let lib = library::open(Path::new(arg(1)?))?;
-            let i = lib.assets().iter().position(|a| a.kind == Kind::Texture && a.name.contains(arg(2).unwrap())).context("no such texture")?;
+            let exact = lib.assets().iter().position(|a| a.kind == Kind::Texture && a.path == args[2]);
+            let i = exact.or_else(|| lib.assets().iter().position(|a| a.kind == Kind::Texture && a.name.contains(args[2].as_str()))).context("no such texture")?;
             for (k, t) in lib.load_textures(i)?.iter().enumerate() {
                 println!("{} {}x{} {}", t.name, t.width, t.height, t.format);
                 if k == 0 { image::RgbaImage::from_raw(t.width, t.height, t.rgba.clone()).context("size")?.save(arg(3)?)?; }

@@ -7,7 +7,8 @@ use super::flat::{self, Table};
 use super::trpfs::{Trpfs, hash_path};
 use super::{bntx, model};
 use crate::bytes::Bytes;
-use crate::world::{Builder, Layer, Place, Terrain, Tile, World};
+use crate::scene::Cull;
+use crate::world::{Builder, Layer, Piece, Place, Terrain, Tile, World};
 use anyhow::{Context, Result, bail};
 use glam::{EulerRot, Mat4, Quat, Vec2, Vec3};
 use rayon::prelude::*;
@@ -86,6 +87,28 @@ impl Region {
         Ok(world)
     }
 
+    /// Only the ground, for pictures from above
+    pub fn ground(&self, fs: &Trpfs) -> Result<Terrain> {
+        let names: Vec<(u32, u32)> = self.tile_names().filter(|(x, y)| fs.contains(&format!("{}.trtrr", terrain_path(*x, *y)))).collect();
+        let tiles = names.par_iter().map(|&(x, y)| Ok(tile(fs, &terrain_path(x, y))?.0)).collect::<Result<Vec<_>>>()?;
+        let layers = fs.read(&format!("field_graphic/{}/global_color_layer_array/global_color_layer_array.bntx", self.layers))?;
+        Ok(Terrain { size: TILE, height: 1000.0, tiles, layers: bntx::load_layers(&layers)?, repeat: vec![5.0; 256] })
+    }
+
+    /// Corners of the ground: smallest and largest x and z
+    pub fn extent(&self, fs: &Trpfs) -> Option<([f32; 2], [f32; 2])> {
+        let corner = |(x, y): (u32, u32)| {
+            // The height map next to it takes long to unpack.
+            let field = fs.read_alone(&format!("{}.trhf", terrain_path(x, y))).ok()?;
+            let p = flat::root(&field).ok()?.table(0)?;
+            Some([p.f32(0, 0.0), p.f32(2, 0.0)])
+        };
+        let all: Vec<[f32; 2]> = self.tile_names().filter(|(x, y)| fs.contains(&format!("{}.trtrr", terrain_path(*x, *y)))).filter_map(corner).collect();
+        let first = *all.first()?;
+        let (lo, hi) = all.iter().fold((first, first), |(a, b), p| ([a[0].min(p[0]), a[1].min(p[1])], [b[0].max(p[0]), b[1].max(p[1])]));
+        Some((lo, hi.map(|v| v + TILE)))
+    }
+
     /// Named areas. A name may cover several shapes; the largest one counts.
     fn places(&self, fs: &Trpfs, terrain: &Terrain) -> Result<Vec<Place>> {
         let names = super::source::messages(fs, "place_name")?;
@@ -152,6 +175,107 @@ fn shape_box(d: &[u8]) -> Option<(Vec3, Vec3)> {
         let real = lo != Vec3::ZERO && size.x > 1.0 && size.z > 1.0 && size.y >= 0.0 && size.max_element() < 1e5;
         (a == 0 && b == 0 && real).then_some((lo, hi))
     })
+}
+
+/// Endings of the scenes that make up a room
+pub const PARTS: [&str; 18] = [
+    "", "_event", "_npc", "_obj", "_bg", "_bg_event", "_camera", "_area_col", "_sound", "_effect", "_item", "_speaker", "_hole", "_scenario", "_env",
+    "_light", "_scenario_common", "_npc_scenario",
+];
+
+/// "a_t01_i01_npc" -> "a_t01_i01"
+pub fn room(name: &str) -> &str {
+    let name = name.trim_end_matches("_daytime").trim_end_matches("_nighttime").trim_end_matches("_studytime");
+    let end = PARTS.iter().filter(|p| !p.is_empty()).filter_map(|p| name.strip_suffix(p)).min_by_key(|n| n.len());
+    end.unwrap_or(name)
+}
+
+/// Folder and name of the scene that a pack of a room is named after:
+/// "arc/worldscenepartsfieldrooma_t01a_t01_i01_a_t01_i01_0.trscn.trpak"
+pub fn room_scene(pack: &str) -> Option<(String, &str)> {
+    let stem = pack.strip_prefix("arc/worldscenepartsfieldroom")?.split("_0.tr").next()?;
+    // The name comes twice, the first time with a line behind it.
+    let len = (1..stem.len()).rev().find(|n| stem.len() > 2 * n && stem.is_char_boundary(stem.len() - n) && {
+        let (front, name) = stem.split_at(stem.len() - n);
+        front.strip_suffix('_').is_some_and(|f| f.ends_with(name))
+    })?;
+    let folder = &stem[..stem.len() - 2 * len - 1];
+    let folder = if folder.is_empty() { String::new() } else { format!("{folder}/") };
+    Some((format!("world/scene/parts/field/room/{folder}"), &stem[stem.len() - len..]))
+}
+
+/// Rooms with models: name and paths of their scenes
+pub fn rooms(fs: &Trpfs) -> BTreeMap<String, Vec<String>> {
+    let mut out = BTreeMap::new();
+    for (folder, scene) in fs.packs.iter().filter_map(|p| room_scene(&p.name)) {
+        let name = room(scene);
+        // The parts lie next to the room or in a folder with its name.
+        let path = |part: &&str| {
+            let file = format!("{name}{part}_/{name}{part}_0.trscn");
+            [format!("{folder}{file}"), format!("{folder}{name}/{file}")].into_iter().find(|p| fs.contains(p))
+        };
+        let scenes: Vec<String> = PARTS.iter().filter_map(path).collect();
+        // What a room looks like is in the scene with its objects.
+        if scenes.iter().any(|s| s.contains(&format!("/{name}_obj_/")) || s.contains(&format!("/{name}_/"))) {
+            out.entry(name.to_owned()).or_insert(scenes);
+        }
+    }
+    out
+}
+
+/// Puts a room together from its scenes.
+pub fn load_room(fs: &Trpfs, scenes: &[String]) -> Result<World> {
+    let mut spots: BTreeMap<String, Vec<Mat4>> = BTreeMap::new();
+    let scenes: BTreeSet<String> = scenes.iter().flat_map(|s| [s.clone()].into_iter().chain(included(fs, s))).collect();
+    for p in scenes.iter().flat_map(|s| placements(fs, s).unwrap_or_default()).filter(|p| wanted(&p.model)) {
+        spots.entry(p.model).or_default().push(p.at);
+    }
+    let found: Vec<(String, Vec<Mat4>)> = spots.into_iter().collect();
+    let models: Vec<_> = found.par_iter().map(|(m, _)| model::load(fs, m, None).map_err(|e| eprintln!("{m}: {e:#}")).ok()).collect();
+    let mut pieces = Vec::new();
+    for ((_, spots), model) in found.into_iter().zip(models) {
+        let Some(model) = model else { continue };
+        pieces.extend(spots.into_iter().map(|at| Piece { backdrop: Vec::new(), model: model.clone(), motions: Vec::new(), transform: at, layer: Layer::Objects }));
+    }
+    if pieces.is_empty() {
+        bail!("Zu diesem Raum gibt es keine Modelle.");
+    }
+    let mut b = Builder::default();
+    b.cell(pieces);
+    let mut world = b.finish();
+    for m in &mut world.materials {
+        // Black covers around the room, and shadows along their edges
+        let texture = m.texture.and_then(|t| world.textures.get(t));
+        m.hidden |= texture.is_some_and(|t| t.name.contains("_outside") || t.name.starts_with("texture_edge") || is_black(t)) || m.color[..3] == [0.0; 3];
+        // One looks in from outside through walls and ceiling.
+        m.cull = Cull::Back;
+    }
+    for c in &mut world.cells {
+        c.batches.retain(|b| !world.materials[b.material].hidden);
+    }
+    Ok(world)
+}
+
+/// Whether a texture has no color but black
+fn is_black(t: &crate::scene::Texture) -> bool {
+    t.rgba.as_chunks::<4>().0.iter().all(|p| p[..3].iter().all(|c| *c < 8))
+}
+
+/// Paths of the scenes that a scene includes, as far as they exist
+fn included(fs: &Trpfs, scene: &str) -> Vec<String> {
+    fn walk<'a>(t: &Table<'a>, out: &mut Vec<&'a str>) {
+        if t.str(0) == Some("SubScene") {
+            out.extend(flat::root(t.vec(1).bytes()).ok().and_then(|d| d.str(0)));
+        }
+        t.vec(2).tables().for_each(|c| walk(&c, out));
+    }
+    let Ok(data) = fs.read(scene) else { return Vec::new() };
+    let mut found = Vec::new();
+    if let Ok(r) = flat::root(&data) {
+        r.vec(4).tables().for_each(|t| walk(&t, &mut found));
+    }
+    let path = |p: &str| Some(format!("{}_0.trscn", model::join(model::dir_of(scene), p).strip_suffix(".trscn")?)).filter(|p| fs.contains(p));
+    found.into_iter().filter_map(path).collect()
 }
 
 /// Edge length of a terrain tile in meters
@@ -263,21 +387,22 @@ fn walk(fs: &Trpfs, t: &Table, parent: Mat4, out: &mut Vec<Placement>) {
     {
         here = parent * transform(&s);
     }
-    let mut model = None;
+    // An object may consist of several models.
+    let mut models = Vec::new();
     let mut instances = None;
     for c in t.vec(2).tables() {
         match content(&c) {
-            Some(("trinity_ModelComponent", d)) => model = d.str(0).map(str::to_owned),
+            Some(("trinity_ModelComponent", d)) => models.extend(d.str(0).map(str::to_owned)),
             Some(("trinity_ModelInstancerComponent", d)) => {
                 instances = d.str(0).and_then(|p| matrices(fs, p).ok());
             }
             _ => walk(fs, &c, here, out),
         }
     }
-    if let Some(model) = model {
-        // Lists hold final positions; the object itself is only their middle.
-        let spots = instances.unwrap_or_else(|| vec![here]);
-        out.extend(spots.into_iter().map(|at| Placement { model: model.clone(), at }));
+    // Lists hold final positions; the object itself is only their middle.
+    let spots = instances.unwrap_or_else(|| vec![here]);
+    for model in models {
+        out.extend(spots.iter().map(|at| Placement { model: model.clone(), at: *at }));
     }
 }
 
@@ -354,6 +479,19 @@ mod tests {
         // Around z, then x: east goes up, then north
         let two = placed([2.0; 3], [-PI / 2.0, 0.0, PI / 2.0], [1.0, 0.0, 0.0]).transform_point3(Vec3::X);
         assert!(two.distance(Vec3::new(1.0, 0.0, -2.0)) < 1e-5, "{two}");
+    }
+
+    #[test]
+    fn packs_tell_the_folder_of_a_room() {
+        let folder = |p: &str| room_scene(&format!("arc/worldscenepartsfieldroom{p}.trscn.trpak")).map(|r| (r.0, r.1.to_owned()));
+        let found = |d: &str, n: &str| Some((format!("world/scene/parts/field/room/{d}/"), n.to_owned()));
+        assert_eq!(folder("a_t01_i01a_t01_i01_npc_a_t01_i01_npc_0"), found("a_t01_i01", "a_t01_i01_npc"));
+        assert_eq!(folder("a_sch_2_clubrooma_sch_2_clubroom01_a_sch_2_clubroom01_0"), found("a_sch_2_clubroom", "a_sch_2_clubroom01"));
+        assert_eq!(folder("a_t01_i01_a_t01_i01_0").map(|f| f.0).as_deref(), Some("world/scene/parts/field/room/"));
+        assert_eq!((folder("x"), room_scene("arc/other")), (None, None));
+        assert_eq!(["a_t01_i01_npc", "a_sch_2_clubroom07_bg", "a_t01_i02_bg_event", "a_sch_office01_npc_daytime", "a_w23_d11"].map(room), [
+            "a_t01_i01", "a_sch_2_clubroom07", "a_t01_i02", "a_sch_office01", "a_w23_d11",
+        ]);
     }
 
     #[test]

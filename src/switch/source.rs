@@ -11,7 +11,7 @@ use crate::cast::{Cast, readable};
 use crate::gamedata::Dataset;
 use crate::library::{Asset, Kind, LoadedModel, Source};
 use crate::scene::*;
-use crate::{sorting, text};
+use crate::{sorting, text, topview};
 use crate::world::World;
 use anyhow::{Context, Result};
 use rayon::prelude::*;
@@ -87,7 +87,15 @@ pub struct SwitchSource {
     motions: HashMap<String, Vec<String>>,
     /// People put together from parts, by the path of their asset
     people: HashMap<String, Person>,
+    /// Scenes of rooms by their name
+    rooms: BTreeMap<String, Vec<String>>,
 }
+
+/// Groups of maps seen from above and of rooms
+const TOP_VIEWS: &str = "Karten · Draufsicht";
+const ROOMS: &str = "Innenräume";
+/// Width of a picture of a map in pixels, at most
+const PICTURE: f32 = 2048.0;
 
 impl SwitchSource {
     /// Accepts the game directory, its `romfs` or the `arc` directory itself.
@@ -203,9 +211,36 @@ impl SwitchSource {
         for (i, r) in world::REGIONS.iter().enumerate().filter(|(_, r)| r.exists(&fs)) {
             assets.push(Asset { kind: Kind::World, group: "Overworld".into(), name: r.name.into(), path: format!("region#{i}") });
         }
+        let rooms = if fs.is_legends() { BTreeMap::new() } else { world::rooms(&fs) };
+        for (i, r) in world::REGIONS.iter().enumerate().filter(|(_, r)| r.exists(&fs)) {
+            assets.push(Asset { kind: Kind::Texture, group: TOP_VIEWS.into(), name: r.name.into(), path: format!("map/{}", data::places::WORLDS[i].0) });
+        }
+        let places = if rooms.is_empty() { HashMap::new() } else { data::room_names(&fs) };
+        for room in rooms.keys() {
+            let name = places.get(room).map_or_else(|| room.clone(), |n| format!("{n} · {room}"));
+            assets.push(Asset { kind: Kind::World, group: ROOMS.into(), name: name.clone(), path: format!("room/{room}") });
+            assets.push(Asset { kind: Kind::Texture, group: TOP_VIEWS.into(), name, path: format!("map/{room}") });
+        }
         let people = everyone.into_iter().map(|(_, p)| (p.path.clone(), p)).collect();
         let game = romfs.parent().unwrap_or(romfs).to_owned();
-        Ok(Self { title, fs: Arc::new(fs), game, data: OnceLock::new(), assets, audio, motions, people })
+        Ok(Self { title, fs: Arc::new(fs), game, data: OnceLock::new(), assets, audio, motions, people, rooms })
+    }
+
+    /// A map from above, as large as its record says
+    fn picture(&self, map: &str) -> Result<Texture> {
+        let data = self.data().context("no data")?;
+        let bounds = &data.get(&format!("map/{map}")).context("no such map")?.value["bounds"];
+        let side = |end: &str, k: usize| bounds[end][k].as_f64().map(|v| v as f32).context("size of the map");
+        let (corner, end) = ([side("min", 0)?, side("min", 2)?], [side("max", 0)?, side("max", 2)?]);
+        let size = [end[0] - corner[0], end[1] - corner[1]].map(|v| v.max(1.0));
+        let scale = (PICTURE / size[0].max(size[1])).min(64.0);
+        let view = topview::View { corner, size, scale, open: true };
+        let mut picture = match data::places::WORLDS.iter().position(|w| w.0 == map) {
+            Some(i) => topview::terrain(&world::REGIONS[i].ground(&self.fs)?, view, 0.5),
+            None => topview::draw(&world::load_room(&self.fs, self.rooms.get(map).context("no such room")?)?, view),
+        };
+        picture.name = map.to_owned();
+        Ok(picture)
     }
 
     /// The complete player with the animations of one of `PLAYER_MOTIONS`.
@@ -463,6 +498,9 @@ impl Source for SwitchSource {
 
     fn load_textures(&self, asset: usize) -> Result<Vec<Texture>> {
         let path = &self.assets.get(asset).context("asset")?.path;
+        if let Some(map) = path.strip_prefix("map/") {
+            return Ok(vec![self.picture(map)?]);
+        }
         let data = self.fs.read(path)?;
         if path.ends_with(".arc") { sarc::pictures(&data) } else { bntx::load_visible(&data) }
     }
@@ -478,9 +516,16 @@ impl Source for SwitchSource {
 
     fn load_world(&self, asset: usize, _variant: usize) -> Result<World> {
         let a = self.assets.get(asset).context("asset")?;
+        if let Some(room) = a.path.strip_prefix("room/") {
+            let mut world = world::load_room(&self.fs, self.rooms.get(room).context("no such room")?)?;
+            (world.name, world.map) = (a.name.clone(), Some(format!("map/{room}")));
+            return Ok(world);
+        }
         let region = a.path.strip_prefix("region#").and_then(|i| world::REGIONS.get(i.parse::<usize>().ok()?));
         let mut world = region.context("not a map")?.load(&self.fs)?;
         world.name = a.name.clone();
+        let number = a.path.trim_start_matches("region#").parse::<usize>().unwrap_or(0);
+        world.map = data::places::WORLDS.get(number).map(|w| format!("map/{}", w.0));
         Ok(world)
     }
 

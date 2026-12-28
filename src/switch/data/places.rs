@@ -9,7 +9,7 @@ use crate::gamedata::Dataset;
 use crate::switch::havok::{self, Mesh};
 use crate::switch::scene::{self, Entry};
 use crate::switch::trpfs::{Trpfs, hash_path, other_ending};
-use crate::switch::world::REGIONS;
+use crate::switch::world::{REGIONS, room, room_scene};
 use glam::{Mat4, Vec3};
 use rayon::prelude::*;
 use serde_json::{Map, Value, json};
@@ -56,25 +56,14 @@ fn own(fs: &Trpfs, hash: u64, name: &str, edition: usize) -> bool {
         return KINDS.iter().any(|k| pack.ends_with(&format!("{}.trpak", end(edition, k))));
     }
     // Both lie in the pack of a room, which is named after one of its scenes.
-    let path = room_folder(pack).map(|dir| hash_path(&format!("{dir}{name}_/{name}{}", end(edition, KINDS[0]))));
-    match path {
-        Some(p) if p == hash => true,
-        Some(p) if p == twin => false,
-        _ => hash < twin,
+    let folders = room_scene(pack).map(|(dir, scene)| [dir.clone(), format!("{dir}{}/", room(scene))]);
+    let paths = folders.iter().flatten().map(|dir| hash_path(&format!("{dir}{name}_/{name}{}", end(edition, KINDS[0]))));
+    match paths.into_iter().find(|p| *p == hash || *p == twin) {
+        Some(p) => p == hash,
+        None => hash < twin,
     }
 }
 
-/// "arc/worldscenepartsfieldrooma_t01a_t01_i01_a_t01_i01_0.trscn.trpak" lies in "…/room/a_t01/"
-fn room_folder(pack: &str) -> Option<String> {
-    let rest = pack.strip_prefix("arc/worldscenepartsfieldroom")?;
-    let stem = rest.split("_0.tr").next()?;
-    // The name comes twice, the first time with a line behind it.
-    let len = (1..stem.len()).rev().find(|n| stem.len() > 2 * n && stem.is_char_boundary(stem.len() - n) && {
-        let (front, name) = stem.split_at(stem.len() - n);
-        front.strip_suffix('_').is_some_and(|f| f.ends_with(name))
-    })?;
-    Some(format!("world/scene/parts/field/room/{}/", &stem[..stem.len() - 2 * len - 1]))
-}
 
 fn text<'a>(v: &'a Value, path: &[&str]) -> &'a str {
     path.iter().fold(v, |v, k| &v[*k]).as_str().unwrap_or_default()
@@ -254,19 +243,6 @@ fn region_of(name: &str) -> Option<usize> {
     }
 }
 
-/// Endings of the scenes that make up a room
-const PARTS: [&str; 17] = [
-    "_event", "_npc", "_obj", "_bg", "_bg_event", "_camera", "_area_col", "_sound", "_effect", "_item", "_speaker", "_hole", "_scenario", "_env", "_light",
-    "_scenario_common", "_npc_scenario",
-];
-
-/// "a_t01_i01_npc" -> "a_t01_i01"
-fn room(name: &str) -> &str {
-    let name = name.trim_end_matches("_daytime").trim_end_matches("_nighttime").trim_end_matches("_studytime");
-    let end = PARTS.iter().filter_map(|p| name.strip_suffix(p)).min_by_key(|n| n.len());
-    end.unwrap_or(name)
-}
-
 /// Area of an open world with its shape
 struct Ground {
     name: String,
@@ -278,6 +254,8 @@ struct Ground {
     high: Vec3,
 }
 
+/// Meters between the things in a room and its walls
+const MARGIN: f32 = 2.0;
 /// Rooms are smaller than this many meters.
 const NEAR: f32 = 400.0;
 /// Length of the beginning that names of scenes in the same town share: "town_t02"
@@ -285,10 +263,12 @@ const TOWN: usize = 8;
 /// Main areas that consist of water
 const SEAS: [&str; 4] = ["a_w24", "a_w25", "a_w26", "a_w27"];
 
-const WORLDS: [(&str, &str); 3] = [("paldea", "Paldea"), ("kitakami", "Kitakami"), ("blueberry", "Blaubeer-Terrarium")];
+/// Inner name and title of the open worlds in the order of the regions
+pub const WORLDS: [(&str, &str); 3] = [("paldea", "Paldea"), ("kitakami", "Kitakami"), ("blueberry", "Blaubeer-Terrarium")];
 
+#[allow(clippy::too_many_arguments)]
 /// Reads all maps. `fixed` are the Pokémon that stand at certain points.
-pub fn maps(fs: &Trpfs, edition: usize, areas: &Areas, fixed: &HashMap<String, Value>, mut scripts: Option<&mut Scripts>, texts: &mut Texts, out: &mut Dataset) {
+pub fn maps(fs: &Trpfs, edition: usize, areas: &Areas, fixed: &HashMap<String, Value>, mut scripts: Option<&mut Scripts>, pictures: &dyn Fn(&str) -> bool, texts: &mut Texts, out: &mut Dataset) {
     let scenes = read(fs, edition);
     let grounds: Vec<Ground> = scenes.par_iter().filter(|s| s.name == "resident_area_collision").flat_map_iter(|s| {
         let region = match () {
@@ -484,8 +464,40 @@ pub fn maps(fs: &Trpfs, edition: usize, areas: &Areas, fixed: &HashMap<String, V
             push(v, t.list, e);
         }
     }
+    for (r, (id, _)) in REGIONS.iter().zip(WORLDS) {
+        if let (Some((lo, hi)), Some(v)) = (r.extent(fs), maps.get_mut(id)) {
+            v["bounds"] = json!({"min": [lo[0], 0.0, lo[1]], "max": [hi[0], 0.0, hi[1]]});
+        }
+    }
+    // Rooms are as large as their collision, or as what is in them.
+    for s in scenes.iter().filter(|s| s.name.starts_with("a_") && s.name.ends_with("_area_col")) {
+        let Some(v) = maps.get_mut(room(&s.name)).filter(|v| v["bounds"].is_null()) else { continue };
+        let mesh = |(_, file, at): &(String, String, Mat4)| {
+            let m = havok::mesh(&fs.read(file).ok()?).ok()?;
+            m.vertices.iter().map(|p| at.transform_point3(*p)).map(|p| (p, p)).reduce(|a, b| (a.0.min(b.0), a.1.max(b.1)))
+        };
+        if let Some((lo, hi)) = s.shapes.iter().filter_map(mesh).reduce(|a, b| (a.0.min(b.0), a.1.max(b.1))) {
+            v["bounds"] = json!({"min": point(lo), "max": point(hi)});
+        }
+    }
+    // Without a shape, the things in a room tell how large it is.
+    let mut extents: HashMap<String, (Vec3, Vec3)> = HashMap::new();
+    for s in scenes.iter().filter(|s| s.name.starts_with("a_")) {
+        let points = s.spots.iter().map(|(_, at)| at.w_axis.truncate()).filter(|p| p.is_finite());
+        if let (Some((lo, hi)), Some(id)) = (points.map(|p| (p, p)).reduce(|a, b| (a.0.min(b.0), a.1.max(b.1))), named(&s.name)) {
+            extents.entry(id).and_modify(|e| *e = (e.0.min(lo), e.1.max(hi))).or_insert((lo, hi));
+        }
+    }
+    for (id, (lo, hi)) in extents {
+        if let Some(v) = maps.get_mut(&id).filter(|v| v["bounds"].is_null()) {
+            v["bounds"] = json!({"min": point(lo - MARGIN), "max": point(hi + MARGIN)});
+        }
+    }
     // Maps inside of others, and where they are
     for (id, mut v) in maps {
+        if pictures(&format!("map/{id}")) {
+            v["picture"] = json!(format!("map/{id}"));
+        }
         let title = titles.get(&id).cloned().unwrap_or_else(|| id.trim_start_matches("scene.").to_owned());
         for list in ["people", "warps", "signs", "triggers", "items", "hidden_items", "pokemon", "raid_dens"] {
             if v[list].is_null() {
@@ -523,18 +535,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn packs_tell_the_folder_of_a_room() {
-        let folder = |p: &str| room_folder(&format!("arc/worldscenepartsfieldroom{p}.trscn.trpak"));
-        assert_eq!(folder("a_t01_i01a_t01_i01_npc_a_t01_i01_npc_0").as_deref(), Some("world/scene/parts/field/room/a_t01_i01/"));
-        assert_eq!(folder("a_sch_2_clubrooma_sch_2_clubroom01_a_sch_2_clubroom01_0").as_deref(), Some("world/scene/parts/field/room/a_sch_2_clubroom/"));
-        assert_eq!((folder("x"), room_folder("arc/other")), (None, None));
-    }
-
-    #[test]
     fn scenes_belong_to_rooms_and_regions() {
-        assert_eq!(["a_t01_i01_npc", "a_sch_2_clubroom07_bg", "a_t01_i02_bg_event", "a_sch_office01_npc_daytime", "a_w23_d11"].map(room), [
-            "a_t01_i01", "a_sch_2_clubroom07", "a_t01_i02", "a_sch_office01", "a_w23_d11",
-        ]);
         assert_eq!(["sdc01_0130_always", "world_su2_item", "s2_sub_001", "common_0065", "world_npc"].map(region_of), [Some(1), Some(2), Some(2), None, None]);
     }
 }

@@ -144,6 +144,20 @@ impl Terrain {
     }
 }
 
+impl Terrain {
+    /// The two layers at a place and the share of the second one
+    pub fn blend(&self, x: f32, z: f32) -> Option<(u8, u8, f32)> {
+        let t = self.tiles.iter().find(|t| {
+            let d = Vec2::new(x, z) - t.corner;
+            d.min_element() >= 0.0 && d.max_element() < self.size
+        })?;
+        let p = (Vec2::new(x, z) - t.corner) / self.size * t.blend_size as f32;
+        let at = 4 * (p.y as usize * t.blend_size as usize + p.x as usize);
+        let [a, b, _, mix] = *t.blend.get(at..at + 4)? else { return None };
+        Some((a, b, mix as f32 / 255.0))
+    }
+}
+
 /// Geometry of one level of detail.
 #[derive(Default)]
 pub struct Level {
@@ -182,6 +196,8 @@ pub struct World {
     pub objects: usize,
     /// Number of the map matrix, where the data of a DS game belong to it
     pub matrix: Option<usize>,
+    /// Id of the map in the data of games that measure in meters
+    pub map: Option<String>,
 }
 
 impl World {
