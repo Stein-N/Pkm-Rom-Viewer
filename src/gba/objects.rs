@@ -5,7 +5,7 @@
 use super::gallery::{Paint, Picture, Sheet};
 use super::labels;
 use super::rom::Rom;
-use super::screens::{mark, plausible};
+use super::screens::{mark, pairs};
 use super::source::{Entry, texture};
 use super::tiles::{are_colors, object_size};
 use crate::bytes::Bytes;
@@ -75,7 +75,7 @@ pub fn list(rom: &Rom, known: &HashSet<usize>) -> Vec<Entry> {
             // Nearly all are packed; others have to look like the entry of a table.
             let good = match rom.packed(at) {
                 Some(n) => n >= size.min(n) && n % 32 == 0,
-                None => tag > 0 && rom.data.sub(at, size).is_ok_and(plausible),
+                None => tag > 0 && rom.data.sub(at, size).is_ok_and(|d| pairs(d, 25)),
             };
             if good {
                 sheets.entry(tag).or_default().push((4 * i, at, size));

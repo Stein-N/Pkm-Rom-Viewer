@@ -207,14 +207,14 @@ fn deep(d: &[u8]) -> bool {
 
 /// Whether at least this share of the bytes that are not empty holds two equal
 /// pixels of 16 colors, as in nearly all drawings
-fn pairs(d: &[u8], percent: usize) -> bool {
+pub fn pairs(d: &[u8], percent: usize) -> bool {
     let used = d.iter().filter(|b| **b != 0);
     let equal = used.clone().filter(|b| *b >> 4 == *b & 15).count();
     equal * 100 >= used.count() * percent
 }
 
 /// Whether data look like tiles and not like something else
-pub fn plausible(d: &[u8]) -> bool {
+fn plausible(d: &[u8]) -> bool {
     d.len() % 32 == 0 && (pairs(d, 18) || deep(d) || d.iter().filter(|b| **b == 0).count() * 2 > d.len())
 }
 
