@@ -506,7 +506,8 @@ impl Dex {
         // Nearly all Pokémon have an entry of several lines. In the seventh generation it
         // is only those of Alola.
         let most = if last > 721 { 280 } else { last - 20 };
-        let long = |f: &&usize| (1..=last).filter(|n| line(**f, *n).contains('\n')).count() > most;
+        // Texts for forms follow behind an empty line. A list of items may be as long.
+        let long = |f: &&usize| (last <= 721 || line(**f, last + 1).is_empty()) && (1..=last).filter(|n| line(**f, *n).contains('\n')).count() > most;
         let seed = ["Samen", "Seed", "Graine", "Seme", "Semilla"];
         Self { texts: all.iter().filter(long).copied().collect(), category: all.iter().copied().find(|f| seed.iter().any(|s| line(*f, 1).contains(s)) && line(*f, 1).chars().count() < 20) }
     }

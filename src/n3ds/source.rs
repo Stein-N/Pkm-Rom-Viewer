@@ -139,7 +139,7 @@ impl N3dsSource {
             assets.push(a);
             locs.push(l);
         }
-        alola::name_cries(&rom, pair, &numbers, &names, &mut assets);
+        alola::name_cries(&rom, &numbers, &names, &mut assets);
         alola::name_icons(&mut assets);
         // The pictures of items: the archive that the table in the program fits
         let program = rom.program().unwrap_or_default();
@@ -148,7 +148,7 @@ impl N3dsSource {
             let own = |l: &Loc| matches!(l, Loc::Picture(f, _) if *f == file);
             if locs.iter().filter(|l| own(l)).count() == count && !assets.iter().zip(&locs).any(|(a, l)| own(l) && a.group == "Pokémon-Icons") {
                 let path = rom.files[file].path.clone();
-                name_items_in(&program, (file, &path, count), &names.items, &mut assets, &mut locs);
+                name_items_in(&program, (file, &path, count), true, &names.items, &mut assets, &mut locs);
             }
         }
         for e in islands.iter().flat_map(alola_world::entries_of) {
@@ -468,12 +468,16 @@ fn name_items(rom: &Rom, xy: bool, names: &[String], assets: &mut Vec<Asset>, lo
     let Some(file) = rom.find(path) else { return };
     let count = Garc::parse(rom.data(file)).map_or(0, |g| g.members.len());
     let Ok(program) = rom.program() else { return };
-    name_items_in(&program, (file, path, count), names, assets, locs);
+    name_items_in(&program, (file, path, count), false, names, assets, locs);
 }
 
 /// The same for an archive with as many pictures as given
-fn name_items_in(program: &[u8], (file, path, count): (usize, &str, usize), names: &[String], assets: &mut Vec<Asset>, locs: &mut Vec<Loc>) {
+fn name_items_in(program: &[u8], (file, path, count): (usize, &str, usize), exact: bool, names: &[String], assets: &mut Vec<Asset>, locs: &mut Vec<Loc>) {
     let Some(items) = gallery::items(program, names, count).filter(|_| !names.is_empty()) else { return };
+    // Another archive may be large enough by chance, but would have much that no item uses.
+    if exact && 10 * items.iter().filter(|i| i.0 != "Items").count() > count {
+        return;
+    }
     let old = |l: &Loc| matches!(l, Loc::Picture(f, _) if *f == file);
     let mut keep = locs.iter().map(|l| !old(l)).collect::<Vec<_>>().into_iter();
     assets.retain(|_| keep.next().unwrap_or(true));
