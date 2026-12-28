@@ -654,7 +654,8 @@ Die Archive in der ROM heißen nur `a/<Nr>/<Nr>/<Nr>`. Der Viewer sieht zuerst a
 | Gemeinsame Skripte | `a/0/2/9` (Pawn, 32 Bit) |
 | Texte | `a/0/7/1` bis `a/0/7/8` (Menüs und Listen), `a/0/7/9` bis `a/0/8/6` (Geschichte), je Sprache eine Datei |
 | TMs, Attacken-Lehrer, Händler, Tausche, Nummern der Musik und der gemeinsamen Skripte | im Programm (`code.bin`) |
-| Geschenke und feste Begegnungen | `DllField.cro` |
+| Versteckte Items | im Programm (`code.bin`), zwei Listen hintereinander |
+| Geschenke und feste Begegnungen, Wachstum der Beeren | `DllField.cro` |
 | Typentabelle, Hoenn-Pokédex | `DllBattle.cro`, `DllSangoZukan.cro` |
 
 - Karten sind wie bei den DS-Spielen Raster aus Feldern, die IDs heißen `map/<Nummer>`. `matrix` misst in Blöcken von 10 × 10
@@ -672,11 +673,17 @@ Die Archive in der ROM heißen nur `a/<Nr>/<Nr>/<Nr>`. Der Viewer sieht zuerst a
   oder `poke_miles` sein, Attacken-Lehrer nennen `move` statt `item`. `used_by` sagt, wer verkauft oder verschenkt.
 - Skripte: `script/<Karte>.<Nummer>` gehört zu einer Karte, `script/<Nummer>` ab 2000 ist gemeinsam. Was mehrere Dateien
   gemeinsam haben, steht als `script/library.<Prüfsumme>`. Funktionen des Programms kennt das Spiel nur mit einer Prüfsumme.
-  28 davon tragen einen Namen wie `set_flag` oder `start_trainer_battle`, der aus ihrer Verwendung erschlossen ist. Alle
+  30 davon tragen einen Namen wie `set_flag` oder `start_trainer_battle`, der aus ihrer Verwendung erschlossen ist. Alle
   anderen heißen `native_<Prüfsumme>` und tragen `"unknown": "machine_code"`, das ist rund ein Drittel der Aufrufe.
   Texte, Flags, Variablen, Items, Trainer und Musik in den Argumenten sind aufgelöst.
-- Nicht enthalten: versteckte Items (ihre Orte wurden nicht gefunden), Beeren und ihr Wachstum, Wettbewerbe, das Angebot an
-  Dekorationen, Items, die wilde Pokémon über das DexNav tragen, und die Reihenfolge der Kämpfe im Kampfhaus. Personen mit einer
+- Items: `natural_gift_type` und `natural_gift_power` gelten für Beerenkräfte. `cures`, `restores_hp`, `restores_pp`, `effort`
+  und `friendship_change` sagen, was ein Item bewirkt. Die drei Werte bei `friendship_change` gelten für niedrige, mittlere
+  und hohe Freundschaft. `growth` nennt den kleinsten und größten Ertrag einer Beere und ihre Dauer als Zahl des Spiels
+  (4, 8 oder 12). In welcher Einheit sie zählt, ist nicht bestimmt.
+- Versteckte Items: Wo `one_of` steht, liegt durch Zufall eines von mehreren Items. Diese Fundstellen füllt das Spiel wieder auf.
+- Geschenke: Bei 51 der 99 Einträge fehlt `place`. Welches Pokémon es bei Startern, Fossilien und einigen Legendären wird,
+  entscheidet das Programm, und das Skript nennt nur eine Variable.
+- Nicht enthalten: Wettbewerbe, das Angebot an Dekorationen, Items, die wilde Pokémon über das DexNav tragen, und die Reihenfolge der Kämpfe im Kampfhaus. Personen mit einer
   Zahl in `facing` blicken in eine Richtung, deren Bedeutung nicht geprüft ist. 111 Trainer ohne Namen sind Platzhalter.
 
 **Zusätzlich in Karmesin und Purpur**

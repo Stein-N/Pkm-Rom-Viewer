@@ -53,6 +53,10 @@ pub enum Kind {
     Shop,
     PointShop,
     TutorShop,
+    /// Someone who wants to trade
+    Trade,
+    /// Number of another script that runs next
+    Script,
 }
 
 /// Functions of the program by checksum: a name for what they do and what
@@ -86,6 +90,8 @@ const NATIVES: &[(u32, &str, &[(usize, Kind)])] = &[
     (0x6D68_609B, "open_shop", &[(0, Kind::Shop)]),
     (0xE878_AE2A, "open_point_shop", &[(0, Kind::PointShop)]),
     (0x1965_0F1E, "open_move_tutor", &[(2, Kind::TutorShop)]),
+    (0xCEED_EC32, "get_trade", &[(0, Kind::Trade)]),
+    (0x74D7_8DAD, "run_script", &[(0, Kind::Script)]),
 ];
 
 /// Scripts with numbers from the first to the last are in one file.
@@ -434,9 +440,17 @@ impl Scripts {
             Kind::Shop => ("shop", known(json!(format!("shop/{n}")))?),
             Kind::PointShop => ("shop", known(json!(format!("shop/points.{n}")))?),
             Kind::TutorShop => ("shop", known(json!(format!("shop/tutor.{n}")))?),
-
+            Kind::Trade => ("gift", known(json!(format!("gift/trade.{n}")))?),
+            // Those of a map have lower numbers, which several maps share.
+            Kind::Script => ("script", json!(format!("script/{}", self.common(word.filter(|w| *w >= 2000)?)?))),
             Kind::Source => return None,
         })
+    }
+
+    /// Number of a shared script if it exists
+    fn common(&self, n: u16) -> Option<u16> {
+        let has = |f: &File| f.first.is_some() && (f.cases.contains_key(&n.into()) || f.first == Some(n) && f.cases.is_empty());
+        self.files.iter().any(has).then_some(n)
     }
 
     /// Id of a function that is no script itself
