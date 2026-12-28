@@ -1312,6 +1312,13 @@ fn main() -> Result<()> {
             let (classes, code) = pkm_rom_viewer::switch::data::scripts::Scripts::own(&d).context("no such file")?;
             println!("{} functions, {classes:?}", code.functions.len());
         }
+        // gfbcol <file>: materials, triangles and their corners in meters
+        "gfbcol" => {
+            for s in pkm_rom_viewer::gfpak::world::shapes(&std::fs::read(arg(1)?)?) {
+                println!("{} {} triangles", s.material, s.triangles.len());
+                s.triangles.iter().take(8).for_each(|t| println!("   {:?}", t.map(|p| p.to_array())));
+            }
+        }
         // amx <folder or file> [function]: translates all scripts and counts, or shows one function
         "amx" => {
             use pkm_rom_viewer::{lua::flow::{self, Action}, pawn};

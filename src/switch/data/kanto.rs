@@ -2,7 +2,7 @@
 //! scripts are like those of Sword and Shield, tables are older.
 
 use super::Pictures;
-use super::galar::{self, Reader, add, hash, numbers, rows, short, small, stem, unwrapped, zone_record};
+use super::galar::{self, Reader, add, hash, numbers, rows, short, small, unwrapped, zone_record};
 use super::pawn_scripts::{self, Source};
 use super::program;
 use super::tables::{self, Index, ability_id, item_id, move_id, stats, type_id};
@@ -11,8 +11,10 @@ use crate::bytes::Bytes;
 use crate::cast::readable;
 use crate::gamedata::{Dataset, Users};
 use crate::gfpak::files::Files;
-use crate::gfpak::world::Area;
+use crate::gfpak::world::{Area, shapes};
 use crate::switch::flat;
+use crate::switch::trpfs::hash_path;
+use glam::Vec3;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
@@ -22,6 +24,8 @@ const SCRIPTS: &str = "bin/archive/script_amx.gfpak";
 const LEARNED: &str = "bin/archive/waza_oboe.gfpak";
 /// Bytes of a Pokémon in the table of values
 const VALUES: usize = 84;
+/// The last one is for items that the game does not have.
+const POCKETS: [&str; 7] = ["medicine", "machines", "candies", "power_up", "balls", "battle_items", "items"];
 const CATEGORIES: [&str; 3] = ["status", "physical", "special"];
 /// Bits of a move for what it does or allows
 const FLAGS: [&str; 17] = [
@@ -34,11 +38,16 @@ fn word(d: &[u8], at: usize) -> i64 {
 
 fn items(r: &Reader, texts: &Texts, pictures: &Pictures, machines: &BTreeMap<usize, (usize, i64)>, out: &mut Dataset) {
     let (names, described) = (texts.lines("common/itemname"), texts.lines("common/iteminfo"));
+    let pockets = r.file("bin/pokelib/item/field_pocket.dat");
     for (i, name) in names.iter().enumerate().filter(|(i, n)| *i > 0 && readable(n)) {
         let data = r.file(&format!("bin/pokelib/item/item{i:03}.dat"));
         // Prices are in tens.
         let price = data.u16_at(0).ok().map(|p| 10 * u32::from(p));
         let mut v = json!({"number": i, "price": price, "description": described.get(i).filter(|d| readable(d)), "in_game": price.is_some()});
+        if data.len() >= 7 {
+            (v["held_effect"], v["parameter"], v["fling_power"]) = (json!(data[2]), json!(data[3]), json!(data[6]));
+        }
+        v["pocket"] = json!(pockets.get(i).and_then(|p| POCKETS.get(usize::from(p & 15))));
         if let Some((_, (_, m))) = machines.iter().find(|m| m.1.0 == i) {
             v["teaches"] = move_id(*m);
         }
@@ -65,7 +74,7 @@ fn moves(data: &[u8], texts: &Texts, out: &mut Dataset) {
             "flags": FLAGS.iter().enumerate().filter(|(k, n)| flags >> k & 1 != 0 && !n.is_empty()).map(|f| f.1).collect::<Vec<_>>(),
         });
         let changes: Vec<Value> = (0..3).filter(|k| d[21 + k] != 0).map(|k| {
-            json!({"stat": tables::CHANGED.get(d[21 + k] as usize), "stages": d[24 + k] as i8, "chance": if d[27 + k] == 0 { 100 } else { d[27 + k] }})
+            json!({"stat": galar::changed(d[21 + k] as usize), "stages": d[24 + k] as i8, "chance": if d[27 + k] == 0 { 100 } else { d[27 + k] }})
         }).collect();
         v["stat_changes"] = json!(changes);
         if d[7] > 0 {
@@ -128,7 +137,11 @@ fn pokemon(r: &Reader, texts: &Texts, icon: &dyn Fn(usize, usize) -> Option<Stri
         }).collect();
         // Forms during a battle: the number of the form, how, and the stone
         for m in r.file(&format!("bin/pokelib/mega_evolution/mega_{row:03}.bin")).as_chunks::<8>().0.iter().filter(|m| word(*m, 2) != 0) {
-            evolutions.push(json!({"method": "mega", "to": format!("pokemon/{species}"), "to_form": word(m, 0), "item": item_id(word(m, 4))}));
+            let mut v = json!({"method": "mega", "to": format!("pokemon/{species}"), "to_form": word(m, 0)});
+            if word(m, 4) > 0 {
+                v["item"] = item_id(word(m, 4));
+            }
+            evolutions.push(v);
         }
         let female = match d[0x12] {
             255 => Value::Null,
@@ -139,14 +152,15 @@ fn pokemon(r: &Reader, texts: &Texts, icon: &dyn Fn(usize, usize) -> Option<Stri
         groups.dedup();
         let mut v = json!({
             "stats": stats([hp, attack, defense, special_attack, special_defense, speed], true), "types": kinds, "abilities": abilities, "hidden_ability": ability_id(d[0x1A].into()),
-            "catch_rate": d[8], "effort": stats([0, 1, 2, 6, 8, 4].map(|s| effort >> s & 3), false), "female_percent": female, "hatch_cycles": d[0x13], "friendship": d[0x14],
-            "growth": tables::GROWTH.get(d[0x15] as usize), "egg_groups": groups, "experience": word(d, 0x22), "height_m": word(d, 0x24) as f64 / 100.0, "weight_kg": word(d, 0x26) as f64 / 10.0,
-            "level_moves": level_moves, "machine_moves": taught, "evolutions": evolutions, "category": texts.name(&format!("ZKN_TYPE_{species:03}")),
+            "catch_rate": d[8], "effort": stats(tables::EFFORT.map(|s| effort >> s & 3), false), "female_percent": female, "hatch_cycles": d[0x13], "friendship": d[0x14],
+            "growth": tables::GROWTH.get(d[0x15] as usize), "egg_groups": groups, "base_experience": word(d, 0x22),
+            "level_moves": level_moves, "machine_moves": taught, "evolutions": evolutions,
             "form_name": if form > 0 { json!(texts.name(&format!("ZKN_FORM_{species:03}_{form:03}"))) } else { Value::Null }, "icon": icon(species, form),
         });
         let written = texts.entries("common/zukan_comment_A").find(|(l, _)| l.ends_with(&format!("_{species:03}_{form:03}"))).map(|e| e.1).filter(|t| !t.trim().is_empty());
+        v["dex"] = json!({"category": texts.name(&format!("ZKN_TYPE_{species:03}")), "height_m": word(d, 0x24) as f64 / 100.0, "weight_kg": word(d, 0x26) as f64 / 10.0});
         if let Some(t) = written {
-            v["dex"] = json!({"text": t});
+            v["dex"]["text"] = json!(t);
         }
         Some(v)
     };
@@ -191,6 +205,9 @@ fn trainers(r: &Reader, texts: &Texts, out: &mut Dataset) -> HashMap<u64, String
             if awakened.iter().any(|e| *e > 0) {
                 v["awakening"] = stats(awakened, true);
             }
+            if let Some(g) = [None, Some("male"), Some("female")].get(usize::from(p[0] & 15)).copied().flatten() {
+                v["gender"] = json!(g);
+            }
             if word(p, 0x1A) > 0 {
                 v["form"] = json!(word(p, 0x1A));
             }
@@ -206,7 +223,7 @@ fn trainers(r: &Reader, texts: &Texts, out: &mut Dataset) -> HashMap<u64, String
 }
 
 /// Ways to meet wild Pokémon: first column of the settings, column of the list
-const WAYS: [(&str, usize, usize); 3] = [("overworld", 3, 10), ("surf", 11, 18), ("sky", 34, 41)];
+const WAYS: [(&str, usize, usize); 3] = [("overworld", 3, 10), ("water", 11, 18), ("sky", 34, 41)];
 /// Letters of the files, and editions
 const EDITIONS: [(&str, &str); 2] = [("p", "pikachu"), ("e", "eevee")];
 /// Pokémon and form -> shares for each edition
@@ -269,7 +286,7 @@ fn gifts(r: &Reader, out: &mut Dataset) {
         add(out, format!("gift/{i}"), v);
     }
     for (i, d) in r.file("bin/script_event_data/field_trade_data.bin").as_chunks::<88>().0.iter().enumerate() {
-        let mut v = json!({"kind": "trade", "pokemon": format!("pokemon/{}", word(d, 8)), "level": d[12], "wants": format!("pokemon/{}", word(d, 66)), "original_trainer_id": d.u32_at(44).unwrap_or(0)});
+        let mut v = json!({"kind": "trade", "pokemon": format!("pokemon/{}", word(d, 8)), "level": d[12], "wants": format!("pokemon/{}", word(d, 66)), "trainer_id": d.u32_at(44).unwrap_or(0)});
         form(&mut v, d[10].into());
         if word(d, 68) > 0 {
             v["wants_form"] = json!(word(d, 68));
@@ -288,9 +305,9 @@ fn gifts(r: &Reader, out: &mut Dataset) {
 fn places(r: &Reader, scripts: &HashMap<u64, String>, trainers: &HashMap<u64, String>, areas: &[Area], wild: &Wild, texts: &Texts, out: &mut Dataset) -> HashMap<String, Users> {
     // List of the zone, whether its objects are deep, where they go and as what
     const LISTS: [(usize, bool, &str, &str); 11] = [
-        (1, false, "people", ""), (4, false, "warps", "door"), (5, false, "pokemon", "grass"), (13, false, "items", ""), (14, false, "triggers", "script"),
+        (1, false, "people", ""), (4, false, "warps", "door"), (5, false, "pokemon", ""), (13, false, "items", ""), (14, false, "triggers", "script"),
         (15, true, "people", ""), (17, false, "signs", ""), (23, false, "fly_points", ""), (25, false, "warps", "passage"), (11, false, "triggers", "partner"),
-        (18, false, "triggers", "scent"),
+        (18, false, "triggers", "unknown"),
     ];
     let mut users: HashMap<String, Users> = HashMap::new();
     let mut maps: BTreeMap<String, (String, Value)> = BTreeMap::new();
@@ -323,6 +340,11 @@ fn places(r: &Reader, scripts: &HashMap<u64, String>, trainers: &HashMap<u64, St
             for (column, is_deep, list, kind) in LISTS {
                 for t in zone.vec(column).tables() {
                     let Some((o, at)) = unwrapped(t, is_deep) else { continue };
+                    // Flowers are in this list as well. Only some shapes are for wild Pokémon.
+                    let shape = o.str(1).filter(|p| column == 5 && p.contains("enc"));
+                    if column == 5 && shape.is_none() {
+                        continue;
+                    }
                     let Some(mut s) = r.spot(&at) else { continue };
                     // Items that lie hidden are told by their names.
                     let list = if column == 13 && s.name.contains("Hide") { "hidden_items" } else { list };
@@ -343,7 +365,16 @@ fn places(r: &Reader, scripts: &HashMap<u64, String>, trainers: &HashMap<u64, St
                             let round = |v: f32| f64::from(v.round()) / 100.0;
                             set("to_position", json!([0, 1, 2].map(|k| round(o.f32(first + k, 0.0)))));
                         }
-                        5 => set("table", json!(wild.keys().any(|k| k.0 == name).then(|| format!("encounters/{name}")))),
+                        5 => {
+                            set("table", json!(wild.keys().any(|k| k.0 == name).then(|| format!("encounters/{name}"))));
+                            set("kind", json!(if shape.is_some_and(|p| p.contains("sky")) { "sky" } else { "grass" }));
+                            let points = shape.map(|p| shapes(&r.file(p))).unwrap_or_default();
+                            let place = Vec3::new(at.f32(0, 0.0), at.f32(1, 0.0), at.f32(2, 0.0)) / 100.0;
+                            let ends = points.iter().flat_map(|s| s.triangles.iter().flatten()).map(|p| (*p + place, *p + place)).reduce(|a, b| (a.0.min(b.0), a.1.max(b.1)));
+                            if let Some((lo, hi)) = ends {
+                                set("bounds", json!({"min": lo.to_array(), "max": hi.to_array()}));
+                            }
+                        }
                         13 => {
                             let (h, amounts, chances) = (o.vec(6), numbers(&o, 7), numbers(&o, 10));
                             let list: Vec<Value> = (0..h.len).filter_map(|i| {
@@ -407,20 +438,26 @@ pub(super) fn read(files: &Files, game: &Path, areas: &[Area], pictures: &Pictur
     tables::natures(texts, out);
     pokemon(&r, texts, icon, &machines, out);
     let by = trainers(&r, texts, out);
-    let (known, said) = galar::script_files(&get("bin/script/param/script_id/script_id_record.bin"));
+    let (mut known, said) = galar::script_files(&get("bin/script/param/script_id/script_id_record.bin"));
+    known.retain(|_, s| files.contains(&format!("bin/script/amx/{s}.amx")));
     let found = wild(&r);
     let users = places(&r, &known, &by, areas, &found, texts, out);
     encounters(found, out);
     galar::shops(&get("bin/app/shop/shop_data.bin"), &r, texts, out);
     gifts(&r, out);
-    // Files in the archive only have a checksum, which the list explains.
-    let mut paths: Vec<String> = known.values().map(|s| format!("bin/script/amx/{s}.amx")).filter(|p| files.contains(p)).collect();
-    paths.sort();
-    paths.dedup();
-    let sources: Vec<Source> = paths.iter().map(|p| Source { name: stem(p), data: get(p), texts: said.get(&stem(p)).cloned() }).collect();
-    let all = files.pak(SCRIPTS).and_then(|p| p.get()).map_or(0, |g| g.entries.len());
-    if sources.len() < all {
-        out.notes.push(format!("{} Skripte ohne Eintrag in der Liste des Spiels fehlen.", all - sources.len()));
+    // Files in the archive only have a checksum. The list of the game explains some.
+    let paths: HashMap<u64, &String> = known.values().map(|s| (hash_path(&format!("bin/script/amx/{s}.amx")), s)).collect();
+    let mut sources = Vec::new();
+    if let Some(g) = files.pak(SCRIPTS).and_then(|p| p.get()) {
+        for (i, e) in g.entries.iter().enumerate() {
+            let name = paths.get(&e.path).map_or_else(|| format!("{:016x}", e.path), |s| (*s).clone());
+            sources.extend(g.read(i).ok().map(|data| Source { data, texts: said.get(&name).cloned(), name }));
+        }
+    }
+    sources.sort_by(|a, b| a.name.cmp(&b.name));
+    let nameless = sources.len() - paths.len().min(sources.len());
+    if nameless > 0 {
+        out.notes.push(format!("{nameless} Dateien mit Skripten haben im Spiel nur eine Prüfsumme und keinen Namen."));
     }
     let words = galar::words(&r, &known, &by, texts);
     pawn_scripts::read(&sources, &|n| words.get(&(n as u64)).cloned(), &users, texts, out);

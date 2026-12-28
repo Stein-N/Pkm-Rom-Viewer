@@ -315,6 +315,8 @@ impl Piece {
 /// Collects pieces and merges equal textures and materials.
 #[derive(Default)]
 pub struct Builder {
+    /// Vertex colors of props are what they look like, not the share of a second texture.
+    pub tinted: bool,
     world: World,
     textures: HashMap<u64, usize>,
     materials: HashMap<u64, usize>,
@@ -373,8 +375,9 @@ impl Builder {
         let piece = |model| Piece { backdrop: Vec::new(), model, motions: Vec::new(), transform: Mat4::IDENTITY, layer };
         let mut first = piece(first);
         let materials = self.materials(&mut first);
+        let tinted = self.tinted;
         let levels = std::iter::once(first).chain(levels.map(piece));
-        let levels: Vec<Level> = levels.map(|p| level(p, &materials)).filter(|l| !l.indices.is_empty()).collect();
+        let levels: Vec<Level> = levels.map(|p| level(p, &materials, tinted)).filter(|l| !l.indices.is_empty()).collect();
         let Some(fine) = levels.first() else { return };
         let points = || fine.vertices.iter().map(|v| Vec3::from(v.pos)).filter(|p| p.is_finite());
         let (lo, hi) = points().fold((Vec3::MAX, Vec3::MIN), |a, p| (a.0.min(p), a.1.max(p)));
@@ -437,7 +440,7 @@ impl Builder {
 }
 
 /// Bakes a model into one level, with a batch for each material.
-fn level(p: Piece, materials: &[usize]) -> Level {
+fn level(p: Piece, materials: &[usize], tinted: bool) -> Level {
     let palette = p.model.resolve(&p.model.rest_pose()).palette;
     let mut lists: std::collections::BTreeMap<usize, Vec<u32>> = Default::default();
     for m in &p.model.meshes {
@@ -447,6 +450,9 @@ fn level(p: Piece, materials: &[usize]) -> Level {
     }
     let mut out = Level {
         vertices: p.model.vertices.iter().map(|v| {
+            if tinted {
+                return Vertex { joints: [0; 4], ..place(v, &palette, &p.transform) };
+            }
             // Vertex colors hold the share of the second texture here.
             let share = (v.color[0].clamp(0.0, 1.0) * 255.0) as u32;
             Vertex { joints: [share, 0, 0, 0], color: [1.0; 4], ..place(v, &palette, &p.transform) }

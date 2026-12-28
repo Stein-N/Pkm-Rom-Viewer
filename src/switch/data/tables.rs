@@ -70,6 +70,9 @@ fn shorts(t: &Table, i: usize) -> Vec<u16> {
     (0..v.len).map(|k| v.u16(k)).collect()
 }
 
+/// Bits of the values a beaten Pokémon gives, in the order of `stats`. Speed
+/// comes before the special ones in the games.
+pub(super) const EFFORT: [u32; 6] = [0, 2, 4, 8, 10, 6];
 pub(super) const GROWTH: [&str; 6] = ["medium_fast", "erratic", "fluctuating", "medium_slow", "fast", "slow"];
 pub(super) const EGG_GROUPS: [&str; 16] = [
     "", "monster", "water_1", "bug", "flying", "ground", "fairy", "plant", "humanshape", "water_3", "mineral", "indeterminate", "water_2",
@@ -372,7 +375,7 @@ pub fn evolution(method: i64, parameter: i64, index: &Index) -> Value {
 }
 
 /// Values that a move changes, by their number
-pub(super) const CHANGED: [&str; 9] = ["", "attack", "defense", "special_attack", "special_defense", "speed", "accuracy", "evasion", "all"];
+pub(super) const CHANGED: [&str; 10] = ["", "attack", "defense", "special_attack", "special_defense", "speed", "accuracy", "evasion", "critical_stage", "all"];
 
 pub(super) const TARGETS: [&str; 14] = [
     "selected", "user_or_ally", "ally", "selected_foe", "foes_and_ally", "both_foes", "user_team", "user", "all", "random",
@@ -507,7 +510,13 @@ mod tests {
     }
 
     #[test]
+    fn effort_has_speed_in_the_middle() {
+        assert_eq!(stats(EFFORT.map(|s| 0b10_01_11_00_00_01 >> s & 3), false), json!({"hp": 1, "special_attack": 1, "special_defense": 2, "speed": 3}));
+    }
+
+    #[test]
     fn stat_changes_are_triples() {
+        assert_eq!(stat_changes([9, 1, 10, 8, 1, 0, 0, 0, 0]), [json!({"stat": "all", "stages": 1, "chance": 10}), json!({"stat": "critical_stage", "stages": 1, "chance": 100})]);
         assert_eq!(stat_changes([1, 2, 0, 5, 255, 30, 0, 0, 0]), [json!({"stat": "attack", "stages": 2, "chance": 100}), json!({"stat": "speed", "stages": -1, "chance": 30})]);
     }
 

@@ -3,11 +3,12 @@
 
 use super::files::Files;
 use super::gfbmdl;
-use crate::scene::{Cull, Model, Texture};
+use super::paint::WATER;
+use crate::scene::{Alpha, Cull, Model, Texture};
 use crate::switch::data::galar;
 use crate::switch::flat::{self, Table};
 use crate::switch::trpfs::hash_path;
-use crate::world::{Builder, Collision, Layer, Place, World};
+use crate::world::{Builder, Collision, Layer, Level, Place, Prop, World};
 use anyhow::{Result, bail};
 use glam::{EulerRot, Mat4, Quat, Vec3};
 use rayon::prelude::*;
@@ -20,8 +21,11 @@ struct Layout {
     /// Tables of names outside the archive
     names: &'static [&'static str],
     label: usize,
+    parent: usize,
     /// Objects with a model
     objects: usize,
+    /// Flowers and grass
+    flowers: Option<usize>,
     /// Lists that say how far a zone goes, and whether their objects are deep
     lists: &'static [(usize, bool)],
 }
@@ -30,15 +34,19 @@ const GALAR: Layout = Layout {
     places: "bin/archive/field/resident/placement.gfpak",
     names: &[],
     label: 7,
+    parent: 12,
     objects: 1,
+    flowers: None,
     lists: &[(3, false), (6, false), (7, false), (8, true), (11, false), (13, false), (16, true), (19, false), (20, false)],
 };
 const KANTO: Layout = Layout {
     places: "bin/archive/field/placement.gfpak",
     names: &["bin/field/param/placement/table/AreaNameHashTable.tbl", "bin/field/param/placement/table/ZoneNameHashTable.tbl"],
     label: 9,
+    parent: 13,
     objects: 2,
-    lists: &[(1, false), (4, false), (5, false), (13, false), (14, false), (15, true), (17, false)],
+    flowers: Some(5),
+    lists: &[(1, false), (4, false), (13, false), (14, false), (15, true), (17, false)],
 };
 
 impl Layout {
@@ -65,6 +73,8 @@ pub struct Zone {
     pub name: String,
     /// Checksum of the label of its name
     pub label: u64,
+    /// Town a room belongs to
+    pub parent: Option<String>,
     /// Where things are in it, in meters
     pub points: Vec<Vec3>,
 }
@@ -106,7 +116,7 @@ fn zone(z: &Table, layout: &Layout, names: &HashMap<u64, String>) -> Option<Zone
     let head = z.table(0)?;
     let points = layout.lists.iter().flat_map(|(i, deep)| z.vec(*i).tables().filter_map(|t| galar::unwrapped(t, *deep)).map(|t| t.1).collect::<Vec<_>>());
     let points = points.map(|t| Vec3::new(t.f32(0, 0.0), t.f32(1, 0.0), t.f32(2, 0.0)) * METER).filter(|p| p.x != 0.0 || p.z != 0.0).collect();
-    Some(Zone { name: names.get(&galar::hash(&head, 1))?.clone(), label: galar::hash(&head, layout.label), points })
+    Some(Zone { name: names.get(&galar::hash(&head, 1))?.clone(), label: galar::hash(&head, layout.label), parent: names.get(&galar::hash(&head, layout.parent)).cloned(), points })
 }
 
 /// Areas with ground of their own
@@ -131,12 +141,12 @@ pub fn areas(files: &Files) -> Vec<Area> {
     let mut out = Vec::new();
     for name in known {
         // The settings list the parts of an area, which may be those of another folder.
-        // Galar has a file for each, with every part in a table of its own.
+        // Galar has a file for each, Kanto a folder.
         let (list, [model, wall, floor]) = match files.read(&format!("bin/field/param/terrain/{name}.bin")) {
             Ok(d) => (d, [0, 4, 5]),
             Err(_) => (files.read(&format!("bin/field/param/terrain/{name}/terrain_data.bin")).unwrap_or_default(), [6, 8, 9]),
         };
-        let rows = flat::root(&list).map(|r| r.vec(0).tables().filter_map(|t| if model == 0 { t.table(0) } else { Some(t) }).collect::<Vec<Table>>()).unwrap_or_default();
+        let rows = flat::root(&list).map(|r| r.vec(0).tables().filter_map(|t| t.table(0)).collect::<Vec<Table>>()).unwrap_or_default();
         let text = |t: &Table, i: usize| t.str(i).filter(|p| !p.is_empty()).map(str::to_owned);
         let models = rows.iter().filter_map(|t| text(t, model)).chain(folders.get(name).into_iter().flatten().map(|p| (*p).to_owned()));
         let models: BTreeSet<String> = models.filter(|p| is_wanted(p) && files.contains(p)).collect();
@@ -161,7 +171,10 @@ pub fn shapes(d: &[u8]) -> Vec<Shape> {
     let mut out = Vec::new();
     for piece in root.vec(2).tables() {
         let points = piece.vec(2);
-        let point = |i: u16| (3 * i as usize + 2 < points.len).then(|| Vec3::from([0, 1, 2].map(|k| points.f32(3 * i as usize + k))) * METER);
+        // Some files have an empty fourth number behind every point.
+        let wide = points.len > 3 && points.f32(3).is_nan();
+        let size = if wide { 4 } else { 3 };
+        let point = |i: u16| (size * i as usize + 2 < points.len).then(|| Vec3::from([0, 1, 2].map(|k| points.f32(size * i as usize + k))) * METER);
         for part in piece.vec(0).tables() {
             let list = part.vec(1);
             let triangles = (0..list.len / 3).filter_map(|t| Some([point(list.u16(3 * t))?, point(list.u16(3 * t + 1))?, point(list.u16(3 * t + 2))?])).collect();
@@ -247,19 +260,51 @@ fn plants(d: &[u8]) -> Vec<(String, Mat4)> {
     out
 }
 
+/// Turn and scale of an object, and where it is, in centimeters
+fn placed(at: &Table) -> Mat4 {
+    let v = |i: usize, usual: f32| Vec3::new(at.f32(i, usual), at.f32(i + 1, usual), at.f32(i + 2, usual));
+    let turn = v(3, 0.0) * (std::f32::consts::PI / 180.0);
+    Mat4::from_scale_rotation_translation(v(6, 1.0), Quat::from_euler(EulerRot::YXZ, turn.y, turn.x, turn.z), v(0, 0.0))
+}
+
+/// Flowers of Kanto: one, or several around a place, one for each corner of
+/// a shape
+fn flowers(files: &Files, t: &Table, out: &mut Vec<(String, Mat4)>) -> Option<()> {
+    let o = t.table(0)?;
+    let at = placed(&o.table(0)?);
+    let model = o.str(2).filter(|m| !m.is_empty() && !m.contains("enc_"))?;
+    let shape = o.str(1).filter(|p| !p.is_empty());
+    let Some(shape) = shape else {
+        out.push((model.to_owned(), at));
+        return Some(());
+    };
+    let mut corners: Vec<Vec3> = Vec::new();
+    for p in shapes(&files.read(shape).ok()?).iter().flat_map(|s| s.triangles.iter().flatten()) {
+        if !corners.iter().any(|c| c.distance(*p) < 0.01) {
+            corners.push(*p);
+        }
+    }
+    out.extend(corners.iter().map(|c| (model.to_owned(), at * Mat4::from_translation(*c / METER))));
+    Some(())
+}
+
 /// Objects of the zones with a model of their own
 fn objects(files: &Files, area: &str) -> Vec<(String, Mat4)> {
     let mut out = Vec::new();
-    let column = Layout::of(files).objects;
+    let layout = Layout::of(files);
+    let column = layout.objects;
     let wanted = hash_path(area);
     let data = placements(files).0;
     for root in data.iter().filter_map(|d| flat::root(d).ok()).filter(|r| galar::hash(r, 1) == wanted) {
         for t in root.vec(0).tables().flat_map(|z| z.vec(column).tables().collect::<Vec<_>>()) {
             let Some((o, at)) = t.table(0).and_then(|o| Some((o, o.table(0)?))) else { continue };
             let Some(model) = o.str(1).filter(|m| m.ends_with(".gfbmdl")) else { continue };
-            let v = |i: usize, usual: f32| Vec3::new(at.f32(i, usual), at.f32(i + 1, usual), at.f32(i + 2, usual));
-            let turn = v(3, 0.0) * (std::f32::consts::PI / 180.0);
-            out.push((model.to_owned(), Mat4::from_scale_rotation_translation(v(6, 1.0), Quat::from_euler(EulerRot::YXZ, turn.y, turn.x, turn.z), v(0, 0.0))));
+            out.push((model.to_owned(), placed(&at)));
+        }
+        if let Some(c) = layout.flowers {
+            for t in root.vec(0).tables().flat_map(|z| z.vec(c).tables().collect::<Vec<_>>()) {
+                flowers(files, &t, &mut out);
+            }
         }
     }
     out
@@ -285,6 +330,27 @@ fn plant_path(files: &Files, model: &str) -> Option<String> {
     Some(format!("{PLANTS}#{:016x}/{model}.gfbmdl", e.folder))
 }
 
+/// Takes the parts with some materials out of a shape.
+fn split(l: &mut Level, wanted: &dyn Fn(usize) -> bool) -> Level {
+    let (taken, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut l.batches).into_iter().partition(|b| wanted(b.0));
+    l.batches = kept;
+    let mut out = Level::default();
+    let mut known: HashMap<u32, u32> = HashMap::new();
+    for (material, range) in taken {
+        let start = out.indices.len() as u32;
+        for i in l.indices.get(range.start as usize..range.end as usize).unwrap_or_default() {
+            let Some(v) = l.vertices.get(*i as usize) else { continue };
+            let at = *known.entry(*i).or_insert_with(|| {
+                out.vertices.push(*v);
+                out.vertices.len() as u32 - 1
+            });
+            out.indices.push(at);
+        }
+        out.batches.push((material, start..out.indices.len() as u32));
+    }
+    out
+}
+
 /// `label` gives the name for the checksum of a label.
 pub fn load(files: &Files, area: &Area, label: &dyn Fn(u64) -> Option<String>, model: &(dyn Fn(&str) -> Result<Model> + Sync)) -> Result<World> {
     let mut spots: BTreeMap<String, Vec<Mat4>> = BTreeMap::new();
@@ -301,7 +367,7 @@ pub fn load(files: &Files, area: &Area, label: &dyn Fn(u64) -> Option<String>, m
         }
     }
     for (path, at) in objects(files, &area.name) {
-        if files.contains(&path) {
+        if is_wanted(&path) && files.contains(&path) {
             spots.entry(path).or_default().push(to_meters(at));
         }
     }
@@ -316,6 +382,7 @@ pub fn load(files: &Files, area: &Area, label: &dyn Fn(u64) -> Option<String>, m
         Some(m)
     }).collect();
     let mut b = Builder::default();
+    b.tinted = true;
     for ((name, spots), model) in spots.into_iter().zip(models) {
         let Some(model) = model else { continue };
         let ground = name.ends_with("_00.gfbmdl") && name.starts_with(MODELS);
@@ -326,6 +393,13 @@ pub fn load(files: &Files, area: &Area, label: &dyn Fn(u64) -> Option<String>, m
         (p.middle, p.radius) = (p.middle * METER, p.radius * METER);
         p.levels.iter_mut().flat_map(|l| &mut l.vertices).for_each(|v| v.pos = v.pos.map(|x| x * METER));
     }
+    let water: Vec<Prop> = world.props.iter_mut().filter_map(|p| {
+        let is_water = |m: usize| world.materials.get(m).is_some_and(|m| m.alpha == Alpha::Blend && m.color == WATER);
+        let levels: Vec<Level> = p.levels.iter_mut().map(|l| split(l, &is_water)).collect();
+        levels.iter().any(|l| !l.indices.is_empty()).then(|| Prop { name: format!("{}_water", p.name), layer: p.layer, levels, spots: p.spots.clone(), middle: p.middle, radius: p.radius })
+    }).collect();
+    // Transparent layers of the ground must not cover the water above them.
+    world.props.extend(water);
     if world.objects == 0 {
         bail!("Zu diesem Gebiet gibt es keine Modelle.");
     }
@@ -347,9 +421,10 @@ pub fn load(files: &Files, area: &Area, label: &dyn Fn(u64) -> Option<String>, m
     Ok(world)
 }
 
-/// Files with parts are a store for others and stand at no place of their own.
+/// Files with parts are a store for others and stand at no place of their own,
+/// and a "reduction" is a picture of a town with sky for the view from afar.
 fn is_wanted(path: &str) -> bool {
-    !path.contains("_parts")
+    !path.contains("_parts") && !path.contains("_reduction")
 }
 
 #[cfg(test)]
@@ -375,6 +450,27 @@ mod tests {
         points.push(Vec3::splat(9000.0));
         assert_eq!(extent(&points), Some((Vec3::splat(2.0), Vec3::splat(22.0))));
         assert_eq!((extent(&[Vec3::ONE]), extent(&[])), (Some((Vec3::ONE, Vec3::ONE)), None));
+    }
+
+    #[test]
+    fn points_may_have_an_empty_number_behind_them() {
+        use super::super::build::{Field::*, file};
+        let read = |p: Vec<f32>| {
+            let d = file(vec![Tables(vec![vec![Text("a")]]), None, Tables(vec![vec![Tables(vec![vec![Int(0), Shorts(vec![0, 1, 2])]]), None, List(p)]])]);
+            shapes(&d)[0].triangles.clone()
+        };
+        let t = [Vec3::X, Vec3::Y, Vec3::Z];
+        assert_eq!(read(t.iter().flat_map(|p| (*p * 100.0).to_array()).collect()), [t]);
+        assert_eq!(read(t.iter().flat_map(|p| (*p * 100.0).extend(f32::NAN).to_array()).collect()), [t]);
+    }
+
+    #[test]
+    fn a_shape_is_split_by_material() {
+        let v = |x: f32| crate::scene::Vertex { pos: [x, 0.0, 0.0], ..bytemuck::Zeroable::zeroed() };
+        let mut l = Level { vertices: (0..6).map(|i| v(i as f32)).collect(), indices: vec![0, 1, 2, 3, 4, 5], batches: vec![(7, 0..3), (8, 3..6)] };
+        let water = split(&mut l, &|m| m == 8);
+        assert_eq!((l.batches.len(), water.batches, water.indices), (1, vec![(8, 0..3)], vec![0, 1, 2]));
+        assert_eq!(water.vertices[0].pos[0], 3.0);
     }
 
     #[test]

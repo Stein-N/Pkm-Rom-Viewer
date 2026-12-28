@@ -45,6 +45,20 @@ pub fn type_chart(segments: &[Vec<u8>]) -> Option<Chart> {
 }
 
 /// The type chart of a game by the folder that holds `exefs` and `romfs`
+/// Unpacked parts of the program of a game, none if it is missing
+pub fn code_of(game: &Path) -> Vec<Vec<u8>> {
+    std::fs::read(game.join("exefs/main")).ok().and_then(|d| segments(&d).ok()).unwrap_or_default()
+}
+
+/// A list of numbers in the program by its first ones, up to the first zero or
+/// a number that is too large for one of a move
+pub fn numbers(segments: &[Vec<u8>], first: &[u32]) -> Vec<i64> {
+    let start: Vec<u8> = first.iter().flat_map(|n| n.to_le_bytes()).collect();
+    let at = segments.iter().find_map(|s| Some((s, (0..s.len().saturating_sub(start.len())).step_by(4).find(|p| s[*p..].starts_with(&start))?)));
+    let Some((s, p)) = at else { return Vec::new() };
+    s[p..].as_chunks::<4>().0.iter().map(|b| u32::from_le_bytes(*b)).take_while(|n| (1..2000).contains(n)).take(32).map(i64::from).collect()
+}
+
 pub fn chart_of(game: &Path) -> Option<Chart> {
     type_chart(&segments(&std::fs::read(game.join("exefs/main")).ok()?).ok()?)
 }

@@ -27,10 +27,16 @@ const CATEGORIES: [&str; 3] = ["status", "physical", "special"];
 /// Order of the tables for each area. The first nine are the weather, the
 /// last two have places of their own.
 const WEATHER: [&str; 9] = ["clear", "overcast", "rain", "thunderstorm", "harsh_sun", "snow", "blizzard", "sandstorm", "fog"];
+const POCKETS: [&str; 9] = ["medicine", "balls", "battle_items", "berries", "items", "machines", "treasures", "ingredients", "key_items"];
 /// What a move does or allows, in the order of the columns
 const FLAGS: [&str; 17] = [
     "contact", "charge", "recharge", "protect", "magic_coat", "snatch", "mirror_move", "punch", "sound", "gravity", "defrost", "distance", "heal", "ignores_substitute", "", "", "dance",
 ];
+
+/// Value that a move changes. Scarlet has one more before the last.
+pub(super) fn changed(n: usize) -> Option<&'static str> {
+    if n == 8 { Some("all") } else { tables::CHANGED.get(n).copied() }
+}
 
 /// Names with their checksums
 pub fn hashed(d: &[u8]) -> Vec<(u64, String)> {
@@ -138,6 +144,16 @@ fn items(r: &Reader, texts: &Texts, pictures: &Pictures, machines: &BTreeMap<usi
     for (i, name) in names.iter().enumerate().filter(|(i, n)| *i > 0 && readable(n)) {
         let at = data.u16_at(LIST + 2 * i).ok().map(usize::from).filter(|k| *k > 0 && *k < count && LIST + 2 * i < start).map(|k| start + SIZE * k);
         let mut v = json!({"number": i, "price": at.and_then(|a| data.u32_at(a).ok()), "description": described.get(i).filter(|d| readable(d)), "in_game": at.is_some()});
+        if let Some(d) = at.and_then(|a| data.get(a..a + SIZE)) {
+            let pocket = POCKETS.get(usize::from(d[0x11] & 15));
+            (v["pocket"], v["fling_power"], v["held_effect"], v["parameter"]) = (json!(pocket), json!(d[0x12]), json!(d[0xC]), json!(d[0xD]));
+            for (at, name) in [(4, "watts"), (8, "battle_points")] {
+                let price = d.u32_at(at).unwrap_or(0);
+                if price > 0 {
+                    v[name] = json!(price);
+                }
+            }
+        }
         if let Some((_, (_, m))) = machines.iter().find(|m| m.1.0 == i) {
             v["teaches"] = move_id(*m);
         }
@@ -182,7 +198,7 @@ fn moves(r: &Reader, texts: &Texts, out: &mut Dataset) {
         });
         let changes: Vec<Value> = (0..3).filter(|k| small(&t, 23 + k) != 0).map(|k| {
             let chance = small(&t, 29 + k);
-            json!({"stat": tables::CHANGED.get(small(&t, 23 + k) as usize), "stages": t.u8(26 + k, 0) as i8, "chance": if chance == 0 { 100 } else { chance }})
+            json!({"stat": changed(small(&t, 23 + k) as usize), "stages": t.u8(26 + k, 0) as i8, "chance": if chance == 0 { 100 } else { chance }})
         }).collect();
         let flags: Vec<&str> = FLAGS.iter().enumerate().filter(|(k, _)| small(&t, 33 + k) != 0).map(|f| *f.1).filter(|n| !n.is_empty()).collect();
         (v["stat_changes"], v["flags"]) = (json!(changes), json!(flags));
@@ -207,7 +223,7 @@ fn moves(r: &Reader, texts: &Texts, out: &mut Dataset) {
     }
 }
 
-fn pokemon(r: &Reader, texts: &Texts, icon: &dyn Fn(usize, usize) -> Option<String>, machines: &BTreeMap<usize, (usize, i64)>, out: &mut Dataset) {
+fn pokemon(r: &Reader, texts: &Texts, icon: &dyn Fn(usize, usize) -> Option<String>, machines: &BTreeMap<usize, (usize, i64)>, tutors: &[Vec<i64>; 2], out: &mut Dataset) {
     let (values, learned) = (r.file("bin/pml/personal/personal_total.bin"), r.file("bin/pml/waza_oboe/wazaoboe_total.bin"));
     let names = texts.lines("common/monsname");
     // Each Pokémon has the same amount of room for its moves.
@@ -243,7 +259,7 @@ fn pokemon(r: &Reader, texts: &Texts, icon: &dyn Fn(usize, usize) -> Option<Stri
         let taught: Vec<Value> = machines.iter().filter(|(n, _)| if **n < 100 { bit(0x28, **n) } else { bit(0x3C, **n - 100) }).map(|(_, (i, m))| json!({"item": format!("item/{i}"), "move": move_id(*m)})).collect();
         let held: Vec<Value> = [(0xC, 50), (0xE, 5), (0x10, 1)].iter().filter(|(at, _)| word(*at) > 0).map(|(at, chance)| json!({"item": item_id(word(*at).into()), "chance": chance})).collect();
         let effort = word(0xA);
-        let evs = stats([0, 1, 2, 6, 8, 4].map(|s| i64::from(effort >> s & 3)), false);
+        let evs = stats(tables::EFFORT.map(|s| i64::from(effort >> s & 3)), false);
         let file = r.file(&format!("bin/pml/evolution/evo_{row:03}.bin"));
         let evolutions: Vec<Value> = file.as_chunks::<8>().0.iter().filter(|e| e[0] != 0).map(|e| {
             let word = |at: usize| i64::from(u16::from_le_bytes([e[at], e[at + 1]]));
@@ -273,16 +289,22 @@ fn pokemon(r: &Reader, texts: &Texts, icon: &dyn Fn(usize, usize) -> Option<Stri
         let mut v = json!({
             "stats": stats([hp, attack, defense, special_attack, special_defense, speed], true), "types": kinds, "abilities": abilities, "hidden_ability": ability_id(word(0x1C)),
             "catch_rate": d[8], "effort": evs, "female_percent": female, "hatch_cycles": d[0x13], "friendship": d[0x14], "growth": tables::GROWTH.get(d[0x15] as usize),
-            "experience": word(0x22), "height_m": f64::from(word(0x24)) / 100.0, "weight_kg": f64::from(word(0x26)) / 10.0,
+            "base_experience": word(0x22),
             "level_moves": level_moves, "machine_moves": taught, "egg_moves": egg_moves, "held_items": held, "evolutions": evolutions, "dex_numbers": dex,
-            "category": texts.name(&category), "form_name": if form > 0 { json!(texts.name(&form_name)) } else { Value::Null }, "icon": icon(species, form), "in_game": d[0x21] & 0x40 != 0,
+            "form_name": if form > 0 { json!(texts.name(&form_name)) } else { Value::Null }, "icon": icon(species, form), "in_game": d[0x21] & 0x40 != 0,
         });
         let mut groups: Vec<&str> = [d[0x16], d[0x17]].iter().filter_map(|g| tables::EGG_GROUPS.get(*g as usize).copied()).filter(|g| !g.is_empty()).collect();
         groups.dedup();
         v["egg_groups"] = json!(groups);
         let written: Map<String, Value> = [("zukan_comment_A", "sword"), ("zukan_comment_B", "shield")].iter().filter_map(|(f, e)| Some(((*e).to_owned(), json!(entry(&format!("common/{f}"))?)))).collect();
+        v["dex"] = json!({"category": texts.name(&category), "height_m": f64::from(word(0x24)) / 100.0, "weight_kg": f64::from(word(0x26)) / 10.0});
         if !written.is_empty() {
-            v["dex"] = json!({"texts_by_edition": written});
+            v["dex"]["texts_by_edition"] = json!(written);
+        }
+        // What teachers of moves can teach
+        let taught: Vec<Value> = [(0x38, &tutors[0]), (0xA8, &tutors[1])].iter().flat_map(|(at, l)| l.iter().enumerate().filter(|(k, _)| bit(*at, *k)).map(|(_, m)| move_id(*m))).collect();
+        if !taught.is_empty() {
+            v["tutor_moves"] = json!(taught);
         }
         Some(v)
     };
@@ -310,6 +332,19 @@ fn pokemon(r: &Reader, texts: &Texts, icon: &dyn Fn(usize, usize) -> Option<Stri
             b.retain(|k, v| !(v.is_null() && ["form_name", "icon"].contains(&k.as_str())));
         }
         out.add("pokemon", format!("pokemon/{species}"), *name, base);
+    }
+}
+
+/// The first, second or hidden ability of a Pokémon, or none for any of them
+fn ability(out: &Dataset, p: &Value, place: usize) -> Value {
+    let Some(r) = p["pokemon"].as_str().and_then(|id| out.get(id)) else { return Value::Null };
+    let form = r.value["forms"].as_array().into_iter().flatten().find(|f| f["form"] == p["form"]);
+    let of = |key: &str| form.map(|f| &f[key]).filter(|v| !v.is_null()).unwrap_or(&r.value[key]);
+    match place {
+        1 => of("abilities")[0].clone(),
+        2 => of("abilities").as_array().and_then(|l| l.last()).cloned().unwrap_or(Value::Null),
+        3 => of("hidden_ability").clone(),
+        _ => Value::Null,
     }
 }
 
@@ -343,6 +378,10 @@ fn trainers(r: &Reader, texts: &Texts, out: &mut Dataset) -> HashMap<u64, String
             if p[9] != 0 {
                 v["gigantamax"] = json!(true);
             }
+            if let Some(g) = [None, Some("male"), Some("female")].get(usize::from(p[0] & 15)).copied().flatten() {
+                v["gender"] = json!(g);
+            }
+            v["ability"] = ability(out, &v, usize::from(p[0] >> 4));
             v
         }).collect();
         let id = format!("trainer/{inner}");
@@ -449,7 +488,7 @@ fn raids(r: &Reader, texts: &Texts, out: &mut Dataset) {
             let word = if kind == "raid" { "chances" } else { "quantities" };
             let prizes: Vec<Value> = t.vec(1).tables().filter(|i| short(i, 1) > 0).map(|i| json!({"item": item_id(short(&i, 1)), word: numbers(&i, 2)})).filter(|p| p["item"].as_str().is_some_and(|i| out.get(i).is_some())).collect();
             let id = format!("{:016x}", hash(&t, 0));
-            out.add("rewards", format!("reward/{kind}.{id}"), id, json!({"kind": kind, "prizes": prizes}));
+            out.add("rewards", format!("reward/{kind}.{id}"), id, json!({"kind": kind, "items": prizes}));
         }
     }
     _ = texts;
@@ -518,16 +557,36 @@ pub(super) fn shops(data: &[u8], r: &Reader, texts: &Texts, out: &mut Dataset) {
 
 /// Pokémon that are given, traded or fought at a fixed place
 fn gifts(r: &Reader, out: &mut Dataset) {
-    let form = |v: &mut Value, n: i64| if (1..100).contains(&n) { v["form"] = json!(n) };
+    // Form, item, nature and values, as far as they are fixed
+    let details = |v: &mut Value, t: &Table, [form, item, nature, values]: [usize; 4]| {
+        if small(t, form) > 0 {
+            v["form"] = json!(small(t, form));
+        }
+        if short(t, item) > 0 {
+            v["item"] = item_id(short(t, item));
+        }
+        // 25 stands for any nature.
+        if t.field(nature).is_some() && small(t, nature) < 25 {
+            v["nature"] = json!(format!("nature/{}", small(t, nature)));
+        }
+        let all: Vec<i8> = (values..values + 6).map(|k| t.u8(k, 0) as i8).collect();
+        if all[0] > 0 && all.iter().all(|a| *a == all[0]) {
+            v["iv"] = stats([i64::from(all[0]); 6], true);
+        }
+    };
     let data = r.file("bin/script_event_data/add_poke.bin");
     for (i, t) in rows(&data, 0).iter().enumerate().filter(|(_, t)| short(t, 9) > 0) {
         let mut v = json!({"kind": "gift", "pokemon": format!("pokemon/{}", short(t, 9)), "level": small(t, 8)});
-        form(&mut v, small(t, 2));
+        details(&mut v, t, [1, 7, 18, 20]);
+        if small(t, 6) == 1 {
+            v["gigantamax"] = json!(true);
+        }
         add(out, format!("gift/{i}"), v);
     }
     let data = r.file("bin/script_event_data/field_trade.bin");
     for (i, t) in rows(&data, 0).iter().enumerate().filter(|(_, t)| short(t, 8) > 0) {
-        let mut v = json!({"kind": "trade", "pokemon": format!("pokemon/{}", short(t, 8)), "level": small(t, 19), "wants": format!("pokemon/{}", short(t, 18)), "original_trainer_id": t.i32(10, 0)});
+        let mut v = json!({"kind": "trade", "pokemon": format!("pokemon/{}", short(t, 8)), "level": small(t, 7), "wants": format!("pokemon/{}", short(t, 18)), "trainer_id": t.i32(10, 0)});
+        details(&mut v, t, [0, 6, 19, 24]);
         if small(t, 17) > 0 {
             v["wants_form"] = json!(small(t, 17));
         }
@@ -536,7 +595,10 @@ fn gifts(r: &Reader, out: &mut Dataset) {
     let data = r.file("bin/script_event_data/event_encount_data.bin");
     for t in rows(&data, 0).iter().filter(|t| short(t, 17) > 0) {
         let mut v = json!({"kind": "battle", "pokemon": format!("pokemon/{}", short(t, 17)), "level": small(t, 15), "moves": (28..32).map(|k| short(t, k)).filter(|m| *m > 0).map(move_id).collect::<Vec<_>>()});
-        form(&mut v, small(t, 9).min(0));
+        details(&mut v, t, [8, 14, 19, 21]);
+        if small(t, 9) > 0 {
+            v["dynamax_level"] = json!(small(t, 9));
+        }
         add(out, format!("gift/battle.{:016x}", hash(t, 0)), v);
     }
 }
@@ -759,7 +821,12 @@ pub(super) fn finish(files: &Files, mut maps: BTreeMap<String, (String, Value)>,
         }
     }
     let known: Vec<String> = maps.keys().map(|k| format!("map/{k}")).collect();
-    for (id, (name, mut v)) in maps {
+    let names: HashMap<String, String> = maps.iter().filter(|(k, m)| **k != m.0).map(|(k, m)| (format!("map/{k}"), m.0.clone())).collect();
+    for (id, (mut name, mut v)) in maps {
+        // Rooms without a name are told by the town they belong to.
+        if let Some(town) = v["belongs_to"].as_str().and_then(|p| names.get(p)).filter(|_| name == id) {
+            name = format!("{town} · {id}");
+        }
         for w in v["warps"].as_array_mut().into_iter().flatten() {
             if w["to_map"].as_str().is_some_and(|m| !known.iter().any(|k| k == m)) {
                 w["to_scene"] = w["to_map"].take();
@@ -801,12 +868,15 @@ pub(super) fn read(files: &Files, game: &Path, areas: &[Area], pictures: &Pictur
     index.stones = (1..3000).map(|i| (i, i)).collect();
     let r = Reader { files, names, items: item_numbers(&get("bin/pml/item/item_hash_to_index.dat")), index };
     let machines = machines(texts);
+    let code = program::code_of(game);
+    // Two lists of moves, found by their first ones
+    let tutors = [[520, 519, 518], [805, 807, 812]].map(|start| program::numbers(&code, &start));
     items(&r, texts, pictures, &machines, out);
-    tables::types(texts, program::chart_of(game).as_ref(), out);
+    tables::types(texts, program::type_chart(&code).as_ref(), out);
     moves(&r, texts, out);
     tables::abilities(texts, out);
     tables::natures(texts, out);
-    pokemon(&r, texts, icon, &machines, out);
+    pokemon(&r, texts, icon, &machines, &tutors, out);
     let by = trainers(&r, texts, out);
     let (known, said) = script_files(&get("bin/script/param/script_id/script_id_record.bin"));
     let users = places(&r, &known, &by, areas, texts, out);

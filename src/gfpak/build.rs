@@ -11,6 +11,8 @@ pub enum Field {
     Texts(Vec<&'static str>),
     Bytes(Vec<u8>),
     Shorts(Vec<u16>),
+    /// Numbers in a list, unlike `Floats`, which stand in the table
+    List(Vec<f32>),
 }
 use Field::*;
 
@@ -90,6 +92,13 @@ fn table(out: &mut Vec<u8>, fields: &[Field]) -> usize {
                 at
             }
             Shorts(v) => {
+                align(out);
+                let at = out.len();
+                out.extend((v.len() as u32).to_le_bytes());
+                v.iter().for_each(|v| out.extend(v.to_le_bytes()));
+                at
+            }
+            List(v) => {
                 align(out);
                 let at = out.len();
                 out.extend((v.len() as u32).to_le_bytes());

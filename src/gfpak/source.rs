@@ -133,9 +133,12 @@ impl GfpakSource {
     fn add_worlds(&mut self, texts: &HashMap<String, String>) {
         let labels: HashMap<u64, &String> = texts.iter().map(|(l, n)| (hash_path(l), n)).collect();
         self.areas = world::areas(&self.files);
+        let zones: HashMap<&str, &world::Zone> = self.areas.iter().flat_map(|a| &a.zones).map(|z| (z.name.as_str(), z)).collect();
         for area in &self.areas {
             let mut names: Vec<&str> = Vec::new();
-            for n in area.zones.iter().filter_map(|z| labels.get(&z.label)) {
+            let label = |z: &world::Zone| labels.get(&z.label).copied();
+            // Rooms may only have the name of their town.
+            for n in area.zones.iter().filter_map(|z| label(z).or_else(|| label(zones.get(z.parent.as_deref()?)?))) {
                 if !names.contains(&n.as_str()) {
                     names.push(n);
                 }
