@@ -346,7 +346,8 @@ allen acht deutschen DS-Spielen außer Schwarz 2, mit Omega Rubin, mit X und mit
 Bei den DS-Spielen blendet die zweite Reihe der Leiste oben rechts ein, was auf den Karten ist:
 Auslöser, Warps, Schilder, versteckte Items, Personen und die Begehbarkeit jedes Feldes. Dafür
 muss die Kamera nah genug sein. Ein Klick auf einen Warp zeigt Name und Bild der Zielkarte mit
-einer Markierung am Ziel. „Zur Karte“ führt dorthin, auch in eine andere Karte der Liste, und
+einer Markierung am Ziel. Beides steht in einer Sprechblase, die am Warp hängt und sich mit der Karte bewegt.
+„Zur Karte“ führt dorthin, auch in eine andere Karte der Liste, und
 „Zurück“ wieder an die alte Stelle. Teilen sich mehrere Karten dieselben Räume, etwa die
 Pokémon-Center, lässt sich in der Leiste wählen, wessen Personen und Warps erscheinen.
 
