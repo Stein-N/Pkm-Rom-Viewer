@@ -262,15 +262,17 @@ fn guest(e: &[u8]) -> Option<Value> {
     Some(v)
 }
 
+/// Whether an archive holds the trainers of a battle facility: class, number of Pokémon, then
+/// their numbers
+pub fn is_guest_list(m: &Members, classes: usize) -> bool {
+    m.len() > 40 && m.iter().all(|d| d.len() >= 4 && d.u16_at(2).is_ok_and(|n| n > 0 && 4 + 2 * n as usize <= d.len() + 2 && d.len() < 8 + 2 * n as usize) && d.u16_at(0).is_ok_and(|c| (c as usize) < classes))
+}
+
 /// Trainers of the Battle Maison or Battle Tree. Each brings some of the
 /// Pokémon in its list, by chance.
 pub fn guests(files: &Files, small: &[Members], all: &[Members], texts: &Texts, out: &mut Dataset) {
     let classes = texts.find(|l| l.len() == files.classes.len() && l.iter().any(|t| t.contains("Trainer") || t.contains("Dresseur"))).unwrap_or(0);
-    // Class, number of Pokémon, then their numbers
-    let is_list = |m: &&Members| {
-        m.len() > 40 && m.iter().all(|d| d.len() >= 4 && d.u16_at(2).is_ok_and(|n| n > 0 && 4 + 2 * n as usize <= d.len() + 2 && d.len() < 8 + 2 * n as usize) && d.u16_at(0).is_ok_and(|c| (c as usize) < files.classes.len()))
-    };
-    let lists: Vec<&Members> = small.iter().filter(is_list).collect();
+    let lists: Vec<&Members> = small.iter().filter(|m| is_guest_list(m, files.classes.len())).collect();
     let pools: Vec<&Members> = all.iter().filter(|m| m.len() == 999 && m.iter().all(|d| d.len() == 16)).collect();
     for ((list, pool), key) in lists.iter().zip(&pools).zip(if files.pair.seventh() { ["tree", "tree_super"] } else { ["maison", "maison_super"] }) {
         let names = texts.find(|l| l.len() == list.len() && l.iter().all(|t| readable(t) && t.chars().count() < 14)).map_or(&[][..], |f| texts.file(SYSTEM, f));

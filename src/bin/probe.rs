@@ -708,6 +708,13 @@ fn main() -> Result<()> {
             }
             println!("{} of {} points on the ground can be reached", seen.iter().filter(|s| **s).count(), points.len());
             let points: Vec<Vec3> = points.into_iter().zip(seen).filter(|p| p.1).map(|p| p.0).collect();
+            // SPOTS=<meters>: middles of the squares of this size with ground to reach, to look at all of it
+            if let Some(size) = std::env::var("SPOTS").ok().and_then(|s| s.parse::<f32>().ok()) {
+                let mut by: std::collections::BTreeMap<(i32, i32), (Vec3, f32)> = Default::default();
+                for p in &points { let e = by.entry(((p.z / size).floor() as i32, (p.x / size).floor() as i32)).or_default(); e.0 += *p; e.1 += 1.0; }
+                println!("SHOTS {}", by.values().filter(|e| e.1 > 60.0).map(|e| { let m = e.0 / e.1; format!("{:.0},{:.0}", m.x, m.z) }).collect::<Vec<_>>().join(" "));
+                return Ok(());
+            }
             let checked: Vec<(Vec3, Option<Option<usize>>, Option<(f32, usize)>)> = points.par_iter().map(|p| {
                 let list = solid(Vec2::new(p.x, p.z));
                 let near = |h: &&(f32, bool, usize, bool)| (h.0 - p.y).abs() <= 0.6;

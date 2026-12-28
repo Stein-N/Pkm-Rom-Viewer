@@ -271,9 +271,14 @@ pub fn name_people(rom: &Rom, pair: super::data::Pair, islands: &Islands, same: 
         let g = archive(p)?;
         let lists: Vec<Vec<String>> = (0..g.members.len()).into_par_iter().map(|i| text::lines(&g.get(i)).unwrap_or_default()).collect();
         let at = (1..lists.len()).find(|i| lists[*i].len() == classes.len() && lists[i - 1].len() == trainers.len())?;
-        Some((lists[at - 1].clone(), lists[at].clone()))
+        // The guests of a battle facility have a list of names of their own.
+        let guests: Vec<(usize, String)> = super::data::guest_classes(rom, classes.len()).into_iter().flat_map(|l| {
+            let own = lists.iter().find(|n| n.len() == l.len() && n.iter().all(|t| readable(t) && t.chars().count() < 14)).cloned().unwrap_or_default();
+            l.into_iter().zip(own).collect::<Vec<_>>()
+        }).collect();
+        Some((lists[at - 1].clone(), lists[at].clone(), guests))
     });
-    let Some((names, class_names)) = texts else { return };
+    let Some((names, class_names, guests)) = texts else { return };
     let mut field = Cast::default();
     let Ok(areas) = Garc::parse(rom.data(islands.at.areas)) else { return };
     let class = |t: usize| trainers.get(t).and_then(|d| d.u16_at(0).ok()).map_or(0, usize::from);
@@ -299,10 +304,17 @@ pub fn name_people(rom: &Rom, pair: super::data::Pair, islands: &Islands, same: 
             }
         }
     }
+    // Who only comes to the battle facility
+    let mut guest = Cast::default();
+    for (c, name) in &guests {
+        if let (Some(model), Some(class)) = (classes.get(*c).and_then(|d| d.u16_at(12).ok()), class_names.get(*c)) {
+            guest.add(&model.to_string(), name, class);
+        }
+    }
     // The same person has the same number in both archives: "tr0012".
     let id = |a: &Asset| a.name.strip_prefix("tr").and_then(|n| n.get(..4)).map(str::to_owned);
     let mut known: HashMap<String, String> = HashMap::new();
-    for (cast, group) in [(&battle, "Trainer (Kampf)"), (&field, "Charaktere")] {
+    for (cast, group) in [(&battle, "Trainer (Kampf)"), (&field, "Charaktere"), (&guest, "Trainer (Kampf)")] {
         // The archive with the most of them
         let mut count: HashMap<&str, usize> = HashMap::new();
         for a in assets.iter().filter(|a| a.group == group) {

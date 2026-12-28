@@ -38,6 +38,11 @@ pub(in crate::n3ds) fn trainer_tables(rom: &Rom, pair: Pair) -> Option<[Members;
     Some([f.trainers, f.classes]).filter(|t| t.iter().all(|l| !l.is_empty()))
 }
 
+/// Classes of the trainers in each battle facility
+pub(in crate::n3ds) fn guest_classes(rom: &Rom, classes: usize) -> Vec<Vec<usize>> {
+    small(rom, 40, 400).iter().filter(|m| trainers::is_guest_list(m, classes)).map(|m| m.iter().map(|d| d.u16_at(0).map_or(0, usize::from)).collect()).collect()
+}
+
 /// Archives with only a few hundred small members, in which tables are looked for
 fn small(rom: &Rom, least: usize, most: usize) -> Vec<Members> {
     let fits = |i: &usize| {
