@@ -543,6 +543,43 @@ fn main() -> Result<()> {
                 s.iter().all(|v| *v >= -0.01) || s.iter().all(|v| *v <= 0.01)
             });
             let (mut all, mut missing) = (0, 0);
+            // Maps in meters: the ground has to be near in height as well.
+            if let Some(base) = &w.map {
+                let mut near: std::collections::HashMap<(i32, i32), Vec<[glam::Vec3; 3]>> = Default::default();
+                let square = |v: f32| (v / 4.0).floor() as i32;
+                for c in &w.cells {
+                    for t in c.batches.iter().filter(|b| b.layer != Layer::Backdrop).flat_map(|b| c.indices[b.indices.start as usize..b.indices.end as usize].as_chunks::<3>().0) {
+                        let t = t.map(|i| glam::Vec3::from(c.vertices[i as usize].pos));
+                        let (lo, hi) = (t[0].min(t[1]).min(t[2]), t[0].max(t[1]).max(t[2]));
+                        for x in square(lo.x)..=square(hi.x).min(square(lo.x) + 200) {
+                            (square(lo.z)..=square(hi.z).min(square(lo.z) + 200)).for_each(|z| near.entry((x, z)).or_default().push(t));
+                        }
+                    }
+                }
+                let reach: f32 = std::env::var("REACH").ok().and_then(|r| r.parse().ok()).unwrap_or(1.0);
+                let height = |p: glam::Vec3| near.get(&(square(p.x), square(p.z))).into_iter().flatten().filter_map(|t| {
+                    let flat = t.map(|c| glam::Vec2::new(c.x, c.z));
+                    let area = (flat[1] - flat[0]).perp_dot(flat[2] - flat[0]);
+                    let part = |a: glam::Vec2, b: glam::Vec2| (b - a).perp_dot(glam::Vec2::new(p.x, p.z) - a) / area;
+                    let s = [part(flat[1], flat[2]), part(flat[2], flat[0]), part(flat[0], flat[1])];
+                    (area.abs() > 1e-6 && s.iter().all(|v| *v >= -1e-3)).then(|| (s[0] * t[0].y + s[1] * t[1].y + s[2] * t[2].y - p.y).abs())
+                }).min_by(f32::total_cmp);
+                for r in data.table("maps").iter().filter(|r| r.id == *base || r.value["part_of"] == **base) {
+                    let mut out = Vec::new();
+                    for key in ["people", "warps", "signs", "triggers", "items", "hidden_items"] {
+                        let list: Vec<(usize, Option<f32>)> = r.value[key].as_array().into_iter().flatten().enumerate().filter_map(|(i, e)| {
+                            let v = |k: usize| e["position"][k].as_f64().map(|v| v as f32);
+                            Some((i, height(glam::Vec3::new(v(0)?, v(1)?, v(2)?))))
+                        }).collect();
+                        let without: Vec<String> = list.iter().filter(|h| h.1.is_none_or(|h| h > reach)).map(|(i, h)| format!("{i}:{}", h.map_or("-".into(), |h| format!("{h:.1}")))).collect();
+                        (all, missing) = (all + list.len(), missing + without.len());
+                        if !without.is_empty() { out.push(format!("{key} {}/{} ({})", without.len(), list.len(), without[..without.len().min(6)].join(" "))); }
+                    }
+                    if !out.is_empty() { println!("{} {}: {}", r.id, r.name, out.join(", ")); }
+                }
+                println!("{missing} of {all} without ground within {reach} m");
+                return Ok(());
+            }
             for r in data.table("maps") {
                 let m = &r.value["matrix"];
                 let Some(g) = w.grids.iter().find(|g| m["number"].as_u64() == Some(g.matrix as u64)) else { continue };

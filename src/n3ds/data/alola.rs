@@ -107,7 +107,8 @@ fn slots(d: &[u8]) -> (Vec<Value>, Vec<Value>) {
     }).collect();
     let weather = (0..6).filter_map(|k| {
         let mut m = species(d.u32_at(TABLE - 24 + 4 * k).unwrap_or(0))?;
-        m.insert("slot".into(), json!(k + 1));
+        // Two places for each kind of weather
+        m.insert("weather".into(), json!(["rain", "hail", "sandstorm"][k / 2]));
         Some(Value::Object(m))
     }).collect();
     (list, weather)
@@ -116,8 +117,10 @@ fn slots(d: &[u8]) -> (Vec<Value>, Vec<Value>) {
 /// Lists for day and night, or a single one if they are the same
 fn wild(d: &[u8], method: &str) -> Vec<Value> {
     let [day, night] = [4, 4 + TABLE].map(|at| d.get(at..at + TABLE).unwrap_or(&[]));
-    // Unused tables have Pikipek at level 0 in every place.
-    if day.first().is_none_or(|level| *level == 0) {
+    // Unused tables have Pikipek in every place, even for the weather.
+    const FILLER: u32 = 731;
+    let is_unused = |t: &[u8]| (0..6).all(|k| t.u32_at(TABLE - 24 + 4 * k).is_ok_and(|s| s == FILLER));
+    if day.first().is_none_or(|level| *level == 0) || is_unused(day) {
         return Vec::new();
     }
     let area = |t: &[u8], time: Value| {
@@ -135,9 +138,9 @@ fn wild(d: &[u8], method: &str) -> Vec<Value> {
 fn method(d: &[u8]) -> &'static str {
     match d.u32_at(0).unwrap_or(0) {
         0 => "grass",
-        1 => "cave",
-        2 => "sand",
-        3 => "rough_terrain",
+        1 => "flowers",
+        2 | 8 => "cave",
+        3 => "sand",
         4 => "water",
         6 => "fishing",
         _ => "other",
@@ -498,7 +501,7 @@ pub fn shops(files: &Files, out: &mut Dataset) {
         return;
     };
     let item = |i: u16, out: &Dataset| out.get(&format!("item/{i}")).map(|r| (r.id.clone(), r.value["price"].clone()));
-    let mut from = first;
+    let (mut from, mut end) = (first, at);
     let mut offers: Vec<Value> = Vec::new();
     for (n, count) in d[at..].iter().take(40).map(|c| *c as usize).enumerate() {
         let list: Vec<(String, Value)> = (0..count).filter_map(|k| item(word(from + 2 * k), out)).collect();
@@ -506,6 +509,7 @@ pub fn shops(files: &Files, out: &mut Dataset) {
             break;
         }
         from += 2 * count;
+        end = at + n + 1;
         if n >= USUAL {
             let offers: Vec<Value> = list.into_iter().map(|(id, price)| json!({"item": id, "price": price})).collect();
             out.add("shops", format!("shop/{n}"), format!("Laden {n}"), json!({"currency": "money", "offers": offers}));
@@ -524,7 +528,7 @@ pub fn shops(files: &Files, out: &mut Dataset) {
     let counts = &d[at - POINTS..at];
     let total: usize = counts.iter().map(|c| *c as usize).sum();
     let pairs = |from: usize| (0..total).all(|k| (1..1000).contains(&word(from + 4 * k)) && (1..1000).contains(&word(from + 4 * k + 2)) && item(word(from + 4 * k), out).is_some());
-    let Some(mut from) = (at + USUAL..at + 0x80).step_by(1).filter(|p| p.is_multiple_of(4)).find(|p| pairs(*p)) else { return };
+    let Some(mut from) = (end..end + 8).filter(|p| p.is_multiple_of(2)).find(|p| pairs(*p)) else { return };
     for (n, count) in counts.iter().enumerate() {
         let offers: Vec<Value> = (0..*count as usize).filter_map(|k| Some(json!({"item": item(word(from + 4 * k), out)?.0, "price": word(from + 4 * k + 2)}))).collect();
         from += 4 * *count as usize;
@@ -545,10 +549,10 @@ mod tests {
         put(0, 1, 19 | 1 << 11);
         (1..=6).for_each(|s| put(s, 0, 734));
         put(7, 0, 735);
-        t[TABLE - 24..TABLE - 20].copy_from_slice(&351u32.to_le_bytes());
+        t[TABLE - 20..TABLE - 16].copy_from_slice(&351u32.to_le_bytes());
         let d = [&[0u8; 4][..], &t, &t].concat();
         let a = wild(&d, "grass");
-        assert_eq!((a.len(), &a[0]["time"], &a[0]["weather_calls"][0]["pokemon"]), (1, &Value::Null, &json!("pokemon/351")));
+        assert_eq!((a.len(), &a[0]["time"], &a[0]["weather_calls"][0]), (1, &Value::Null, &json!({"pokemon": "pokemon/351", "weather": "rain"})));
         assert_eq!(a[0]["slots"][0], json!({"pokemon": "pokemon/734", "min_level": 2, "max_level": 3, "chance": 80, "calls": [{"pokemon": "pokemon/734", "chance": 33}, {"pokemon": "pokemon/735", "chance": 67}]}));
         assert_eq!((&a[0]["slots"][1]["form"], &a[0]["slots"][1]["chance"]), (&json!(1), &json!(20)));
         let mut other = t.clone();
