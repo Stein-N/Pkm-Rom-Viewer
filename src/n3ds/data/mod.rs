@@ -2,6 +2,7 @@
 
 mod events;
 mod files;
+pub(in crate::n3ds) mod islands;
 pub(in crate::n3ds) mod layout;
 mod maps;
 mod scripts;

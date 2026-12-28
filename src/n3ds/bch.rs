@@ -2,7 +2,7 @@
 //! animations. Geometry and textures are described by GPU command lists.
 //! The layout follows the documentation of the public domain SPICA project.
 
-use super::combiner::{self, Combiner, Unit, rgba};
+use super::combiner::{self, Combiner, Share, Unit, rgba};
 use crate::bytes::Bytes;
 use crate::scene::*;
 use anyhow::{Context, Result, bail};
@@ -735,6 +735,39 @@ impl Layout {
         Self { address, stride, attributes, constant, shift: if scales.is_some() { [0.0; 4] } else { shift }, bytes: scales.is_some() }
     }
 
+    /// Whether a texture unit has coordinates of its own
+    pub fn has_coordinates(&self, unit: usize) -> bool {
+        self.attributes.iter().any(|a| a.name == 4 + unit as u64)
+    }
+
+    /// Coordinates for all three texture units of the vertices that `add` makes of a list
+    /// of triangles, in the same order
+    pub fn coordinates(&self, data: &[u8], raw: &[u32]) -> Result<Vec<[[f32; 2]; 3]>> {
+        let mut seen = std::collections::HashSet::new();
+        let read = |i: u32| -> Result<[[f32; 2]; 3]> {
+            let first = i as usize * self.stride;
+            let (mut o, mut out) = (first, [None; 3]);
+            for a in &self.attributes {
+                let size = [1, 1, 2, 4][a.format as usize & 3];
+                if a.format >= 2 {
+                    o = first + (o - first).next_multiple_of(2);
+                }
+                if (4..=6).contains(&a.name) && a.n > 1 {
+                    let value = |at: usize| Ok::<f32, anyhow::Error>(a.scale * match a.format {
+                        0 => data.u8_at(at)? as i8 as f32,
+                        1 => data.u8_at(at)? as f32,
+                        2 => data.i16_at(at)? as f32,
+                        _ => data.f32_at(at)?,
+                    });
+                    out[a.name as usize - 4] = Some([value(o)?, 1.0 - value(o + size)?]);
+                }
+                o += a.n * size;
+            }
+            Ok(out.map(|c| c.or(out[0]).unwrap_or([0.0, 1.0])))
+        };
+        raw[..raw.len() / 3 * 3].iter().filter(|i| seen.insert(**i)).map(|i| read(*i)).collect()
+    }
+
     /// Adds triangles to a model. `data` holds the vertices, `table` the bones
     /// that they name, and `place` is the name, the material and its texture unit.
     #[allow(clippy::too_many_arguments)]
@@ -1260,8 +1293,8 @@ pub struct Look {
     pub tile: [i32; 2],
     /// Offset of the eyelids
     pub mask: [f32; 2],
-    /// Opacity of the vertices, where it fades from one picture to another
-    pub share: Option<f32>,
+    /// How much there is of a picture that fades into another
+    pub share: Option<Share>,
 }
 
 #[derive(Default)]

@@ -2,8 +2,8 @@
 //! Ultra Moon. Shaders lie next to the models and say how a material mixes its
 //! textures. The layout follows the documentation of the public domain SPICA project.
 
-use super::bch::{Colors, Layout, Look, Paint, Skin, Slot, UPPER, commands, decode_texture, finish, wrap};
-use super::combiner::rgba;
+use super::bch::{Colors, Layout, Look, Paint, Skin, Slot, UPPER, commands, decode_texture, finish, texture_matrix, wrap};
+use super::combiner::{Share, rgba};
 use super::gfmotion;
 use super::rom::package;
 use crate::bytes::Bytes;
@@ -42,6 +42,7 @@ pub struct GfModel<'a> {
     name: String,
 }
 
+#[derive(Clone)]
 pub struct GfTexture<'a> {
     pub name: String,
     d: &'a [u8],
@@ -314,11 +315,14 @@ impl GfModel<'_> {
         }
         let mut out = Model { name: self.name(), vertices: Vec::new(), indices: Vec::new(), meshes: Vec::new(), materials: Vec::new(), textures: Vec::new(), joint_names, rest, rig: Rig::Tree(rig) };
         let (mut colored, mut paints) = (Vec::new(), Vec::new());
-        // Material with a second picture where vertices are opaque, and the one for it
-        let mut layers: Vec<(usize, usize)> = Vec::new();
+        // Materials with a second picture on top, and the ones for it
+        let mut layers: Vec<Layered> = Vec::new();
         for at in &starts {
             let paint = self.paint(*at, shaders)?;
-            let shares = if paint.combiner.has_layers() { vec![Some(0.0), Some(1.0)] } else { vec![None] };
+            // A mask has its own coordinates, so it cannot be a part of the other pictures.
+            let mask = paint.combiner.mask().and_then(|(unit, channel, shades)| Mask::new(&paint.units[unit], unit, (channel, shades), get(&paint.units[unit].texture)?));
+            let by = mask.as_ref().map(|m| m.unit);
+            let shares = if by.is_some() || paint.combiner.has_layers() { [0.0, 1.0].map(|value| Some(Share { unit: by, value })).to_vec() } else { vec![None] };
             for share in shares {
                 let (mut m, image, colors) = paint.clone().bake(&mut get, Look { share, ..Look::default() });
                 if let Some(t) = image {
@@ -328,9 +332,9 @@ impl GfModel<'_> {
                         out.textures.len() - 1
                     }));
                 }
-                if share == Some(1.0) {
+                if share.is_some_and(|s| s.value == 1.0) {
                     m.name += UPPER;
-                    layers.push((out.materials.len() - 1, out.materials.len()));
+                    layers.push(Layered { lower: out.materials.len() - 1, mask: mask.clone() });
                 }
                 out.materials.push(m);
                 colored.push(colors);
@@ -340,12 +344,13 @@ impl GfModel<'_> {
         if out.materials.is_empty() {
             out.materials.push(Material::default());
         }
+        let mut uvs = Vec::new();
         for _ in 0..head.meshes {
             let end = r.section("mesh")?;
-            mesh(&mut r, n, &mut out)?;
+            mesh(&mut r, n, &mut out, &mut uvs)?;
             r.at = end;
         }
-        split(&mut out, &layers, &mut colored);
+        split(&mut out, &layers, &mut colored, uvs);
         finish(&mut out, &colored, &mut |k, look| Ok(paints[k].0.clone().bake(&mut get, Look { share: paints[k].1, ..look }).1))?;
         Ok(out)
     }
@@ -412,20 +417,150 @@ fn noon(t: Texture) -> Texture {
     Texture { width: 8, height: 8, rgba: color, ..t }
 }
 
-/// Puts what the opacity of the vertices fades to on top as a layer of its own.
-fn split(out: &mut Model, layers: &[(usize, usize)], colored: &mut [Colors]) {
-    for &(lower, upper) in layers {
+/// Coordinates of a vertex for each texture unit
+type Coordinates = [[f32; 2]; 3];
+
+/// A material with another one on top, which follows it in the list
+struct Layered {
+    lower: usize,
+    /// What says how much there is of the upper one, if it is not the vertices
+    mask: Option<Mask>,
+}
+
+/// A picture that says how much there is of two others
+#[derive(Clone)]
+struct Mask {
+    unit: usize,
+    /// Part of the color as the hardware counts them
+    channel: u32,
+    /// Whether its color shades the pictures
+    shades: bool,
+    image: Texture,
+    uv: UvTransform,
+    wrap: [Wrap; 2],
+}
+
+impl Mask {
+    fn new(slot: &Slot, unit: usize, (channel, shades): (u32, bool), image: Texture) -> Option<Self> {
+        (slot.mapped && image.width > 0 && image.height > 0).then(|| Self { unit, channel, shades, image, uv: texture_matrix(&slot.placement), wrap: slot.wrap })
+    }
+
+    /// How much there is of the upper picture at a place
+    fn at(&self, c: [f32; 2]) -> f32 {
+        let part = [3, 0, 1, 2][[1, 2, 4, 6].iter().position(|c| *c == self.channel >> 1).unwrap_or(0)];
+        let v = self.part(c, part);
+        if self.channel & 1 != 0 { 1.0 - v } else { v }
+    }
+
+    /// Opacity and color for a vertex at a place
+    fn color(&self, c: [f32; 2], vertex: &mut Vertex) {
+        vertex.color[3] = self.at(c);
+        if self.shades {
+            (0..3).for_each(|k| vertex.color[k] *= self.part(c, k));
+        }
+    }
+
+    /// A part of its color at a place, smooth between the pixels
+    fn part(&self, c: [f32; 2], part: usize) -> f32 {
+        let t = &self.image;
+        let size = [t.width as i32, t.height as i32];
+        let p = [self.uv.x, self.uv.y].map(|r| r[0] * c[0] + r[1] * c[1] + r[2]);
+        let p: [f32; 2] = std::array::from_fn(|k| p[k] * size[k] as f32 - 0.5);
+        let pixel = |k: usize, v: i32| match self.wrap[k] {
+            Wrap::Clamp => v.clamp(0, size[k] - 1),
+            Wrap::Repeat => v.rem_euclid(size[k]),
+            Wrap::Mirror => {
+                let v = v.rem_euclid(2 * size[k]);
+                if v < size[k] { v } else { 2 * size[k] - 1 - v }
+            }
+        };
+        let value = |x: i32, y: i32| t.rgba[(4 * (pixel(1, y) * size[0] + pixel(0, x))) as usize + part] as f32 / 255.0;
+        let ([x, y], [u, v]) = (p.map(|v| v.floor() as i32), p.map(|v| v - v.floor()));
+        let row = |y: i32| value(x, y) * (1.0 - u) + value(x + 1, y) * u;
+        row(y) * (1.0 - v) + row(y + 1) * v
+    }
+
+    /// Splits triangles until their corners tell what the picture shows between them, and
+    /// makes it the opacity of the vertices.
+    fn apply(&self, list: Vec<u32>, vertices: &mut Vec<Vertex>, uvs: &mut Vec<Coordinates>) -> Vec<u32> {
+        const DEPTH: u32 = 4;
+        const NEAR: f32 = 0.15;
+        /// Smaller triangles are fine as they are, in centimeters.
+        const SMALL: f32 = 50.0;
+        // Vertices of other materials may be the same.
+        let mut copies: HashMap<u32, u32> = HashMap::new();
+        let mut middles: HashMap<(u32, u32), u32> = HashMap::new();
+        let mut open: Vec<([u32; 3], u32)> = list.as_chunks::<3>().0.iter().map(|t| (t.map(|v| *copies.entry(v).or_insert_with(|| {
+            vertices.push(vertices[v as usize]);
+            uvs.push(uvs[v as usize]);
+            vertices.last_mut().unwrap().color[3] = self.at(uvs[v as usize][self.unit]);
+            vertices.len() as u32 - 1
+        })), 0)).collect();
+        let first = (vertices.len() - copies.len()) as u32;
+        let mut out = Vec::new();
+        while let Some((t, depth)) = open.pop() {
+            let mix = |a: u32, b: u32| std::array::from_fn(|u| std::array::from_fn(|k| (uvs[a as usize][u][k] + uvs[b as usize][u][k]) * 0.5));
+            let sides = [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])];
+            let alpha = |v: u32| vertices[v as usize].color[3];
+            let wrong = || {
+                let center: [f32; 2] = std::array::from_fn(|k| t.iter().map(|v| uvs[*v as usize][self.unit][k]).sum::<f32>() / 3.0);
+                let off = (self.at(center) - t.iter().map(|v| alpha(*v)).sum::<f32>() / 3.0).abs();
+                off > NEAR || sides.iter().any(|&(a, b)| {
+                    let c: Coordinates = mix(a, b);
+                    (self.at(c[self.unit]) - (alpha(a) + alpha(b)) * 0.5).abs() > NEAR
+                })
+            };
+            let corner = |v: u32| Vec3::from(vertices[v as usize].pos);
+            let small = sides.iter().all(|&(a, b)| corner(a).distance(corner(b)) < SMALL);
+            if depth == DEPTH || small || !wrong() {
+                out.extend(t);
+                continue;
+            }
+            let [ab, bc, ca] = sides.map(|(a, b)| *middles.entry((a.min(b), a.max(b))).or_insert_with(|| {
+                let c: Coordinates = std::array::from_fn(|u| std::array::from_fn(|k| (uvs[a as usize][u][k] + uvs[b as usize][u][k]) * 0.5));
+                let mut new = middle(&vertices[a as usize], &vertices[b as usize]);
+                new.color[3] = self.at(c[self.unit]);
+                vertices.push(new);
+                uvs.push(c);
+                vertices.len() as u32 - 1
+            }));
+            open.extend([[t[0], ab, ca], [ab, t[1], bc], [ca, bc, t[2]], [ab, bc, ca]].map(|t| (t, depth + 1)));
+        }
+        // The color comes last, so that new vertices take the one of the model.
+        (first as usize..vertices.len()).for_each(|v| self.color(uvs[v][self.unit], &mut vertices[v]));
+        out
+    }
+}
+
+/// The vertex half way between two others
+fn middle(a: &Vertex, b: &Vertex) -> Vertex {
+    fn mix<const N: usize>(a: [f32; N], b: [f32; N]) -> [f32; N] {
+        std::array::from_fn(|k| (a[k] + b[k]) * 0.5)
+    }
+    let normal = Vec3::from(mix(a.normal, b.normal)).normalize_or(Vec3::Y).to_array();
+    Vertex { pos: mix(a.pos, b.pos), normal, uv: mix(a.uv, b.uv), color: mix(a.color, b.color), ..*a }
+}
+
+/// Puts the second picture of a material on top as a layer of its own.
+fn split(out: &mut Model, layers: &[Layered], colored: &mut [Colors], mut uvs: Vec<Coordinates>) {
+    for l in layers {
+        let (lower, upper) = (l.lower, l.lower + 1);
         let mut more = Vec::new();
         for i in (0..out.meshes.len()).filter(|i| out.meshes[*i].material == lower).collect::<Vec<_>>() {
-            let list = out.indices[out.meshes[i].indices.start as usize..out.meshes[i].indices.end as usize].to_vec();
+            let mut list = out.indices[out.meshes[i].indices.start as usize..out.meshes[i].indices.end as usize].to_vec();
+            if let Some(m) = &l.mask {
+                list = m.apply(list, &mut out.vertices, &mut uvs);
+            }
             let alpha = |t: &[u32; 3]| t.map(|i| out.vertices[i as usize].color[3]);
             let all = list.as_chunks::<3>().0;
             let below: Vec<u32> = all.iter().filter(|t| alpha(t).iter().any(|a| *a < 0.99)).flatten().copied().collect();
             let above: Vec<u32> = all.iter().filter(|t| alpha(t).iter().any(|a| *a > 0.01)).flatten().copied().collect();
             // The upper one has vertices of its own, as only they fade out.
+            let unit = out.materials[upper].unit;
             let mut copies: HashMap<u32, u32> = HashMap::new();
             let above: Vec<u32> = above.into_iter().map(|v| *copies.entry(v).or_insert_with(|| {
-                out.vertices.push(out.vertices[v as usize]);
+                out.vertices.push(Vertex { uv: uvs[v as usize][unit], ..out.vertices[v as usize] });
+                uvs.push(uvs[v as usize]);
                 out.vertices.len() as u32 - 1
             })).collect();
             let name = out.meshes[i].name.clone();
@@ -437,23 +572,32 @@ fn split(out: &mut Model, layers: &[(usize, usize)], colored: &mut [Colors]) {
             out.meshes[i].indices = add(below);
             more.push(Mesh { name, material: upper, indices: add(above) });
         }
-        out.meshes.extend(more.into_iter().filter(|m| !m.indices.is_empty()));
+        out.meshes.extend(more);
         if out.materials[upper].alpha == Alpha::Opaque {
             out.materials[upper].alpha = Alpha::Blend;
         }
         // The lower one is as solid as its material says.
-        if out.materials[lower].alpha == Alpha::Opaque {
+        if out.materials[lower].alpha == Alpha::Opaque || l.mask.is_some() {
             colored[lower].alpha = false;
         }
         colored[upper].alpha = true;
     }
+    if layers.is_empty() {
+        return;
+    }
     out.meshes.retain(|m| !m.indices.is_empty());
     let old = std::mem::take(&mut out.indices);
+    let mut used: HashMap<u32, u32> = HashMap::new();
+    let mut vertices = Vec::new();
     for m in &mut out.meshes {
         let start = out.indices.len() as u32;
-        out.indices.extend(&old[m.indices.start as usize..m.indices.end as usize]);
+        out.indices.extend(old[m.indices.start as usize..m.indices.end as usize].iter().map(|v| *used.entry(*v).or_insert_with(|| {
+            vertices.push(out.vertices[*v as usize]);
+            vertices.len() as u32 - 1
+        })));
         m.indices = start..out.indices.len() as u32;
     }
+    out.vertices = vertices;
 }
 
 struct Head {
@@ -466,7 +610,7 @@ struct Head {
 }
 
 /// A mesh with a part for each material
-fn mesh(r: &mut Reader, bones: usize, out: &mut Model) -> Result<()> {
+fn mesh(r: &mut Reader, bones: usize, out: &mut Model, uvs: &mut Vec<Coordinates>) -> Result<()> {
     /// Factors for signed and unsigned bytes, words and floats
     const SCALES: [f32; 4] = [1.0 / 127.0, 1.0 / 255.0, 1.0 / 32767.0, 1.0];
     r.at += 4;
@@ -513,6 +657,29 @@ fn mesh(r: &mut Reader, bones: usize, out: &mut Model) -> Result<()> {
         let unit = out.materials[material].unit as u64;
         let skin = if bones == 0 { Skin::Fixed } else { Skin::Smooth(bones) };
         layout.add(vertices, &raw, 0, &p.table, skin, (&name, material, unit), out)?;
+        uvs.extend(layout.coordinates(vertices, &raw)?);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn masks_split_triangles_where_they_change() {
+        // Left half dark, right half light
+        let rgba: Vec<u8> = (0..64).flat_map(|i| [0, 0, 0, if i % 8 < 4 { 0 } else { 255 }]).collect();
+        let slot = Slot { placement: Placement { tool: 1, ..Default::default() }, wrap: [Wrap::Clamp; 2], mapped: true, ..Default::default() };
+        let mask = Mask::new(&slot, 2, (2, false), Texture { width: 8, height: 8, rgba, ..Default::default() }).unwrap();
+        assert_eq!([0.1, 0.5, 0.9].map(|x| mask.at([x, 0.5])), [0.0, 0.5, 1.0]);
+        let corners = [[0.0, 0.0], [1.0, 0.0], [0.0, 1.0], [0.1, 0.0], [0.2, 0.0], [0.1, 0.1]];
+        let mut vertices: Vec<Vertex> = corners.iter().map(|c| Vertex { pos: [c[0] * 1000.0, 0.0, c[1] * 1000.0], ..Default::default() }).collect();
+        let mut uvs: Vec<Coordinates> = corners.iter().map(|c| [[0.0; 2], [0.0; 2], *c]).collect();
+        let large = mask.apply(vec![0, 1, 2], &mut vertices, &mut uvs);
+        assert!(large.len() > 3 * 16 && large.iter().all(|v| (*v as usize) < vertices.len()) && vertices.len() == uvs.len());
+        // Every new corner has the value of its place.
+        assert!(large.iter().all(|v| (vertices[*v as usize].color[3] - mask.at([vertices[*v as usize].pos[0] / 1000.0, 0.5])).abs() < 1e-5));
+        assert_eq!(mask.apply(vec![3, 4, 5], &mut vertices, &mut uvs).len(), 3);
+    }
 }

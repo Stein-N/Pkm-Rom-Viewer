@@ -41,11 +41,27 @@ pub fn rgba(v: u32) -> [f32; 4] {
     v.to_le_bytes().map(|b| b as f32 / 255.0)
 }
 
+/// How much of one picture there is over another, and what says so: a texture unit,
+/// or the opacity of the vertices
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Share {
+    pub unit: Option<usize>,
+    pub value: f32,
+}
+
 impl Stage {
-    /// Whether the opacity of the vertices fades from one picture to another
-    fn mixes(&self) -> bool {
-        let picture = |k: u32| matches!(self.source >> (4 * k) & 15, 3..=5 | 15);
-        self.mode & 15 == 4 && self.source >> 8 & 15 == 0 && self.operand >> 9 & 7 == 1 && picture(0) && picture(1)
+    /// Whether this fades from one picture to another, by a texture or by the vertices
+    fn fades(&self) -> Option<Option<usize>> {
+        let picture = |k: u32| matches!(self.source >> (4 * k) & 15, 3..=5 | 13 | 15);
+        let by = self.source >> 8 & 15;
+        if self.mode & 15 != 4 || !picture(0) || !picture(1) {
+            return None;
+        }
+        match by {
+            0 if self.operand >> 9 & 7 == 1 && self.source >> 4 & 15 != 13 && self.source & 15 != 13 => Some(None),
+            3..=5 if self.operand >> 9 & 7 != 0 => Some(Some(by as usize - 3)),
+            _ => None,
+        }
     }
 }
 
@@ -53,11 +69,28 @@ impl Combiner {
     /// Whether the opacity of the vertices fades from one picture to another, so that it
     /// takes two layers to show the material
     pub fn has_layers(&self) -> bool {
-        self.stages.iter().any(Stage::mixes)
+        self.stages.iter().any(|s| s.fades() == Some(None))
+    }
+
+    /// A texture that says how much there is of two others: its unit, the channel that
+    /// counts, and whether its color shades the result
+    pub fn mask(&self) -> Option<(usize, u32, bool)> {
+        let (unit, channel) = self.stages.iter().find_map(|s| Some((s.fades()??, s.operand >> 8 & 15)))?;
+        let mut shades = false;
+        for s in &self.stages {
+            if (0..2).any(|k| s.source >> (4 * k) & 15 == 3 + unit as u32) {
+                // Otherwise it is one of the pictures itself.
+                if s.mode & 15 != 1 || s.operand & 0xFF != 0 {
+                    return None;
+                }
+                shades = true;
+            }
+        }
+        Some((unit, channel, shades))
     }
 
     /// Whether what a unit shows can be seen
-    pub fn shows_unit(&self, unit: usize, has: [bool; 3], share: Option<f32>) -> bool {
+    pub fn shows_unit(&self, unit: usize, has: [bool; 3], share: Option<Share>) -> bool {
         // Two different surroundings, as one of them may hide it.
         [0.3, 0.7].iter().any(|other| {
             let with = |v: f32| self.eval_at(std::array::from_fn(|i| has[i].then_some([if i == unit { v } else { *other }; 4])), share);
@@ -131,8 +164,8 @@ impl Combiner {
         self.eval_at(textures, None)
     }
 
-    /// `share` is the opacity of the vertices where it mixes two pictures.
-    fn eval_at(&self, textures: [Option<[f32; 4]>; 3], share: Option<f32>) -> [f32; 4] {
+    /// `share` is how much there is of two pictures that fade into each other.
+    fn eval_at(&self, textures: [Option<[f32; 4]>; 3], share: Option<Share>) -> [f32; 4] {
         let (mut previous, mut buffer, mut next) = ([0.0; 4], self.buffer, self.buffer);
         // Nothing but reflections
         let crystal = textures.iter().all(Option::is_none);
@@ -152,6 +185,8 @@ impl Combiner {
                 match s.source >> shift & 15 {
                     0 | 1 => [1.0; 4],
                     2 => [1.0, 0.0, 0.0, 0.0],
+                    // The vertices have its color.
+                    t @ 3..=5 if share.is_some_and(|x| x.unit == Some(t as usize - 3)) => [1.0; 4],
                     t @ 3..=5 => {
                         let t = t as usize - 3;
                         let seen = matches!((mode, k), (4 | 9, 0 | 1) | (1, _));
@@ -166,8 +201,10 @@ impl Combiner {
             let rgb: [[f32; 3]; 3] = std::array::from_fn(|k| {
                 let c = input(4 * k, s.mode & 15, k);
                 let op = s.operand >> (4 * k) & 15;
+                if let Some(share) = share.filter(|x| k == 2 && s.fades() == Some(x.unit)) {
+                    return [share.value; 3];
+                }
                 let v = match op >> 1 {
-                    1 if k == 2 && share.is_some() && s.mixes() => [share.unwrap_or(1.0); 3],
                     1..=7 if s.source >> (4 * k) & 15 == 0 => [vertex(s.mode & 15, k); 3],
                     // As a color, the secondary light is a highlight.
                     0 if s.source >> (4 * k) & 15 == 2 => [0.0; 3],
@@ -242,9 +279,9 @@ impl Combiner {
         self.bake_layer(units, main, tile, None, [1; 2])
     }
 
-    /// `share` is the opacity of the vertices where it mixes pictures. The result holds
+    /// `share` is how much there is of pictures that fade into each other. The result holds
     /// the main picture `repeat` times.
-    pub fn bake_layer(&self, units: &[Option<Unit>; 3], main: usize, tile: [i32; 2], share: Option<f32>, repeat: [u32; 2]) -> Option<Texture> {
+    pub fn bake_layer(&self, units: &[Option<Unit>; 3], main: usize, tile: [i32; 2], share: Option<Share>, repeat: [u32; 2]) -> Option<Texture> {
         let base = units[main].as_ref()?;
         let (w, h) = (base.image.width, base.image.height);
         // Maps coordinates of the main unit to those of another one.
@@ -372,8 +409,16 @@ mod tests {
         c.register(0xC2, 4);
         assert!(c.has_layers());
         let has = [true, true, false];
-        assert_eq!([0, 1].map(|u| c.shows_unit(u, has, Some(1.0))), [false, true]);
-        assert_eq!([0, 1].map(|u| c.shows_unit(u, has, Some(0.0))), [true, false]);
+        let share = |unit, value| Some(Share { unit, value });
+        assert_eq!([0, 1].map(|u| c.shows_unit(u, has, share(None, 1.0))), [false, true]);
+        assert_eq!([0, 1].map(|u| c.shows_unit(u, has, share(None, 0.0))), [true, false]);
+        // The same, but texture 2 decides
+        c.register(0xC0, 0x0000_0534);
+        assert_eq!((c.has_layers(), c.mask()), (false, Some((2, 2, false))));
+        c.register(0xC8, 0x0000_005F);
+        c.register(0xCA, 1);
+        assert_eq!(c.mask(), Some((2, 2, true)));
+        assert_eq!([0, 1, 2].map(|u| c.shows_unit(u, [true; 3], share(Some(2), 0.0))), [true, false, false]);
         // With the constant color it would be light at the edge.
         c.register(0xC0, 0x0000_00E4);
         assert!(!c.has_layers());

@@ -5,7 +5,8 @@ use super::rom::{Garc, Rom, leaves, package};
 use super::world::Atlas;
 use super::names::{Names, text_archives};
 use super::data::layout;
-use super::{alola, clim, data, gallery, motion, sound};
+use super::data::islands::Islands;
+use super::{alola, alola_world, clim, data, gallery, motion, sound};
 use crate::audio::Sound;
 use crate::bytes::Bytes;
 use crate::cast::{Cast, readable};
@@ -13,7 +14,7 @@ use crate::gamedata::Dataset;
 use crate::library::{Asset, Kind, LoadedModel, Source};
 use crate::scene::{Clip, Model, NamedClip, Pose, Texture};
 use crate::{sorting, text, topview};
-use crate::world::World;
+use crate::world::{Collision, World};
 use anyhow::{Context, Result, bail};
 use rayon::prelude::*;
 use std::collections::HashMap;
@@ -40,6 +41,8 @@ enum Loc {
     TopView(usize),
     /// Model or textures of the seventh generation
     Alola(alola::Place),
+    /// World of the seventh generation
+    Island(usize),
 }
 
 pub struct N3dsSource {
@@ -50,6 +53,7 @@ pub struct N3dsSource {
     textures: HashMap<String, Vec<(usize, usize, usize)>>,
     /// The same for the seventh generation
     stock: alola::Stock,
+    islands: Option<Islands>,
     atlas: Option<Atlas>,
     plan: Option<data::Plan>,
     data: OnceLock<Arc<Dataset>>,
@@ -119,7 +123,7 @@ impl N3dsSource {
             assets.push(Asset { kind: Kind::Texture, group: TOP_VIEWS.into(), name: name.clone(), path: format!("map/{z}") });
             locs.push(Loc::TopView(z));
         }
-        Ok(Self { rom, assets, locs, textures, stock: alola::Stock::default(), atlas, plan, data: OnceLock::new() })
+        Ok(Self { rom, assets, locs, textures, stock: alola::Stock::default(), islands: None, atlas, plan, data: OnceLock::new() })
     }
 
     /// Sun, Moon, Ultra Sun and Ultra Moon
@@ -132,7 +136,12 @@ impl N3dsSource {
             assets.push(a);
             locs.push(l);
         }
-        Ok(Self { rom, assets, locs, textures: HashMap::new(), stock, atlas: None, plan: None, data: OnceLock::new() })
+        let islands = text_archives(pair).iter().find_map(|t| Islands::read(&rom, Some(t)).filter(|i| !i.places.is_empty()));
+        for e in islands.iter().flat_map(alola_world::entries_of) {
+            assets.push(Asset { kind: Kind::World, group: e.group.into(), name: e.name, path: format!("world/{}", e.world) });
+            locs.push(Loc::Island(e.world));
+        }
+        Ok(Self { rom, assets, locs, textures: HashMap::new(), stock, islands, atlas: None, plan: None, data: OnceLock::new() })
     }
 
     /// A map from above with sixteen pixels for each field
@@ -692,7 +701,19 @@ impl Source for N3dsSource {
         }
     }
 
+    fn load_collision(&self, asset: usize) -> Result<Collision> {
+        match (self.locs.get(asset), &self.islands) {
+            (Some(Loc::Island(world)), Some(i)) => alola_world::collision(&self.rom, i, *world),
+            _ => bail!("Für diese Karte gibt es keine Kollisionsdaten."),
+        }
+    }
+
     fn load_world(&self, asset: usize, _variant: usize) -> Result<World> {
+        if let (Some(Loc::Island(world)), Some(i)) = (self.locs.get(asset), &self.islands) {
+            let mut world = alola_world::load(&self.rom, &self.stock, i, *world)?;
+            world.name = self.assets[asset].name.clone();
+            return Ok(world);
+        }
         let (Some(&Loc::World(grid)), Some(atlas)) = (self.locs.get(asset), &self.atlas) else { bail!("not a map") };
         let mut world = atlas.load(&self.rom, grid, &|_, _| true)?;
         world.name = self.assets[asset].name.clone();
