@@ -32,6 +32,12 @@ pub fn known(rom: &Rom) -> bool {
     Pair::of(&rom.code).is_some_and(|p| p != Pair::Ultra)
 }
 
+/// The tables of the trainers and their classes
+pub(in crate::n3ds) fn trainer_tables(rom: &Rom, pair: Pair) -> Option<[Members; 2]> {
+    let f = Files::find(rom, pair);
+    Some([f.trainers, f.classes]).filter(|t| t.iter().all(|l| !l.is_empty()))
+}
+
 /// Archives with only a few hundred small members, in which tables are looked for
 fn small(rom: &Rom, least: usize, most: usize) -> Vec<Members> {
     let fits = |i: &usize| {
@@ -131,7 +137,7 @@ pub fn read(rom: &Arc<Rom>, assets: &[Asset], plan: &Plan) -> Dataset {
 }
 
 /// The same for Sun and Moon, whose maps measure in meters
-pub(in crate::n3ds) fn read_alola(rom: &Arc<Rom>, assets: &[Asset], islands: &islands::Islands) -> Dataset {
+pub(in crate::n3ds) fn read_alola(rom: &Arc<Rom>, assets: &[Asset], same: &HashMap<String, String>, islands: &islands::Islands) -> Dataset {
     let mut out = Dataset::default();
     let Some(pair) = Pair::of(&rom.code) else { return out };
     let files = Files::find(rom, pair);
@@ -173,7 +179,7 @@ pub(in crate::n3ds) fn read_alola(rom: &Arc<Rom>, assets: &[Asset], islands: &is
         *count.entry(a.path.split('#').next().unwrap_or_default()).or_default() += 1;
     }
     let models = count.into_iter().max_by_key(|c| (c.1, c.0)).map(|c| c.0.to_owned());
-    let context = alola::Context { rom, islands, index: &index, paths: &paths, models, songs: &song };
+    let context = alola::Context { rom, islands, index: &index, paths: &paths, models, same, songs: &song };
     alola::write(&context, &mut scripts, &mut texts, &mut out);
     scripts.finish(&mut texts, &mut out);
     events::places(&mut out);

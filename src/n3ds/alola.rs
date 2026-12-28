@@ -3,17 +3,20 @@
 //! in it, as the numbers of the archives differ between the games.
 
 use super::gf::{self, GfModel, Parts, Shader};
-use super::names::Names;
+use super::data::islands::{self, Islands};
+use super::names::{Names, text_archives};
 use super::rom::{Garc, Rom, package};
 use super::source::{Species, form_label, species_of_models};
 use crate::bytes::Bytes;
-use crate::cast::readable;
+use crate::cast::{Cast, readable};
 use crate::library::{Asset, Kind, LoadedModel};
 use crate::scene::{Clip, Model, NamedClip, Pose, Texture};
 use crate::sorting::move_label;
+use crate::text;
 use anyhow::{Context, Result};
 use rayon::prelude::*;
-use std::collections::{HashMap, HashSet};
+use std::collections::hash_map::Entry;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 
 /// Where something is in the ROM
@@ -38,6 +41,8 @@ type Shelf = HashMap<String, Vec<(usize, usize)>>;
 pub struct Stock {
     textures: Shelf,
     shaders: Shelf,
+    /// Paths of models that were left out, with the one that is the same
+    pub same: HashMap<String, String>,
 }
 
 #[derive(Default)]
@@ -133,9 +138,19 @@ pub fn scan(rom: &Rom, file: usize, names: &Names) -> Found {
 /// areas of the maps has many of them, so it comes last.
 pub fn join(mut found: Vec<Found>, areas: Option<usize>) -> (Vec<(Asset, Place)>, Stock) {
     found.sort_by_key(|f| Some(f.file) == areas);
-    let (mut assets, mut stock, mut seen) = (Vec::new(), Stock::default(), HashSet::new());
+    let (mut assets, mut stock) = (Vec::new(), Stock::default());
+    let mut seen: HashMap<u64, String> = HashMap::new();
     for f in found {
-        assets.extend(f.assets.into_iter().zip(f.marks).filter(|(_, mark)| mark.is_none_or(|m| seen.insert(m))).map(|a| a.0));
+        for ((asset, place), mark) in f.assets.into_iter().zip(f.marks) {
+            match mark.map(|m| seen.entry(m)) {
+                Some(Entry::Occupied(first)) => _ = stock.same.insert(asset.path, first.get().clone()),
+                Some(Entry::Vacant(new)) => {
+                    new.insert(asset.path.clone());
+                    assets.push((asset, place));
+                }
+                None => assets.push((asset, place)),
+            }
+        }
         for (shelf, list) in [(&mut stock.textures, f.textures), (&mut stock.shaders, f.shaders)] {
             for (name, m) in list {
                 let places = shelf.entry(name).or_default();
@@ -221,6 +236,76 @@ pub fn name_cries(rom: &Rom, numbers: &HashMap<usize, usize>, names: &Names, ass
         let count = seen.entry(label.clone()).or_default();
         *count += 1;
         a.name = if *count > 1 { format!("{label} ({count})") } else { label };
+    }
+}
+
+/// Who the models of people show: trainers on the maps have the number of their model, and
+/// classes the ones on maps and in battle. All are places in the archives with the models.
+pub fn name_people(rom: &Rom, pair: super::data::Pair, islands: &Islands, same: &HashMap<String, String>, assets: &mut [Asset]) {
+    const TRAINERS: (usize, usize) = (7, 84);
+    /// Script of the first trainer
+    const FIRST: usize = 1000;
+    let archive = |p: &str| Garc::parse(rom.data(rom.find(p)?)).ok();
+    let Some([trainers, classes]) = super::data::trainer_tables(rom, pair) else { return };
+    // The names of the classes, and the names of the trainers right before them
+    let texts = text_archives(pair).iter().find_map(|p| {
+        let g = archive(p)?;
+        let lists: Vec<Vec<String>> = (0..g.members.len()).into_par_iter().map(|i| text::lines(&g.get(i)).unwrap_or_default()).collect();
+        let at = (1..lists.len()).find(|i| lists[*i].len() == classes.len() && lists[i - 1].len() == trainers.len())?;
+        Some((lists[at - 1].clone(), lists[at].clone()))
+    });
+    let Some((names, class_names)) = texts else { return };
+    let mut field = Cast::default();
+    let Ok(areas) = Garc::parse(rom.data(islands.at.areas)) else { return };
+    let class = |t: usize| trainers.get(t).and_then(|d| d.u16_at(0).ok()).map_or(0, usize::from);
+    let used: BTreeSet<usize> = islands.zones.iter().map(|z| z.area).filter(|a| *a != usize::MAX).collect();
+    for a in used {
+        let d = areas.get(a * islands::PER_AREA + islands::THINGS);
+        for e in islands::things(&d).get(TRAINERS.0).into_iter().flatten().flat_map(|l| islands::entries(l, TRAINERS.1)) {
+            let (Ok(model), Ok(script)) = (e.u32_at(0x30), e.u32_at(0x34)) else { continue };
+            let t = (script as usize).wrapping_sub(FIRST);
+            if let (Some(name), Some(class)) = (names.get(t), class_names.get(class(t))) {
+                field.add(&model.to_string(), name, class);
+            }
+        }
+    }
+    let mut battle = Cast::default();
+    for (t, name) in names.iter().enumerate().skip(1) {
+        let c = class(t);
+        let (Some(d), Some(class)) = (classes.get(c), class_names.get(c)) else { continue };
+        // The first number is one that all models have, in no archive.
+        for (at, cast) in [(8, &mut field), (12, &mut battle)] {
+            if let Some(model) = d.u16_at(at).ok().filter(|m| *m != u16::MAX) {
+                cast.add(&model.to_string(), name, class);
+            }
+        }
+    }
+    // The same person has the same number in both archives: "tr0012".
+    let id = |a: &Asset| a.name.strip_prefix("tr").and_then(|n| n.get(..4)).map(str::to_owned);
+    let mut known: HashMap<String, String> = HashMap::new();
+    for (cast, group) in [(&battle, "Trainer (Kampf)"), (&field, "Charaktere")] {
+        // The archive with the most of them
+        let mut count: HashMap<&str, usize> = HashMap::new();
+        for a in assets.iter().filter(|a| a.group == group) {
+            *count.entry(a.path.split('#').next().unwrap_or_default()).or_default() += 1;
+        }
+        let Some(path) = count.into_iter().max_by_key(|c| (c.1, c.0)).map(|c| c.0.to_owned()) else { continue };
+        let paths: HashMap<&str, &Asset> = assets.iter().filter(|a| a.group == group).map(|a| (a.path.as_str(), a)).collect();
+        let members = rom.find(&path).and_then(|f| Garc::parse(rom.data(f)).ok()).map_or(0, |g| g.members.len());
+        for member in 0..members {
+            let Some(label) = cast.label(&member.to_string()) else { continue };
+            // Some classes have a copy of a model for themselves.
+            let own = format!("{path}#{member}.0");
+            let asset = paths.get(own.as_str()).or_else(|| paths.get(same.get(&own)?.as_str()));
+            if let Some(id) = asset.and_then(|a| id(a)) {
+                known.entry(id).or_insert(label);
+            }
+        }
+    }
+    for a in assets.iter_mut().filter(|a| matches!(a.group.as_str(), "Trainer (Kampf)" | "Charaktere")) {
+        if let Some(label) = id(a).and_then(|i| known.get(&i)) {
+            a.name += &format!(" ({label})");
+        }
     }
 }
 

@@ -186,8 +186,9 @@ pub struct Context<'a> {
     pub islands: &'a Islands,
     pub index: &'a Index,
     pub paths: &'a HashSet<&'a str>,
-    /// Archive with the models of people, by their number
+    /// Archive with the models of people, by their number, and what models are the same as others
     pub models: Option<String>,
+    pub same: &'a HashMap<String, String>,
     pub songs: &'a dyn Fn(u32) -> Value,
 }
 
@@ -243,7 +244,10 @@ pub fn write(c: &Context, scripts: &mut Scripts, texts: &mut Texts, out: &mut Da
         }).collect();
 
         let mut people: Vec<Value> = Vec::new();
-        let model = |n: usize| c.models.as_ref().map(|a| format!("{a}#{n}.0")).filter(|p| c.paths.contains(p.as_str()));
+        let model = |n: usize| {
+            let path = format!("{}#{n}.0", c.models.as_ref()?);
+            if c.paths.contains(path.as_str()) { Some(path) } else { c.same.get(&path).cloned() }
+        };
         for (kind, look, does) in [(PEOPLE, 0x34, 0x38), (TRAINERS, 0x30, 0x34)] {
             for e in list(own, kind, zone.part) {
                 let n = people.len();

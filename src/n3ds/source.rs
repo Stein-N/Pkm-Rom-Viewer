@@ -141,6 +141,9 @@ impl N3dsSource {
         }
         alola::name_cries(&rom, &numbers, &names, &mut assets);
         alola::name_icons(&mut assets);
+        if let Some(i) = &islands {
+            alola::name_people(&rom, pair, i, &stock.same, &mut assets);
+        }
         // The pictures of items: the archive that the table in the program fits
         let program = rom.program().unwrap_or_default();
         let archives: Vec<(usize, usize)> = (0..rom.files.len()).filter_map(|i| Some((i, Garc::parse(rom.data(i)).ok()?.members.len()))).filter(|a| (600..1100).contains(&a.1)).collect();
@@ -685,7 +688,7 @@ impl Source for N3dsSource {
     }
     fn data(&self) -> Option<Arc<Dataset>> {
         if let Some(i) = self.islands.as_ref().filter(|_| self.has_data()) {
-            return Some(self.data.get_or_init(|| Arc::new(data::read_alola(&self.rom, &self.assets, i))).clone());
+            return Some(self.data.get_or_init(|| Arc::new(data::read_alola(&self.rom, &self.assets, &self.stock.same, i))).clone());
         }
         let plan = self.plan.as_ref().filter(|_| self.has_data())?;
         Some(self.data.get_or_init(|| Arc::new(data::read(&self.rom, &self.assets, plan))).clone())
