@@ -171,8 +171,13 @@ impl<'a> Scripts<'a> {
     /// Positions of the scripts in a file. Other files have no mark.
     fn starts(&self, file: usize) -> Vec<usize> {
         let d = self.files.get(file).copied().unwrap_or(&[]);
-        let mut out = Vec::new();
+        let mut out: Vec<usize> = Vec::new();
         for i in 0..4096 {
+            // The long list of hidden items has no mark and ends where the first script
+            // starts. Files without scripts have none either, but are short.
+            if i > 100 && out[0] == 4 * i {
+                return out;
+            }
             match (d.u16_at(4 * i), d.u32_at(4 * i)) {
                 (Ok(SCRIPT_MARK), _) => return out,
                 (_, Ok(v)) => out.push((4 * i + 4).saturating_add(v as usize)),
@@ -194,8 +199,8 @@ impl<'a> Scripts<'a> {
             if matches!(c.name, "set_var_from_value" | "set_var" | "set_var_from_var" | "work_set_const" | "work_set") {
                 let (var, value) = (d.u16_at(at + 2).ok()?, d.u16_at(at + 4).ok()?);
                 match var {
-                    0x8008 | 0x800C if found.0.is_none() => found.0 = Some(value),
-                    0x8009 | 0x800D if found.1.is_none() => found.1 = Some(value),
+                    0x8000 | 0x8008 | 0x800C if found.0.is_none() => found.0 = Some(value),
+                    0x8001 | 0x8009 | 0x800D if found.1.is_none() => found.1 = Some(value),
                     _ => {}
                 }
             }
@@ -213,12 +218,11 @@ impl<'a> Scripts<'a> {
         open.sort();
         let (mut broken, mut unknown, mut numbers) = (0, 0, HashSet::new());
         let mut done = Vec::new();
-        let mut area = (usize::MAX, None);
+        let mut areas: HashMap<usize, Vec<Option<usize>>> = HashMap::new();
         for key in open {
-            if area.0 != key.0 {
-                area = (key.0, self.area(key));
-            }
-            let t = self.translate(key, area.1, texts);
+            let list = areas.entry(key.0).or_insert_with(|| self.file_areas(key.0));
+            let area = self.area(key, list);
+            let t = self.translate(key, area, texts);
             broken += usize::from(t.broken);
             unknown += t.unknown;
             numbers.extend(t.commands.iter().filter(|c| c["command"] == "unknown").filter_map(|c| c["number"].as_u64()));
@@ -251,35 +255,51 @@ impl<'a> Scripts<'a> {
         }
     }
 
-    /// Package of commands for a script. Shared files do not say which one they
-    /// need; it counts only if a single one fits all of their scripts.
-    fn area(&self, key: Key) -> Option<usize> {
-        if self.areas.is_empty() || self.area_of.contains_key(&key.0) {
-            return self.area_of.get(&key.0).copied();
+    /// Packages of commands with which all scripts of a file can be read. Shared
+    /// files do not say which one they need.
+    fn file_areas(&self, file: usize) -> Vec<Option<usize>> {
+        if self.areas.is_empty() || self.area_of.contains_key(&file) {
+            return vec![self.area_of.get(&file).copied()];
         }
-        let fits = |area: usize| (0..self.starts(key.0).len()).all(|i| self.readable((key.0, i), Some(area)));
-        if (0..self.starts(key.0).len()).all(|i| self.readable((key.0, i), None)) {
-            return None;
-        }
-        let mut found = (0..self.areas.len()).filter(|a| fits(*a));
-        found.next().filter(|_| found.next().is_none())
+        let fits = |area: Option<usize>| (0..self.starts(file).len()).all(|i| self.readable((file, i), area).is_some());
+        let list: Vec<Option<usize>> = (0..self.areas.len()).map(Some).filter(|a| fits(*a)).collect();
+        if fits(None) { vec![None] } else { list }
     }
 
-    /// Whether all commands of a script exist
-    fn readable(&self, key: Key, area: Option<usize>) -> bool {
+    /// Package for a script out of those for its file, and whether that is
+    /// certain. If several divide the script into the same commands, only the
+    /// meaning of those stays open.
+    fn area(&self, key: Key, list: &[Option<usize>]) -> (Option<usize>, bool) {
+        if let [one] = list {
+            return (*one, true);
+        }
+        if self.readable(key, None).is_some() {
+            return (None, true);
+        }
+        let every = || (0..self.areas.len()).map(Some).collect();
+        let list: Vec<Option<usize>> = if list.is_empty() { every() } else { list.to_vec() };
+        let mut found = list.into_iter().filter_map(|a| Some((a, self.readable(key, a)?)));
+        match found.next() {
+            Some((first, commands)) if found.all(|f| f.1 == commands) => (first, false),
+            _ => (None, true),
+        }
+    }
+
+    /// Where the commands of a script are, if all of them exist
+    fn readable(&self, key: Key, area: Option<usize>) -> Option<HashSet<usize>> {
         let d = self.files.get(key.0).copied().unwrap_or(&[]);
         let mut open: Vec<usize> = self.starts(key.0).get(key.1).copied().into_iter().collect();
         let mut seen = HashSet::new();
         while let Some(mut at) = open.pop() {
             while seen.insert(at) {
-                let Some(c) = d.u16_at(at).ok().and_then(|n| self.command(n, area)) else { return false };
+                let c = d.u16_at(at).ok().and_then(|n| self.command(n, area))?;
                 let mut p = at + 2;
                 for (i, kind) in c.kinds.bytes().take(c.count(d, p)).enumerate() {
                     p += size(kind);
                     if kind == b'w' && matches!(c.names.get(i), Some(&("to" | "call"))) {
                         let to = p.wrapping_add_signed(d.i32_at(p - 4).unwrap_or(0) as isize);
                         if to >= d.len() {
-                            return false;
+                            return None;
                         }
                         open.push(to);
                     }
@@ -290,10 +310,10 @@ impl<'a> Scripts<'a> {
                 at = p;
             }
         }
-        true
+        Some(seen)
     }
 
-    fn translate(&mut self, key: Key, area: Option<usize>, texts: &mut Texts) -> Translation {
+    fn translate(&mut self, key: Key, (area, sure): (Option<usize>, bool), texts: &mut Texts) -> Translation {
         let d = self.files.get(key.0).copied().unwrap_or(&[]);
         let Some(start) = self.starts(key.0).get(key.1).copied() else { return Translation::default() };
         let mut out = Translation::default();
@@ -316,7 +336,7 @@ impl<'a> Scripts<'a> {
                     break;
                 };
                 let mut v = Map::new();
-                let known = c.name != "?";
+                let known = c.name != "?" && (sure || number < AREA_COMMANDS);
                 v.insert("command".into(), json!(if known { c.name } else { "unknown" }));
                 let mut p = at + 2;
                 let count = c.count(d, p);
@@ -568,8 +588,8 @@ mod tests {
         let mut s = scripts(&d, Pair::Platinum);
         let mut texts = Texts::read(&Files::default(), false);
         s.used(1, 0, "map/1", "person/0");
-        assert!(s.readable((0, 0), None));
-        let t = s.translate((0, 0), None, &mut texts);
+        assert!(s.readable((0, 0), None).is_some());
+        let t = s.translate((0, 0), (None, true), &mut texts);
         assert!(!t.broken && t.unknown == 0);
         assert_eq!(t.commands[0], json!({"command": "check_flag", "flag": 5}));
         assert_eq!((&t.commands[1]["condition"], &t.commands[1]["to"], &t.commands[3]["label"]), (&json!("equal"), &json!("0013"), &json!("0013")));
@@ -583,7 +603,7 @@ mod tests {
         let missing = list.iter().position(Option::is_none).unwrap() as u16;
         let script: Vec<u8> = [n, 0x4001, 0x8002, missing].iter().flat_map(|v| v.to_le_bytes()).collect();
         let d = file(&[&script]);
-        let t = scripts(&d, Pair::Black2White2).translate((0, 0), None, &mut Texts::read(&Files::default(), true));
+        let t = scripts(&d, Pair::Black2White2).translate((0, 0), (None, true), &mut Texts::read(&Files::default(), true));
         assert_eq!(t.commands[0], json!({"command": "unknown", "number": n, "arguments": ["VAR_0x4001", "VAR_0x8002"]}));
         assert_eq!((t.broken, t.unknown, &t.commands[1]["command"]), (true, 1, &json!("undecodable")));
     }

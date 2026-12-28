@@ -12,6 +12,7 @@ mod trainers;
 mod wild;
 
 use super::gallery;
+use super::nitro::TexSet;
 use super::rom::{Rom, narc};
 use crate::bytes::Bytes;
 use crate::gamedata::Dataset;
@@ -86,8 +87,8 @@ pub struct Assets {
     pub songs: HashMap<usize, String>,
     /// All paths
     pub paths: HashSet<String>,
-    /// Pictures of people by the number that maps use
-    pub people: HashMap<u16, String>,
+    /// Pictures of people with their size, by the number that maps use
+    pub people: HashMap<u16, (String, [u32; 2])>,
     /// Pictures and sounds of single things by category and number, with the
     /// name the viewer gives them
     numbered: HashMap<(&'static str, usize), (String, String)>,
@@ -161,8 +162,9 @@ impl Assets {
 
     /// Adds the picture of a person. Some are models or filled in by scripts.
     fn person(&self, v: &mut Value, number: u16) {
-        if let Some(p) = self.people.get(&number) {
+        if let Some((p, [w, h])) = self.people.get(&number) {
             v["sprite"] = json!(p);
+            v["sprite_size"] = json!({"width": w, "height": h});
         }
     }
 }
@@ -222,10 +224,15 @@ fn trees(rom: &Rom) -> Vec<&[u8]> {
 }
 
 /// Pictures of people by the number that maps use for them
-fn people(rom: &Rom, code: &Code, pair: Pair, paths: &HashSet<String>) -> HashMap<u16, String> {
+fn people(rom: &Rom, code: &Code, pair: Pair, paths: &HashSet<String>) -> HashMap<u16, (String, [u32; 2])> {
     let role = if pair.fifth() { "a/0/4/9" } else { "data/mmodel/mmodel.narc" };
     let Some(file) = rom.find_role(role) else { return HashMap::new() };
-    let path = |member: usize| Some(format!("{}#{member}.0", rom.files[file].path)).filter(|p| paths.contains(p));
+    let members = narc(rom.data(file)).unwrap_or_default();
+    let count = members.len();
+    let path = |member: usize| {
+        let path = Some(format!("{}#{member}.0", rom.files[file].path)).filter(|p| paths.contains(p))?;
+        Some((path, TexSet::parse(members.get(member)?).ok()??.size(0)?))
+    };
     let word = |e: &[u8], k: usize| u16::from_le_bytes([e[2 * k], e[2 * k + 1]]);
     let mut out = HashMap::new();
     let mut add = |number: u16, member: u16| {
@@ -241,12 +248,11 @@ fn people(rom: &Rom, code: &Code, pair: Pair, paths: &HashSet<String>) -> HashMa
         table.iter().flat_map(|m| m[0][4..].chunks_exact(28)).for_each(|e| add(word(e, 0), word(e, 8)));
         return out;
     }
-    let count = narc(rom.data(file)).map_or(0, |m| m.len());
     if pair == Pair::HeartGoldSoulSilver {
-        // Number, graphic and flags
-        let valid = |e: &[u8]| (1..0x1400).contains(&word(e, 0)) && (1..count).contains(&(word(e, 1) as usize)) && word(e, 2) < 0x6000;
-        if let Some((d, n)) = code.table(6, valid) {
-            d.chunks_exact(6).take(n).for_each(|e| add(word(e, 0), word(e, 1)));
+        // Number, graphic and flags. Who has no graphic of its own refers to the first one.
+        if let Some(d) = code.find_words(&[1, 0, 0, 2, 1, 0, 3, 2, 0, 4, 3, 0, 5, 4, 0]) {
+            let list = d.chunks_exact(6).take_while(|e| word(e, 0) != 0xFFFF).take(2000);
+            list.filter(|e| (word(e, 1) as usize) < count && (word(e, 1) > 0 || word(e, 2) == 0)).for_each(|e| add(word(e, 0), word(e, 1)));
         }
     } else if let Some(d) = code.find_words(&[1, 0, 0, 0, 2, 0, 1, 0, 3, 0, 2, 0, 4, 0, 3, 0, 5, 0, 4, 0]) {
         d.chunks_exact(8).take_while(|e| word(e, 1) == 0 && word(e, 0) != 0xFFFF).take(2000).filter(|e| (word(e, 2) as usize) < count).for_each(|e| add(word(e, 0), word(e, 2)));

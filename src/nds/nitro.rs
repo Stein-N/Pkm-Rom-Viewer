@@ -76,6 +76,12 @@ impl TexSet {
         Ok(Some(Self { data, textures, palettes }))
     }
 
+    /// Width and height of a texture
+    pub fn size(&self, tex: usize) -> Option<[u32; 2]> {
+        let params = self.data.u32_at(self.textures.get(tex)?.1).ok()?;
+        Some([8 << (params >> 20 & 7), 8 << (params >> 23 & 7)])
+    }
+
     pub fn has(&self, name: &str) -> bool {
         self.textures.iter().any(|t| t.0 == name)
     }
