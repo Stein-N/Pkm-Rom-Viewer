@@ -336,7 +336,8 @@ Schwarz 2/Weiß 2 und Omega Rubin/Alpha Saphir die ganze Overworld aus ihren Kar
 zusammen, mit Gebäuden, Türen und bewegtem Wasser, in Schwarz/Weiß auch mit den vier
 Jahreszeiten. Höhlen und
 Innenräume sind eigene Karten in derselben Liste. Bei Karmesin/Purpur zeigt er die
-offenen Welten Paldea, Kitakami und Blaubeer-Terrarium. Ein Klick auf einen Ort
+offenen Welten Paldea, Kitakami und Blaubeer-Terrarium und unter „Innenräume“ rund 90 Räume und
+Höhlen. Ein Klick auf einen Ort
 fliegt dorthin. Getestet mit allen acht deutschen DS-Spielen außer Schwarz 2, mit Omega Rubin
 und mit Karmesin.
 
@@ -346,6 +347,10 @@ muss die Kamera nah genug sein. Ein Klick auf einen Warp zeigt Name und Bild der
 einer Markierung am Ziel. „Zur Karte“ führt dorthin, auch in eine andere Karte der Liste, und
 „Zurück“ wieder an die alte Stelle. Teilen sich mehrere Karten dieselben Räume, etwa die
 Pokémon-Center, lässt sich in der Leiste wählen, wessen Personen und Warps erscheinen.
+
+Karmesin und Purpur haben dieselbe Reihe. Dazu kommen Items, wilde Pokémon mit festem Platz,
+Raid-Kristalle, Flugpunkte und die Kollision: grün, worauf man steht, rot, woran man hängen bleibt.
+Die Kollision liest der Viewer erst, wenn man sie einschaltet.
 
 | Aktion | Eingabe |
 | --- | --- |
@@ -376,8 +381,8 @@ Pokémon-Center, lässt sich in der Leiste wählen, wessen Personen und Warps er
 - „Kulisse“ blendet den gemalten Himmel und die Fernsicht ein.
 - Karmesin: Paldea, Kitakami und das Blaubeer-Terrarium sind je eine große Karte.
   Paldea lädt etwa 10 Sekunden und braucht rund 2 GB Arbeitsspeicher.
-- Karmesin: Zone Null, Höhlen und Innenräume fehlen, ebenso einzelne Grashalme
-  und Lichter. Wasser ist einfarbig, weil das Spiel es aus Wellen und Tiefe
+- Karmesin: Zone Null steht nur mit einzelnen Räumen in der Liste. Einzelne Grashalme und Lichter
+  fehlen. In Räumen lässt der Viewer Decken und Außenwände weg, damit man hineinsieht. Wasser ist einfarbig, weil das Spiel es aus Wellen und Tiefe
   berechnet. Ferne Bäume sind vereinfacht.
 - Karmesin: Die Kamera folgt dem Gelände und taucht nicht in den Boden ein.
 
@@ -448,7 +453,8 @@ Auswahl der Variante wechselt zwischen zwei Frisuren mit passender Uniform.
 
 ## Reiter „Daten“
 
-Für die Spiele für Game Boy und Game Boy Advance gibt es neben Texturen und Sounds den Reiter „Daten“:
+Für die Spiele für Game Boy, Game Boy Advance und Nintendo DS sowie für Karmesin und Purpur gibt es
+neben Texturen und Sounds den Reiter „Daten“:
 
 - Links stehen die Tabellen. Die Suche darüber gilt für alle zugleich und findet auch, was auf den
   gesuchten Namen verweist: „Pikachu“ zeigt unter „Wilde Pokémon“ alle Fundorte.
@@ -457,12 +463,15 @@ Für die Spiele für Game Boy und Game Boy Advance gibt es neben Texturen und So
 - Karten zeigen ihr Bild mit Personen, Warps, Schildern, versteckten Items und Auslösern. Jede Ebene
   lässt sich ausblenden, „Begehbarkeit“ färbt die Felder ein. Ein Klick auf einen Warp zeigt die
   Zielkarte mit der Zielposition, die Namen am Rand führen zu den Nachbarkarten.
-- Skripte stehen als lesbare Befehle da, mit den Texten, die sie zeigen.
+- Skripte stehen als lesbare Befehle da, mit den Texten, die sie zeigen. Rot sind Befehle, deren
+  Name unbekannt ist.
+- Spiele mit mehreren Sprachen haben über den Tabellen eine Auswahl „Texte“. Die Suche findet dann
+  auch Wörter der gewählten Sprache.
 - „Alle Daten exportieren“ schreibt JSON-Dateien nach `Export/<Spielname>/Daten`.
 
 ## Spieldaten im JSON-Format
 
-Aus den Pokémon-Spielen für Game Boy, Game Boy Advance und Nintendo DS liest der Viewer auch Werte, Karten, Texte und Skripte. Jeder
+Aus den Pokémon-Spielen für Game Boy, Game Boy Advance und Nintendo DS sowie aus Karmesin und Purpur liest der Viewer auch Werte, Karten, Texte und Skripte. Jeder
 Datensatz ist ein JSON-Objekt mit `id` und `name`. Datensätze verweisen über diese IDs
 aufeinander, zum Beispiel `"move": "move/33"`. Die IDs bleiben gleich, solange sich die ROM nicht
 ändert. Bilder und Sounds nennen ihren Pfad im Viewer (`pokemon/25/front`, `cry/25`,
@@ -476,6 +485,7 @@ Beim Export als JSON (UTF-8) entsteht dieser Ordner:
 | `index.json` | `format` (Version des Formats, zurzeit 1), `game`, `tables` mit Datei und Anzahl je Tabelle, `notes` mit allem, was nicht gelesen werden konnte |
 | `pokemon.json`, `moves.json`, … | eine Datei je Tabelle: `{"format": 1, "table": "pokemon", "records": {"pokemon/1": {…}, …}}` |
 | `maps/<Karte>.json` | eine Datei je Karte, das Objekt der Karte selbst |
+| `texts/<Sprache>.json` | nur bei Spielen mit mehreren Sprachen: `{"format": 1, "language": "en", "texts": {"text/…": "…"}}` mit denselben IDs wie `texts.json`, dort steht Deutsch |
 | `assets.json` | zu jedem Bild und Sound, den ein Datensatz nennt: `kind`, `group` und `name`. So heißen Ordner und Datei beim Export der Texturen und Sounds |
 
 In Godot genügt das zum Laden:
@@ -622,6 +632,53 @@ Beispiel `a/0/0/4#9900`. Karten heißen `map/<Nummer>` wie im Spiel.
 - Nicht enthalten sind die Preisgelder von Diamant bis SoulSilver und die Schwärme von Schwarz und
   Weiß. Nicht getestet sind Schwarz 2 und andere Sprachen als Deutsch.
 
+**Zusätzlich in Karmesin und Purpur**
+
+Woher die Daten kommen:
+
+| Daten | Ort im Spiel |
+| --- | --- |
+| Pokémon, Attacken | `avalon/data/personal_array.bin`, `waza_array.bin` (FlatBuffers ohne Schema) |
+| Items, Trainer, wilde Pokémon, Raids, Läden, Gebiete | `world/data/…` (FlatBuffers). Daneben liegt ein Schema mit den Namen der Felder, der Viewer findet die Dateien über den Typ darin |
+| Karten | `world/scene/…` (TRSCN), Kollision als Havok-Dateien (TRCOL) |
+| Texte | `message/dat/<Sprache>/` mit einer Datei für die Zeilen und einer für ihre Namen |
+| Skripte | `script/lua/bin/release/main` und `main_dynamic` (Haxe, übersetzt in Lua 5.4) |
+| Typentabelle | im Programm `exefs/main`, ohne diese Datei fehlt sie |
+
+- Neue Tabellen: `natures` (Wesen mit `raises` und `lowers`), `recipes` (TMs und Sandwiches), `shops`,
+  `gifts` (`kind`: `gift`, `trade` oder `battle` für Pokémon, gegen die ein Skript kämpfen lässt) und
+  `rewards` (Raids, Pokédex, Fundstellen).
+- Pokémon: `forms` nennt je Form, was von der üblichen abweicht, mit `form_name`. `in_game` sagt, ob
+  es das Pokémon in diesem Spiel gibt. Dazu `reminder_moves`, `dex_numbers` je Region, `drops`,
+  `hatches_as` und `dex.texts_by_edition`. Bei `level_moves` ohne Level steht in `when`, ob das Pokémon
+  die Attacke bei der Entwicklung lernt.
+- Trainer: `trainer/<Name im Spiel>`. Im Team stehen `tera_type`, `nature`, `iv` (oder `perfect_ivs`),
+  `ev`, `ability` und `gender`. Entscheidet der Zufall über die Fähigkeit, ist sie leer und
+  `ability_choice` nennt die Auswahl. `money_rate` ist der Rohwert für das Preisgeld.
+- Wilde Pokémon: je Gebiet nach `method` (`overworld`, `water`, `underwater`, `air`) und `terrain`. Das Spiel
+  wählt unter denen, die gerade passen, deshalb steht statt der `chance` die Gewichtung `weight`.
+  `times`, `edition`, `group`, `outbreak_weight` und `needs_flag` stehen beim Pokémon. Raids haben
+  eigene Einträge wie `encounters/raid.paldea.3` mit `stars`. `encounters/raid.events` sind die Event-Raids,
+  die im Spiel selbst liegen.
+- Karten messen in Metern (`"unit": "meters"`): `position` ist `[x, Höhe, z]`, `rotation` die Drehung in Grad,
+  0 blickt nach +z. Statt `width` und `height` gibt es `bounds`. Ein Raster (`fields`) gibt es nicht,
+  dafür in `collision` jede Kollisionsform mit Name, Ort und Drehung.
+- `map/paldea`, `map/kitakami` und `map/blueberry` sind die offenen Welten. Ihre Gebiete sind eigene Karten
+  mit `part_of`. Räume heißen wie im Spiel, etwa `map/a_t01_i01`. Karten mit `map/scene.…` sind Szenen, zu
+  denen das Spiel keinen Ort nennt.
+- Neue Listen: `items`, `pokemon` (feste Plätze), `raid_dens`, `fly_points`. `warps` haben `to_position`, bei
+  Läden ohne Innenraum `shop`. `talks` sind Texte mit Bedingung. `scene` ist die Szenendatei.
+- Texte: `text/<Ordner>/<Datei>/<Name>`. `{GENDER:er|sie}` sind Fassungen für männliche und weibliche
+  Spielfiguren, `{COUNT:1:|n}` für Einzahl und Mehrzahl, `{EDITION:…|…}` für Karmesin und Purpur.
+- Skripte: `script/<Ereignis>.<Funktion>`. `command` ist die aufgerufene Funktion, `arguments` ihre Werte,
+  `result` der Name des Ergebnisses für spätere Befehle. `set`, `if`, `goto`, `for` und `return` geben den
+  Ablauf wieder. Das Spiel speichert Namen nur als Prüfsumme. Etwa 70 Prozent der Aufrufe sind benannt,
+  die übrigen tragen die Prüfsumme und `"unknown": "name"`. `"unknown": "machine_code"` sind Funktionen
+  des Programms selbst.
+- 15 Räume haben Türen, deren Gegenstück im Spiel fehlt. In diese Räume führt auch keine Tür hinein.
+- Nicht enthalten: Musik der Gebiete als Datei (nur `music_name`), die Wege der Passanten, die Kleidung
+  der Läden und das Preisgeld in Pokédollar.
+
 ## Bekannte Grenzen
 
 - Switch-Materialien sind angenähert. Spezialeffekte wie Feuer, Wasser und
@@ -667,7 +724,9 @@ git push origin 0.6.0
 - `src/n3ds`: CIA und RomFS, GARC, BCH, Texture Combiner, Bewegungen, Sound
 - `src/cast.rs`: Namen der Charaktere
 - `src/sorting.rs`: Kategorien nach Namen, für Sounds, Attacken und unbekannte Spiele
-- `src/switch`: TRPFS-Archive, Trinity-Formate, BNTX, Wwise
+- `src/switch`: TRPFS-Archive, Trinity-Formate, BNTX, Wwise, Kollision
+- `src/switch/data`: Spieldaten von Karmesin und Purpur
+- `src/lua`: liest übersetzte Lua-Skripte und macht daraus lesbare Schritte
 - `src/gfpak`: Let's Go und Schwert/Schild mit GFPAK-Archiven, Modellen und Animationen
 - `src/unity`: Strahlender Diamant mit Asset-Bundles, Modellen, Animationen und Bildern
 - `src/katana`: Pokopia mit Archiv, Objektdatenbanken, Texttabellen, G1M, G1T, Animationen und Sounds

@@ -12,6 +12,7 @@ use super::trpfs::Trpfs;
 use crate::gamedata::Dataset;
 use crate::library::{Asset, Kind};
 use paldea::Paldea;
+use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
@@ -79,6 +80,39 @@ pub fn room_names(fs: &Trpfs) -> HashMap<String, String> {
     out
 }
 
+/// Some evolutions need an item that the game does not have. These name it
+/// instead of leading to a record.
+fn without_items(texts: &Texts, out: &mut Dataset) {
+    let names = texts.lines("common/itemname");
+    let ids: Vec<String> = out.table("pokemon").iter().map(|r| r.id.clone()).collect();
+    for id in ids {
+        let missing = |v: &Value| v.as_str().filter(|i| out.get(i).is_none()).map(str::to_owned);
+        let Some(r) = out.get(&id) else { continue };
+        let forms = r.value["forms"].as_array().into_iter().flatten();
+        let wanted: Vec<String> = [&r.value].into_iter().chain(forms).flat_map(|f| f["evolutions"].as_array().into_iter().flatten())
+            .flat_map(|e| [missing(&e["item"]), missing(&e["held_item"])]).flatten().collect();
+        if wanted.is_empty() {
+            continue;
+        }
+        let change = |e: &mut Value| {
+            for key in ["item", "held_item"] {
+                let Some(number) = e[key].as_str().filter(|i| wanted.iter().any(|w| w == i)).and_then(|i| i.strip_prefix("item/")?.parse::<usize>().ok()) else { continue };
+                e["missing_item"] = json!(names.get(number));
+                e[key] = Value::Null;
+            }
+        };
+        let Some(r) = out.get_mut(&id) else { continue };
+        if let Some(l) = r.value["evolutions"].as_array_mut() {
+            l.iter_mut().for_each(change);
+        }
+        for f in r.value["forms"].as_array_mut().into_iter().flatten() {
+            if let Some(l) = f["evolutions"].as_array_mut() {
+                l.iter_mut().for_each(change);
+            }
+        }
+    }
+}
+
 /// Reads everything about Scarlet or Violet. `game` holds `exefs` and `romfs`.
 pub fn read(fs: &Arc<Trpfs>, game: &Path, assets: &[Asset]) -> Dataset {
     let mut out = Dataset::default();
@@ -105,6 +139,7 @@ pub fn read(fs: &Arc<Trpfs>, game: &Path, assets: &[Asset]) -> Dataset {
     };
     tables::pokemon(&personal, tables::SCARLET, &index, &texts, Some(edition), &icon, &mut out);
     p.items(&texts, &|i| pictures.items.get(&i).cloned(), &mut out);
+    without_items(&texts, &mut out);
     p.trainers(&mut texts, &mut out);
     let areas = paldea::areas(&p, &texts);
     p.wild(&areas, &mut out);

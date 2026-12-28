@@ -106,7 +106,8 @@ pub fn list() -> Value {
             "description": "Returns whole records by id, e.g. `pokemon/25`, `map/24.4`, `script/15.4037`. Records refer to each other by these ids; `names` tells what the ids in the records stand for. Maps have a grid of walkable fields, people, warps, signs and triggers.",
             "inputSchema": {"type": "object", "properties": {
                 "game": game, "ids": {"type": "array", "items": {"type": "string"}, "minItems": 1, "maxItems": 50},
-                "used_by": {"type": "boolean", "description": "Also lists the records that refer to these. Default false"}
+                "used_by": {"type": "boolean", "description": "Also lists the records that refer to these. Default false"},
+                "language": {"type": "string", "description": "Code from list_tables such as `en`: adds `texts` with the texts of these records, and those they show, in that language. Only games for the Switch have several"}
             }, "required": ["game", "ids"], "additionalProperties": false}
         },
         {
@@ -350,7 +351,11 @@ impl Tools {
             let fields: BTreeSet<&String> = list.iter().filter_map(|r| r.value.as_object()).flat_map(|o| o.keys()).collect();
             json!({"table": id, "count": list.len(), "fields": fields, "example": list.first().map(|r| &r.id)})
         });
-        Ok(Output::data(json!({"game": source.title(), "tables": list.collect::<Vec<_>>(), "notes": data.notes})))
+        let mut out = json!({"game": source.title(), "tables": list.collect::<Vec<_>>(), "notes": data.notes});
+        if !data.languages.is_empty() {
+            out["languages"] = data.languages.iter().map(|l| l.code).collect();
+        }
+        Ok(Output::data(out))
     }
 
     fn search_data(&mut self, args: &Value) -> Result<Output> {
@@ -376,21 +381,36 @@ impl Tools {
         let (_, _, data) = self.data(args)?;
         let ids: Vec<&str> = args["ids"].as_array().context("`ids` is missing")?.iter().filter_map(Value::as_str).collect();
         ensure!((1..=50).contains(&ids.len()), "between 1 and 50 ids are possible");
+        let language = match args["language"].as_str() {
+            Some(code) => Some(data.languages.iter().position(|l| l.code == code).with_context(|| format!("There are no texts for the language „{code}“."))?),
+            None => None,
+        };
         let (mut records, mut names) = (Vec::new(), serde_json::Map::new());
+        let mut texts = serde_json::Map::new();
         for id in ids {
             let r = data.get(id).with_context(|| format!("There is no record „{id}“. Get the ids from search_data."))?;
             gamedata::references(&r.value, &mut |to| {
                 if to != id && data.get(to).is_some() {
                     names.insert(to.to_owned(), data.label(to).into());
                 }
+                if let Some(t) = language.and_then(|_| data.text(to, language)) {
+                    texts.insert(to.to_owned(), t.into());
+                }
             });
+            if let Some(t) = language.and_then(|_| data.text(id, language)) {
+                texts.insert(id.to_owned(), t.into());
+            }
             let mut value = r.value.clone();
             if args["used_by"].as_bool() == Some(true) {
                 value["referred_to_by"] = data.users(id).iter().take(200).map(|u| json!({"id": u.id, "name": data.label(&u.id)})).collect();
             }
             records.push(value);
         }
-        Ok(Output::data(json!({"records": records, "names": names})))
+        let mut out = json!({"records": records, "names": names});
+        if language.is_some() {
+            out["texts"] = texts.into();
+        }
+        Ok(Output::data(out))
     }
 
     fn export_data(&mut self, args: &Value) -> Result<Output> {

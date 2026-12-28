@@ -109,7 +109,7 @@ pub mod field {
 
 /// Fields that hold text of the game, in which something like an id is no
 /// reference
-const TEXT_FIELDS: [&str; 7] = ["name", "german", "description", "category", "class", "by", "plain_text"];
+const TEXT_FIELDS: [&str; 9] = ["name", "german", "description", "category", "class", "by", "plain_text", "arguments", "values"];
 
 /// Fields that name a picture or sound of the viewer, never a record
 pub const ASSETS: [&str; 6] = ["picture", "pictures", "sprite", "icon", "cry", "music"];
@@ -215,6 +215,10 @@ impl Dataset {
         let mut out = Vec::new();
         for r in self.tables.values().flatten() {
             walk("", &r.value, &mut |key, to| {
+                // The text itself, such as "n/a"
+                if key == "text" && r.id.starts_with("text/") {
+                    return;
+                }
                 let picture = ASSETS.contains(&key);
                 if !known.contains(to) && (picture || !self.index.contains_key(to)) {
                     out.push((r.id.clone(), to.to_owned()));

@@ -238,7 +238,7 @@ impl Paldea<'_> {
                 let names: Vec<String> = numbers.chain(places).collect();
                 let can = r.row("enabletable");
                 let on = |k: &str| can.is_some_and(|c| c.flag(k));
-                let methods = [("field", on("land")), ("water", on("up_water")), ("underwater", on("underwater")), ("air", on("air1") || on("air2"))];
+                let methods = [("overworld", on("land")), ("water", on("up_water")), ("underwater", on("underwater")), ("air", on("air1") || on("air2"))];
                 for (method, _) in methods.iter().filter(|m| m.1) {
                     for k in 1..=4 {
                         let biome = r.word(&format!("biome{k}")).unwrap_or_default();

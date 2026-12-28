@@ -444,7 +444,7 @@ impl DataView {
                     ui.horizontal_wrapped(|ui| {
                         ui.add_space(20.0);
                         ui.spacing_mut().item_spacing.x = 6.0;
-                        let color = if line.command == "unknown" { theme::ERROR } else { Color32::WHITE };
+                        let color = if line.command == "unknown" || line.args.iter().any(|a| a.name == "unknown") { theme::ERROR } else { Color32::WHITE };
                         ui.label(RichText::new(&line.command).monospace().color(color));
                         for a in &line.args {
                             ui.label(theme::muted(&a.name));
