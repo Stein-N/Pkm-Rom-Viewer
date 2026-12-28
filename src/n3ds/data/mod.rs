@@ -34,7 +34,7 @@ pub fn known(rom: &Rom) -> bool {
 fn small(rom: &Rom, least: usize, most: usize) -> Vec<Members> {
     let fits = |i: &usize| {
         let d = rom.data(*i);
-        Garc::parse(d).is_ok_and(|g| (least..=most).contains(&g.members.len()) && g.members.iter().all(|m| m.1 < 0x4000))
+        Garc::parse(d).is_ok_and(|g| (least..=most).contains(&g.members.len()) && g.members.iter().all(|m| m.1 < 0x8000))
     };
     (0..rom.files.len()).into_par_iter().filter(fits).map(|i| members(rom, i)).collect()
 }
@@ -48,8 +48,11 @@ fn songs(rom: &Rom, files: &Files, paths: &HashSet<&str>) -> Vec<Option<String>>
     let path = |n: usize| known.get(n)?.1.as_ref().map(|f| format!("{folder}/{f}")).filter(|p| paths.contains(p.as_str()));
     let code = files.part("code");
     let Some(at) = files::find_in(code, b".bcsar\0") else { return Vec::new() };
-    let first = (at + 7).next_multiple_of(4);
-    // Numbers with the mark of the sound archive in the highest byte
+    // Numbers with the mark of the sound archive in the highest byte. There may be
+    // another name in between.
+    let marked = |at: usize| code.u32_at(at).is_ok_and(|n| n >> 24 == 1);
+    let start = (at + 7).next_multiple_of(4);
+    let first = (0..16).map(|i| start + 4 * i).find(|p| marked(*p) && marked(p + 4)).unwrap_or(start);
     (0..400).map_while(|i| code.u32_at(first + 4 * i).ok().filter(|n| n >> 24 == 1)).map(|n| path((n & 0xFFFF) as usize)).collect()
 }
 
@@ -108,8 +111,9 @@ pub fn read(rom: &Arc<Rom>, assets: &[Asset], plan: &Plan) -> Dataset {
     }
     let paths: HashSet<&str> = assets.iter().map(|a| a.path.as_str()).collect();
     let mut texts = Texts::read(rom.clone());
-    let index = tables::read(&files, &texts, &mut out);
-    let ids = trainers::read(&files, &small(rom, 2, 2), &mut texts, &index, &mut out);
+    let pairs = small(rom, 2, 2);
+    let index = tables::read(&files, &pairs, &texts, &mut out);
+    let ids = trainers::read(&files, &pairs, &mut texts, &index, &mut out);
     trainers::guests(&files, &small(rom, 40, 400), &small(rom, 999, 999), &texts, &mut out);
     events::read(&files, &texts, &index, &mut out);
     let mut scripts = Scripts::new(sources(rom, &files, plan), scripts::ranges(&files), ids, songs(rom, &files, &paths));

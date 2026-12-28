@@ -224,7 +224,10 @@ impl<'a> Garc<'a> {
     /// Unpacked contents of a member.
     pub fn get(&self, i: usize) -> Cow<'a, [u8]> {
         let raw = self.members.get(i).and_then(|&(o, n)| self.data.get(o..o + n)).unwrap_or(&[]);
-        decompress(raw)
+        // Packed files name their size after the mark. Entries of a table may start with
+        // the same byte, but packing never makes anything much longer.
+        let size = raw.u32_at(0).map_or(0, |v| v as usize >> 8);
+        if raw.len() > size + size / 8 + 16 { Cow::Borrowed(raw) } else { decompress(raw) }
     }
 }
 

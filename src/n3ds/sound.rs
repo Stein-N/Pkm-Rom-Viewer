@@ -9,8 +9,51 @@ pub fn decode(d: &[u8]) -> Result<Sound> {
     match d.get(..4) {
         Some(b"CSTM") => stream(d),
         Some(b"CWAV") => wave(d),
+        _ if is_aac(d) => aac(d),
         _ => bail!("unknown sound file"),
     }
+}
+
+/// Length of the ADTS frame at a place, with its header
+fn frame(d: &[u8], at: usize) -> Option<usize> {
+    let h = d.get(at..at + 7)?;
+    let len = (h[3] as usize & 3) << 11 | (h[4] as usize) << 3 | h[5] as usize >> 5;
+    (h[0] == 0xFF && h[1] & 0xF6 == 0xF0 && len > 9).then_some(len)
+}
+
+/// Music of X and Y: AAC in ADTS frames without anything around them
+pub fn is_aac(d: &[u8]) -> bool {
+    frame(d, 0).is_some_and(|n| n == d.len() || frame(d, n).is_some())
+}
+
+/// The decoder only knows frames without a checksum, so those are taken out.
+fn without_checksums(d: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(d.len());
+    let mut at = 0;
+    while let Some(n) = frame(d, at) {
+        let Some(f) = d.get(at..at + n) else { break };
+        at += n;
+        if f[1] & 1 != 0 {
+            out.extend(f);
+            continue;
+        }
+        let n = n - 2;
+        let mut head: [u8; 7] = std::array::from_fn(|i| f[i]);
+        head[1] |= 1;
+        head[3] = head[3] & !3 | (n >> 11) as u8;
+        head[4] = (n >> 3) as u8;
+        head[5] = head[5] & 0x1F | (n << 5) as u8;
+        out.extend(head);
+        out.extend(&f[9..]);
+    }
+    out
+}
+
+fn aac(d: &[u8]) -> Result<Sound> {
+    use rodio::Source;
+    let sound = rodio::Decoder::builder().with_data(std::io::Cursor::new(without_checksums(d))).with_hint("aac").build().context("AAC")?;
+    let (channels, rate) = (sound.channels().get(), sound.sample_rate().get());
+    Ok(Sound { channels, rate, samples: sound.collect(), format: "AAC (ADTS)".into() })
 }
 
 /// Positions and sizes of all waves inside an archive of any kind.
@@ -225,6 +268,20 @@ fn samples(d: &[u8], codec: u8, frames: usize, history: &mut [i32; 2], ch: &mut 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn checksums_are_taken_out_of_frames() {
+        // Header with a checksum, 9 bytes, then the frame itself
+        let make = |body: &[u8]| {
+            let n = 9 + body.len();
+            [&[0xFF, 0xF0, 0x4C, 0x80 | (n >> 11) as u8, (n >> 3) as u8, (n << 5) as u8 | 0x1F, 0xFC, 0xAA, 0xBB][..], body].concat()
+        };
+        let d = [make(&[1; 300]), make(&[2; 5])].concat();
+        assert!(is_aac(&d) && !is_aac(&d[1..]) && !is_aac(b"CWAV"));
+        let out = without_checksums(&d);
+        assert_eq!((out.len(), frame(&out, 0), frame(&out, 307)), (d.len() - 4, Some(307), Some(12)));
+        assert_eq!((&out[..3], out[7], out[307 + 7]), (&[0xFF, 0xF1, 0x4C][..], 1, 2));
+    }
 
     #[test]
     fn dsp_without_prediction_scales_nibbles() {

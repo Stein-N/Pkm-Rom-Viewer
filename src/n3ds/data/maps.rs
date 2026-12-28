@@ -95,22 +95,30 @@ struct Hidden {
     zone: usize,
     at: [i16; 3],
     items: Vec<u16>,
+    quantity: Option<i64>,
 }
 
 /// Two lists in the program whose rows are numbered on from 1: things that lie
-/// there once, and right after them things that come back.
-fn hidden_items(code: &[(String, Vec<u8>)], zones: usize, items: usize) -> Vec<Hidden> {
+/// there once, and right after them things that come back. X and Y have only the
+/// first one, which leaves the item to a script (`given` by the place in the list).
+fn hidden_items(code: &[(String, Vec<u8>)], zones: usize, items: usize, given: Option<&dyn Fn(usize) -> Option<(u16, i64)>>) -> Vec<Hidden> {
     let word = |d: &[u8], at: usize| d.u16_at(at).unwrap_or(0);
     let place = |d: &[u8]| std::array::from_fn(|k| d.i16_at(4 + 2 * k).unwrap_or(0));
     let is_item = |v: u16| (1..items).contains(&(v as usize));
     let once = |d: &[u8], number: usize| -> Option<Hidden> {
-        let fits = is_item(word(d, 0)) && word(d, 2) as usize == number && (word(d, 10) as usize) < zones;
-        fits.then(|| Hidden { zone: word(d, 10) as usize, at: place(d), items: vec![word(d, 0)] })
+        if word(d, 2) as usize != number || word(d, 10) as usize >= zones {
+            return None;
+        }
+        let (item, quantity) = match given {
+            Some(g) => Some(g(number - 1)?).filter(|_| word(d, 0) as usize == number - 1).map(|g| (g.0, Some(g.1)))?,
+            None => (word(d, 0), None),
+        };
+        is_item(item).then(|| Hidden { zone: word(d, 10) as usize, at: place(d), items: vec![item], quantity })
     };
     let again = |d: &[u8], number: usize| -> Option<Hidden> {
         let list: Vec<u16> = (0..6).map(|k| word(d, 10 + 2 * k)).collect();
         let fits = (word(d, 0) as usize) < zones && (word(d, 2) & 0x7FFF) as usize == number && list.iter().all(|i| is_item(*i));
-        fits.then(|| Hidden { zone: word(d, 0) as usize, at: place(d), items: list })
+        fits.then(|| Hidden { zone: word(d, 0) as usize, at: place(d), items: list, quantity: None })
     };
     for (_, d) in code {
         for from in (0..d.len().saturating_sub(14)).step_by(2) {
@@ -250,7 +258,8 @@ pub fn write(rom: &Rom, files: &Files, plan: &Plan, index: &Index, scripts: &mut
     // Number of a person's look -> member with the model
     let models: HashMap<u16, u16> = all(rom, p.people).iter().filter_map(|d| Some((d.u16_at(0).ok()?, d.u16_at(20).ok()?))).collect();
     let ways: Vec<Vec<Way>> = plan.zones.iter().enumerate().map(|(z, zone)| zone.lists()[2].iter().filter_map(|e| Some(Way::parse(e, frames[z])?.0)).collect()).collect();
-    let hidden = hidden_items(&files.code, plan.zones.len(), index.items.len());
+    let of_script = |i: usize| scripts.hidden(i);
+    let hidden = hidden_items(&files.code, plan.zones.len(), index.items.len(), if files.pair == Pair::XY { Some(&of_script) } else { None });
     if hidden.is_empty() {
         out.notes.push("Die Liste der versteckten Items wurde nicht gefunden.".into());
     }
@@ -318,7 +327,12 @@ pub fn write(rom: &Rom, files: &Files, plan: &Plan, index: &Index, scripts: &mut
             let (x, y) = place(h.at[0].into(), h.at[2].into());
             let mut v = json!({"x": x, "y": y, "height": tidy(h.at[1] as f32 / UNIT)});
             match h.items[..] {
-                [item] => v["item"] = item_id(item),
+                [item] => {
+                    v["item"] = item_id(item);
+                    if let Some(n) = h.quantity {
+                        v["quantity"] = json!(n);
+                    }
+                }
                 _ => v["one_of"] = h.items.iter().map(|i| item_id(*i)).collect(),
             }
             v
@@ -366,10 +380,15 @@ mod tests {
         let again = (26..=27u16).flat_map(|n| [4, n | 0x8000, 7, 0xFFEE, 8, 1, 1, 2, 2, 3, 3]);
         let words: Vec<u16> = [9, 9, 9].into_iter().chain(once).chain(again).chain([999; 11]).collect();
         let code = [("code.bin".to_owned(), words.iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<u8>>())];
-        let l = hidden_items(&code, 5, 100);
+        let l = hidden_items(&code, 5, 100, None);
         assert_eq!((l.len(), l[0].zone, l[0].at, l[0].items.as_slice()), (27, 3, [11, 2, 30], &[41][..]));
         assert_eq!((l[26].zone, l[26].at, l[26].items.as_slice()), (4, [7, -18, 8], &[1, 1, 2, 2, 3, 3][..]));
         // With fewer maps than the rows name, it is another table.
-        assert!(hidden_items(&code, 3, 100).is_empty());
+        assert!(hidden_items(&code, 3, 100, None).is_empty());
+        // Where a script knows the items, rows are numbered from 0.
+        let rows: Vec<u16> = (0..30u16).flat_map(|n| [n, n + 1, 5, 2, 6, 1, 128]).collect();
+        let code = [("code.bin".to_owned(), rows.iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<u8>>())];
+        let l = hidden_items(&code, 5, 100, Some(&|i| Some((i as u16 + 1, 3))));
+        assert_eq!((l.len(), l[29].items[0], l[29].quantity), (30, 30, Some(3)));
     }
 }

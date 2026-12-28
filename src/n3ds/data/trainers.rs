@@ -122,7 +122,11 @@ pub fn read(files: &Files, small: &[Members], texts: &mut Texts, index: &Index, 
     // Lists with one line for each class and for each trainer
     let short = |l: &[String], n: usize| l.iter().filter(|t| !t.contains('\n') && t.chars().count() < 30).count() * 10 > n * 9;
     let class_file = texts.find(|l| l.len() == highest && short(l, highest) && l.iter().filter(|t| ["Pokémon-Trainer", "Pokémon Trainer", "Dresseur de Pokémon"].contains(&t.as_str())).count() > 1);
-    let name_file = class_file.and_then(|f| (f.saturating_sub(2)..f + 3).find(|k| *k != f && texts.file(SYSTEM, *k).len().abs_diff(count) < 5 && short(texts.file(SYSTEM, *k), count.min(texts.file(SYSTEM, *k).len()))));
+    let near = |fits: &dyn Fn(usize) -> bool| {
+        class_file.and_then(|f| (f.saturating_sub(2)..f + 3).find(|k| *k != f && fits(texts.file(SYSTEM, *k).len()) && short(texts.file(SYSTEM, *k), count.min(texts.file(SYSTEM, *k).len()))))
+    };
+    // X and Y have entries behind the last name that belong to nobody.
+    let name_file = near(&|n| n.abs_diff(count) < 5).or_else(|| near(&|n| n < count && 4 * n > 3 * count));
     let list = |f: Option<usize>, texts: &Texts| f.map(|f| texts.file(SYSTEM, f).to_vec()).unwrap_or_default();
     let (classes, names) = (list(class_file, texts), list(name_file, texts));
     if names.is_empty() || classes.is_empty() {

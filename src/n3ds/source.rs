@@ -443,7 +443,7 @@ fn scan(rom: &Rom, file: usize, pair: Option<data::Pair>, names: &Names) -> Foun
     let mut add = |kind, group: &str, name: String, path: String, loc| {
         out.assets.push((Asset { kind, group: group.into(), name, path }, loc));
     };
-    if data.magic(b"CSTM") {
+    if data.magic(b"CSTM") || sound::is_aac(data) {
         let stem = path.rsplit('/').next().unwrap_or(path).split('.').next().unwrap_or(path);
         let group = if stem.starts_with("bgm") { "Musik" } else { "Jingles" };
         add(Kind::Sound, group, stem.into(), path.clone(), Loc::Stream(file));

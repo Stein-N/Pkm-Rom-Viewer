@@ -39,7 +39,7 @@ const FIELDS: &[(&str, &str)] = &[
     ("hidden_items", "Versteckte Items"), ("hidden_number", "Nummer des Verstecks"), ("hidden_objects", "Verstecktes"), ("hisui", "Hisui-Pokédex"),
     ("hits", "Treffer"), ("hoenn", "Hoenn-Pokédex"), ("hp", "KP"), ("hp_percent", "KP in Prozent"), ("icon", "Icon"), ("in_game", "Im Spiel vorhanden"), ("ingredients", "Zutaten"),
     ("inner_name", "Interner Name"), ("internal_number", "Interne Nummer"), ("is_set", "Gesetzt"), ("isle_of_armor", "Insel der Rüstung"),
-    ("item", "Item"), ("items", "Items"), ("iv", "DV"), ("key", "Schlüssel"), ("kind", "Art"), ("kitakami", "Kitakami-Pokédex"),
+    ("item", "Item"), ("items", "Items"), ("iv", "DV"), ("kalos_central", "Kalos-Zentral-Pokédex"), ("kalos_coastal", "Kalos-Küsten-Pokédex"), ("kalos_mountain", "Kalos-Gebirgs-Pokédex"), ("key", "Schlüssel"), ("kind", "Art"), ("kitakami", "Kitakami-Pokédex"),
     ("knows_move", "Kennt Attacke"), ("knows_move_of_type", "Kennt Attacke vom Typ"), ("language", "Sprache"), ("layout", "Layout"), ("level", "Level"),
     ("level_moves", "Attacken nach Level"), ("levels", "Felder mit mehreren Ebenen"), ("line", "Linie"), ("lines", "Texte im Kampf"), ("list", "Liste"),
     ("locations", "Orte"), ("lowers", "Senkt"), ("lumiose", "Illumina-Pokédex"), ("machine_moves", "TM und VM"), ("map", "Karte"),
@@ -160,12 +160,12 @@ const VALUES: &[(&str, &str)] = &[
     ("overworld", "sichtbar im Feld"), ("paralysis", "Paralyse"), ("pawn", "Pawn"), ("personality_high", "nach dem Wesenswert (hoch)"), ("personality_low", "nach dem Wesenswert (niedrig)"), ("physical", "physisch"), ("picnic", "Picknick"), ("pink", "rosa"), ("place", "Ort"), ("plant", "Pflanze"),
     ("player", "Spieler"), ("player_lost", "bei Sieg des Trainers"), ("player_status_reset", "setzt Werte der Spieler zurück"), ("point", "Punkt"),
     ("poison", "Vergiftung"), ("poke_miles", "Pokémeilen"), ("poke_radar", "Pokéradar"), ("pokedex", "Pokédex"), ("pokemon", "Pokémon"), ("pokemon_center", "Pokémon-Center"), ("powder", "Pulver"),
-    ("protect", "Schutzschild"), ("punch", "Schlag"), ("purple", "lila"), ("quarter", "ein Viertel"), ("raid", "Raid"), ("raid_bonus", "Zusätzliche Raid-Belohnung"),
+    ("protect", "Schutzschild"), ("punch", "Schlag"), ("purple", "lila"), ("purple_flowers", "lila Blumen"), ("quarter", "ein Viertel"), ("raid", "Raid"), ("raid_bonus", "Zusätzliche Raid-Belohnung"),
     ("raid_fixed", "feste Raid-Belohnung"), ("raid_random", "zufällige Raid-Belohnung"), ("rain", "Regen"), ("random", "zufällig"), ("rare", "selten"),
-    ("recharge", "muss sich aufladen"), ("red", "rot"), ("rematch", "Revanche"), ("research", "Magnolias Forschung"), ("restaurant", "Restaurant"),
+    ("recharge", "muss sich aufladen"), ("red", "rot"), ("red_flowers", "rote Blumen"), ("rematch", "Revanche"), ("research", "Magnolias Forschung"), ("restaurant", "Restaurant"),
     ("returning", "bei der Rückkehr"), ("right", "rechts"), ("rippling_water", "bewegtes Wasser"), ("rising_rocks", "aufsteigende Felsen"),
     ("river", "Fluss"), ("rock_climb", "Kraxler"), ("rock_smash", "Zertrümmerer"), ("rocks", "Felsen"), ("room", "Raum"), ("rotation", "Reihumkampf"),
-    ("route", "Route"), ("ruby", "Rubin"), ("ruins", "Ruinen"), ("rustling_grass", "raschelndes Gras"), ("same", "gleiche Art"),
+    ("rough_terrain", "unwegsames Gelände"), ("route", "Route"), ("ruby", "Rubin"), ("ruins", "Ruinen"), ("rustling_grass", "raschelndes Gras"), ("same", "gleiche Art"),
     ("sandstorm", "Sandsturm"), ("sandwich", "Sandwich"), ("sapphire", "Saphir"), ("scarlet", "Karmesin"), ("script", "Skriptsprache"),
     ("second_after", "zweiter Trainer: nach dem Kampf"), ("second_beaten", "zweiter Trainer: bei Niederlage"),
     ("second_before", "zweiter Trainer: vor dem Kampf"), ("second_needs_two_pokemon", "zweiter Trainer: man hat nur ein Pokémon"),
@@ -187,6 +187,7 @@ const VALUES: &[(&str, &str)] = &[
     ("wasteland", "Ödland"), ("water", "Wasser"), ("water_1", "Wasser 1"), ("water_2", "Wasser 2"), ("water_3", "Wasser 3"),
     ("waterfall", "Wasserfall"), ("waza", "Attacke"), ("weak", "schwach"), ("west", "Westen"), ("whirlpool", "Strudel"), ("white", "weiß"),
     ("wild_zone", "Wildsektor"), ("wind", "Wind"), ("winter", "Winter"), ("wisp", "Irrlicht"), ("world", "offene Welt"), ("yellow", "gelb"),
+    ("yellow_flowers", "gelbe Blumen"),
 ];
 
 fn find(list: &[(&'static str, &'static str)], key: &str) -> Option<&'static str> {

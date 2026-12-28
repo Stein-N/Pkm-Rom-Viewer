@@ -11,8 +11,7 @@ const GRASS: [u32; 12] = [10, 10, 10, 10, 10, 10, 10, 10, 10, 5, 4, 1];
 const WATER: [u32; 5] = [50, 30, 15, 4, 1];
 const FEW: [u32; 3] = [60, 35, 5];
 
-/// Two flags and seven chances come before the places.
-const HEAD: usize = 14;
+
 
 /// Pokémon with its form in the upper bits, lowest and highest level
 fn slot(e: &[u8], chance: u32) -> Value {
@@ -36,13 +35,21 @@ const ORAS: [List; 8] = [
     ("old_rod", 5, &FEW), ("good_rod", 6, &FEW), ("super_rod", 7, &FEW),
 ];
 
+/// Flowers come in three colors, each with a list of its own.
+const XY: [List; 10] = [
+    ("grass", 0, &GRASS), ("yellow_flowers", 1, &GRASS), ("purple_flowers", 2, &GRASS), ("red_flowers", 3, &GRASS), ("rough_terrain", 4, &GRASS),
+    ("water", 5, &WATER), ("rock_smash", 6, &WATER), ("old_rod", 7, &FEW), ("good_rod", 8, &FEW), ("super_rod", 9, &FEW),
+];
+
 pub fn areas(d: &[u8], pair: Pair) -> Vec<Value> {
-    let lists: &[List] = match pair {
-        Pair::Oras => &ORAS,
+    // Lists, place of the chance of hordes, and where the lists start
+    let (lists, hordes, head): (&[List], usize, usize) = match pair {
+        Pair::Oras => (&ORAS, 8, 14),
+        Pair::XY => (&XY, 10, 16),
         _ => return Vec::new(),
     };
     let mut out = Vec::new();
-    let mut at = HEAD;
+    let mut at = head;
     let mut take = |chances: &[u32]| -> Vec<Value> {
         let list = chances.iter().enumerate().filter_map(|(i, c)| Some(slot(d.get(at + 4 * i..at + 4 * i + 4)?, *c))).filter(|s| !s["pokemon"].is_null()).collect();
         at += 4 * chances.len();
@@ -58,7 +65,7 @@ pub fn areas(d: &[u8], pair: Pair) -> Vec<Value> {
     for chance in FEW {
         let slots = take(&[100; 5]);
         if !slots.is_empty() {
-            out.push(json!({"method": "horde", "time": null, "rate": null, "rate_value": d.u8_at(8).unwrap_or(0), "chance": chance, "slots": slots}));
+            out.push(json!({"method": "horde", "time": null, "rate": null, "rate_value": d.u8_at(hordes).unwrap_or(0), "chance": chance, "slots": slots}));
         }
     }
     out
@@ -68,6 +75,20 @@ pub fn areas(d: &[u8], pair: Pair) -> Vec<Value> {
 mod tests {
     use super::*;
 
+    const HEAD: usize = 14;
+
+    #[test]
+    fn flowers_have_lists_of_their_own() {
+        let mut d = vec![0u8; 16 + 94 * 4];
+        (d[2], d[10]) = (3, 5);
+        for (at, pokemon) in [(24, 669u16 | 3 << 11), (60, 183), (79, 43)] {
+            let p = pokemon.to_le_bytes();
+            d[16 + 4 * at..20 + 4 * at].copy_from_slice(&[p[0], p[1], 12, 13]);
+        }
+        let a = areas(&d, Pair::XY);
+        assert_eq!(a.iter().map(|a| (a["method"].as_str().unwrap(), a["rate_value"].as_u64().unwrap())).collect::<Vec<_>>(), [("purple_flowers", 3), ("water", 0), ("horde", 5)]);
+        assert_eq!((&a[0]["slots"][0]["form"], &a[1]["slots"][0]["chance"], &a[2]["chance"]), (&json!(3), &json!(50), &json!(60)));
+    }
     #[test]
     fn lists_follow_each_other() {
         let mut d = vec![1, 0, 1, 9, 0, 50, 50, 50, 10, 0, 0, 0, 0, 0];

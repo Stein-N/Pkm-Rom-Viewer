@@ -1,10 +1,11 @@
 //! Values of Pokémon, moves, items, abilities, natures and types.
 
-use super::files::{Files, Pair, find_in, words};
+use super::files::{Files, Members, Pair, find_in, words};
 use super::texts::{SYSTEM, Texts};
 use crate::bytes::Bytes;
 use crate::cast::readable;
 use crate::gamedata::Dataset;
+use crate::n3ds::rom::package;
 use serde_json::{Map, Value, json};
 use std::collections::HashMap;
 
@@ -171,14 +172,14 @@ fn form_names(texts: &Texts, values: &[Vec<u8>], species: usize) -> Option<Vec<V
     Some(counts.iter().zip(list).map(|(n, usual)| std::iter::once(usual.clone()).chain(more.by_ref().take(n - 1)).collect()).collect())
 }
 
-pub fn read(files: &Files, texts: &Texts, out: &mut Dataset) -> Index {
+pub fn read(files: &Files, small: &[Members], texts: &Texts, out: &mut Dataset) -> Index {
     let index = Index::read(files, texts);
     types(files, &index, out);
     moves(files, texts, &index, out);
     abilities(texts, &index, out);
     natures(&index, out);
     items(files, texts, &index, out);
-    pokemon(files, texts, &index, out);
+    pokemon(files, small, texts, &index, out);
     index
 }
 
@@ -279,18 +280,23 @@ const POCKETS: [&str; 6] = ["items", "medicine", "machines", "berries", "key_ite
 /// What the program knows of berries that grow: by item how long they take,
 /// and how many there are at least and at most
 fn berries(files: &Files) -> HashMap<u32, [u8; 3]> {
-    const ROW: usize = 12;
+    // Length of a row, and where the time and both amounts are. X and Y also have
+    // the colors and what a berry can turn into.
+    const ROWS: [(usize, usize); 2] = [(12, 4), (28, 7)];
     let number = |d: &[u8], at: usize| d.u32_at(at).ok();
     let is_berry = |n: u32| files.items.get(n as usize).is_some_and(|d| d.len() >= 36 && d[8] & 31 < 18);
-    let row = |d: &[u8], at: usize| Some((number(d, at).filter(|n| is_berry(*n))?, [*d.get(at + 4)?, *d.get(at + 5)?, *d.get(at + 6)?])).filter(|r| (1..=r.1[2]).contains(&r.1[1]));
-    for (_, d) in &files.code {
-        for at in (0..d.len().saturating_sub(ROW)).step_by(4) {
-            let Some(first) = row(d, at) else { continue };
+    let row = |d: &[u8], at: usize, from: usize| {
+        let v = [*d.get(at + from)?, *d.get(at + from + 1)?, *d.get(at + from + 2)?];
+        Some((number(d, at).filter(|n| is_berry(*n))?, v)).filter(|r| r.1[0] > 0 && (1..=r.1[2]).contains(&r.1[1]))
+    };
+    for ((_, d), (size, from)) in files.code.iter().flat_map(|c| ROWS.map(|r| (c, r))) {
+        for at in (0..d.len().saturating_sub(size)).step_by(4) {
             // The first ones have numbers in a row.
-            if number(d, at + ROW) != Some(first.0 + 1) || number(d, at + 2 * ROW) != Some(first.0 + 2) {
+            let Some(first) = number(d, at).filter(|n| is_berry(*n)) else { continue };
+            if number(d, at + size) != Some(first + 1) || number(d, at + 2 * size) != Some(first + 2) {
                 continue;
             }
-            let list: HashMap<u32, [u8; 3]> = (0..).map_while(|k| row(d, at + ROW * k)).collect();
+            let list: HashMap<u32, [u8; 3]> = (0..).map_while(|k| row(d, at + size * k, from)).collect();
             if list.len() > 40 {
                 return list;
             }
@@ -460,7 +466,7 @@ impl Dex {
 }
 
 /// Numbers of the Pokémon in the Pokédexes of the region
-fn regional(files: &Files) -> Vec<(&'static str, HashMap<usize, usize>)> {
+fn regional(files: &Files, small: &[Members]) -> Vec<(&'static str, HashMap<usize, usize>)> {
     let list = |d: &[u8], count: usize| -> HashMap<usize, usize> { words(d, count).into_iter().enumerate().map(|(i, p)| (p as usize, i + 1)).collect() };
     match files.pair {
         // The starters and what one meets on the first routes; Deoxys is the last one.
@@ -470,17 +476,25 @@ fn regional(files: &Files) -> Vec<(&'static str, HashMap<usize, usize>)> {
             let at = find_in(d, &start)?.checked_sub(2 * 30)?;
             Some(vec![("hoenn", list(&d[at..], 211))])
         }).unwrap_or_default(),
+        // Two lists by Pokémon next to each other: the number, and which of the three it is in
+        Pair::XY => small.iter().flatten().find_map(|m| {
+            let (_, parts) = package(m)?;
+            let l: Vec<Vec<u16>> = parts.iter().map(|p| words(p, files.pair.last_pokemon() + 1)).collect();
+            let at = l.windows(2).position(|w| w[0].len() == w[1].len() && w[0].len() > 700 && w[0][0] == 0xFFFF && w[1][1..].iter().all(|v| *v < 4) && w[1].contains(&3))?;
+            let of = |which: u16| l[at].iter().zip(&l[at + 1]).enumerate().filter(|(i, e)| *i > 0 && *e.1 == which && *e.0 != 0xFFFF).map(|(i, e)| (i, *e.0 as usize)).collect();
+            Some(vec![("kalos_central", of(1)), ("kalos_coastal", of(2)), ("kalos_mountain", of(3))])
+        }).unwrap_or_default(),
         _ => Vec::new(),
     }
 }
 
-fn pokemon(files: &Files, texts: &Texts, index: &Index, out: &mut Dataset) {
+fn pokemon(files: &Files, small: &[Members], texts: &Texts, index: &Index, out: &mut Dataset) {
     let (pair, last) = (files.pair, files.pair.last_pokemon());
     if index.machines.is_empty() {
         out.notes.push("Die Liste der TMs und VMs wurde nicht gefunden.".into());
     }
     let dex = Dex::find(texts, last, index.files.get("pokemon").copied().unwrap_or(0));
-    let regions = regional(files);
+    let regions = regional(files, small);
     let bit = |d: &[u8], at: usize, i: usize| d.get(at + i / 8).is_some_and(|b| b >> (i % 8) & 1 != 0);
     let mut notes = Vec::new();
     // What the usual form and all others with own values have

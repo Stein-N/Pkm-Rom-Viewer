@@ -28,6 +28,8 @@ const TRAINERS: std::ops::Range<u16> = 3000..5000;
 const PARTNERS: std::ops::Range<u16> = 5000..7000;
 /// Items lying around
 const ITEMS: std::ops::Range<u16> = 7000..7999;
+/// The script for the hidden ones of X and Y
+const HIDDEN: u16 = 8000;
 /// The flag of a trainer who was beaten comes this much behind his number.
 const TRAINER_FLAGS: i64 = 1740;
 /// Bit of the numbers of songs
@@ -91,7 +93,11 @@ const NATIVES: &[(u32, &str, &[(usize, Kind)])] = &[
     (0xE878_AE2A, "open_point_shop", &[(0, Kind::PointShop)]),
     (0x1965_0F1E, "open_move_tutor", &[(2, Kind::TutorShop)]),
     (0xCEED_EC32, "get_trade", &[(0, Kind::Trade)]),
+    // The same in X and Y
+    (0x9DFD_20EA, "get_trade", &[(0, Kind::Trade)]),
     (0x74D7_8DAD, "run_script", &[(0, Kind::Script)]),
+    (0x2BA0_CB46, "set_script_argument", &[]),
+    (0x78E0_CF3A, "get_script_argument", &[]),
 ];
 
 /// Scripts with numbers from the first to the last are in one file.
@@ -192,6 +198,7 @@ pub struct Scripts {
     songs: Vec<Option<String>>,
     /// Item, quantity and flag of everything lying around
     items: Vec<[i64; 3]>,
+    hidden: Vec<[i64; 3]>,
 }
 
 fn int(e: &Expr) -> Option<i64> {
@@ -201,6 +208,25 @@ fn int(e: &Expr) -> Option<i64> {
 /// Number of an argument: "a3"
 fn argument(e: &Expr) -> Option<usize> {
     if let Expr::Name(n) = e { n.strip_prefix('a')?.parse::<usize>().ok()?.checked_sub(1) } else { None }
+}
+
+/// Functions that a script is given a number with, by which it gives a Pokémon
+const GIVE: &str = "native_1b0b8b06";
+const HAND: &str = "native_2ba0cb46";
+const HANDED: &str = "native_78e0cf3a";
+
+/// Values of one column of a table whose rows differ in length. The beginning of
+/// the table has the distance to each row: "*((*&132[v3] + &132[v3]) + 8)"
+fn column(data: &[i64], read: &str) -> Option<Vec<i64>> {
+    let (table, rest) = read.strip_prefix("*((*&")?.split_once('[')?;
+    let at = rest.rsplit_once(" + ")?.1.strip_suffix(')')?.parse::<usize>().ok()? / 4;
+    let first = table.parse::<usize>().ok()? / 4;
+    if !rest.contains(&format!("&{table}[")) {
+        return None;
+    }
+    let row = |i: usize| Some(first + i + usize::try_from(*data.get(first + i)?).ok()? / 4);
+    let count = row(0)?.checked_sub(first).filter(|n| (1..200).contains(n))?;
+    (0..count).map(|i| data.get(row(i)? + at).copied()).collect()
 }
 
 fn native(name: &str) -> Option<&'static (u32, &'static str, &'static [(usize, Kind)])> {
@@ -244,7 +270,7 @@ impl Scripts {
     pub fn new(sources: Vec<Source>, ranges: Vec<Range>, trainers: Vec<Option<String>>, songs: Vec<Option<String>>) -> Self {
         let native = |h: u32| format!("native_{h:08x}");
         let mut out = Self {
-            ranges, files: Vec::new(), nodes: Vec::new(), names: HashMap::new(), shared: HashMap::new(), users: BTreeMap::new(), trainers, songs, items: Vec::new(),
+            ranges, files: Vec::new(), nodes: Vec::new(), names: HashMap::new(), shared: HashMap::new(), users: BTreeMap::new(), trainers, songs, items: Vec::new(), hidden: Vec::new(),
         };
         let mut all = Vec::new();
         for s in sources {
@@ -282,7 +308,8 @@ impl Scripts {
             out.files.push(File { name: source.name, title: source.title, texts: source.texts, script, nodes, cases, entry, first: source.first });
         }
         out.find_kinds();
-        out.items = out.read_items();
+        out.items = out.read_items(ITEMS.start);
+        out.hidden = out.read_items(HIDDEN);
         out
     }
 
@@ -356,9 +383,9 @@ impl Scripts {
     }
 
     /// The script for items lying around looks them up in a list.
-    fn read_items(&self) -> Vec<[i64; 3]> {
+    fn read_items(&self, script: u16) -> Vec<[i64; 3]> {
         let read = || {
-            let r = self.ranges.iter().find(|r| r.first <= ITEMS.start && r.last >= ITEMS.start)?;
+            let r = self.ranges.iter().find(|r| r.first <= script && r.last >= script)?;
             let f = self.files.get(*self.shared.get(&r.file)?)?;
             let steps = self.nodes[*f.nodes.get(&f.entry)?].steps.as_ref().ok()?;
             // "*&36[v1 + 0]": the list starts at byte 36.
@@ -375,6 +402,11 @@ impl Scripts {
     pub fn item(&self, number: u16) -> Option<(u16, i64)> {
         let i = ITEMS.contains(&number).then(|| (number - ITEMS.start) as usize)?;
         self.items.get(i).filter(|e| e[0] > 0).map(|e| (e[0] as u16, e[1]))
+    }
+
+    /// Item and quantity of a hidden place by its number
+    pub fn hidden(&self, i: usize) -> Option<(u16, i64)> {
+        self.hidden.get(i).filter(|e| e[0] > 0).map(|e| (e[0] as u16, e[1]))
     }
 
     /// Trainer behind the number of a script
@@ -453,6 +485,38 @@ impl Scripts {
         self.files.iter().any(has).then_some(n)
     }
 
+    /// Numbers that the variable `of` may have: those a function gives it or
+    /// compares it with, and those from a table with rows in the data of its file.
+    /// 0 may only be there because every variable starts with it.
+    fn choices(&self, node: usize, of: &str) -> BTreeSet<i64> {
+        let n = &self.nodes[node];
+        let mut out = BTreeSet::new();
+        for s in n.steps.iter().flatten() {
+            match &s.action {
+                Action::Set { target, value } if matches!(&**target, Expr::Name(t) if t == of) => match int(value) {
+                    Some(v) => _ = out.insert(v),
+                    None => out.extend(column(&self.files[n.file].script.data, &value.show(&|w| w.to_owned(), &HashMap::new())).unwrap_or_default()),
+                },
+                Action::If { condition, .. } => {
+                    if let Expr::Binary("==", a, b) = &**condition && matches!(&**a, Expr::Name(t) if t == of) {
+                        out.extend(int(b));
+                    }
+                }
+                _ => {}
+            }
+        }
+        out.remove(&0);
+        out
+    }
+
+    /// Whether a shared script gives the Pokémon whose number it is handed
+    fn gives(&self, script: u16) -> bool {
+        let Some((file, function, _)) = self.place(script, 0).filter(|_| script >= SHARED) else { return false };
+        let steps = self.files[file].nodes.get(&function).and_then(|n| self.nodes[*n].steps.as_ref().ok());
+        let calls = |what: &str| steps.into_iter().flatten().any(|s| matches!(&s.action, Action::Call { function, .. } if matches!(&**function, Expr::Name(n) if n == what)));
+        calls(GIVE) && calls(HANDED)
+    }
+
     /// Id of a function that is no script itself
     fn function_id(&self, node: usize) -> String {
         let n = &self.nodes[node];
@@ -478,7 +542,7 @@ impl Scripts {
         };
         let mut unknown = 0;
         let mut list = Vec::new();
-        for s in steps {
+        for (nth, s) in steps.iter().enumerate() {
             let mut v = Map::new();
             if s.target {
                 v.insert("label".into(), json!(s.at.to_string()));
@@ -507,6 +571,35 @@ impl Scripts {
                     let elsewhere = Self::elsewhere(&kinds, arguments);
                     // Several arguments may be of the same kind, such as two texts to choose from.
                     let mut found: BTreeMap<&str, Vec<Value>> = BTreeMap::new();
+                    let mut several = |k: Kind, of: &E| {
+                        let Expr::Name(name) = &**of else { return };
+                        for c in self.choices(node, name) {
+                            if let Some((key, x)) = self.resolve(k, c, self.files[n.file].texts, texts, out) {
+                                found.entry(key).or_default().push(x);
+                            }
+                        }
+                    };
+                    for (i, k) in &kinds {
+                        if let Some(a) = arguments.get(*i).filter(|a| matches!(k, Kind::Gift | Kind::Battle) && int(a).is_none()) {
+                            several(*k, a);
+                        }
+                    }
+                    // The number for a script that gives a Pokémon is handed on right before.
+                    if word == "run_script" && arguments.first().and_then(|a| u16::try_from(int(a)?).ok()).is_some_and(|s| self.gives(s)) {
+                        let handed = steps[nth.saturating_sub(6)..nth].iter().rev().find_map(|s| match &s.action {
+                            Action::Call { function, arguments, .. } if matches!(&**function, Expr::Name(n) if n == HAND) && arguments.first().and_then(|a| int(a)) == Some(0) => arguments.get(1),
+                            _ => None,
+                        });
+                        match handed.map(|a| (a, int(a))) {
+                            Some((_, Some(i))) => {
+                                if let Some((key, x)) = self.resolve(Kind::Gift, i, self.files[n.file].texts, texts, out) {
+                                    found.entry(key).or_default().push(x);
+                                }
+                            }
+                            Some((a, None)) => several(Kind::Gift, a),
+                            None => {}
+                        }
+                    }
                     for (i, k) in kinds.into_iter().filter(|(_, k)| *k != Kind::Line || !elsewhere && n.common.is_none()) {
                         let Some(number) = arguments.get(i).and_then(|a| int(a)) else {
                             // The usual shop depends on the number of badges.
@@ -667,12 +760,20 @@ mod tests {
     }
 
     #[test]
+    fn tables_with_rows_have_columns() {
+        // Two rows of two cells from byte 8 on; each distance counts from its own place.
+        let data = [7, 7, 8, 12, 99, 5, 98, 6];
+        assert_eq!(column(&data, "*((*&8[v3] + &8[v3]) + 4)"), Some(vec![5, 6]));
+        assert_eq!((column(&data, "v3"), column(&data, "*((*&28[v3] + &28[v3]) + 4)")), (None, None));
+    }
+
+    #[test]
     fn arguments_get_their_kind_from_the_program() {
         let call = |f: &str, arguments| step(0, Action::Call { function: name(f), arguments, position: 0 });
         let node = |steps| Node { file: 0, start: 0, common: None, steps: Ok(steps), kinds: BTreeMap::new() };
         let flag = Rc::new(Expr::Binary("+", name("a2"), number(TRAINER_FLAGS)));
         let mut s = Scripts {
-            ranges: vec![], names: HashMap::new(), shared: HashMap::new(), users: BTreeMap::new(), trainers: vec![], songs: vec![], items: vec![],
+            ranges: vec![], names: HashMap::new(), shared: HashMap::new(), users: BTreeMap::new(), trainers: vec![], songs: vec![], items: vec![], hidden: vec![],
             files: vec![File { name: "0".into(), title: String::new(), texts: (1, 0), script: Script::default(), nodes: BTreeMap::from([(10, 0), (20, 1), (30, 2)]), cases: BTreeMap::new(), entry: 0, first: None }],
             nodes: vec![
                 node(vec![step(0, Action::Set { target: name("v1"), value: name("a3") }), call("native_9adf1616", vec![name("v1"), number(0)]), call("native_133daa6a", vec![flag])]),

@@ -48,14 +48,16 @@ fn add(out: &mut Dataset, id: String, index: &Index, species: usize, mut v: Valu
 
 /// Pokémon that people give away
 fn gifts(files: &Files, index: &Index, last: usize, out: &mut Dataset) {
+    // X and Y know no eggs and attacks here.
+    let (size, own) = if files.pair == super::files::Pair::XY { (24, 17) } else { (36, 22) };
     let small = |v: u8, max: u8| v <= max || v == 0xFF;
     // Species, form, level, shiny or not, ability, nature, item, gender, attack, values
     let fits = |e: &[u8]| {
         let item = e.i32_at(12).unwrap_or(0);
         (1..=last).contains(&(word(e, 0) as usize)) && word(e, 2) == 0 && e[4] < 30 && (1..=100).contains(&e[5]) && e[6] < 4 && small(e[7], 3)
-            && small(e[8], 24) && (-1..1000).contains(&item) && small(e[16], 2) && e[22..28].iter().all(|v| small(*v, 31))
+            && small(e[8], 24) && (-1..1000).contains(&item) && small(e[16], 2) && e[own..own + 6].iter().all(|v| small(*v, 31))
     };
-    let list = table(files, 36, 10, &fits);
+    let list = table(files, size, 10, &fits);
     if list.is_empty() {
         out.notes.push("Die Liste der Geschenke wurde nicht gefunden.".into());
     }
@@ -65,13 +67,13 @@ fn gifts(files: &Files, index: &Index, last: usize, out: &mut Dataset) {
         let v = json!({
             "kind": "gift", "pokemon": pokemon_id(species), "form": if form > 0 { json!(form) } else { Value::Null }, "level": e[5],
             // A level of 1 without anyone to give it is an egg.
-            "egg": if word(e, 18) == 60004 { json!(true) } else { Value::Null },
+            "egg": if size > 24 && word(e, 18) == 60004 { json!(true) } else { Value::Null },
             "ability": if e[7] <= 2 { index.ability(species, form, e[7] + 1) } else { Value::Null },
             "nature": if e[8] < 25 { json!(format!("nature/{}", e[8])) } else { Value::Null },
             "item": if item > 0 { item_id(item as u16) } else { Value::Null },
             "gender": (["", "male", "female"].get(e[16] as usize).filter(|g| !g.is_empty())),
-            "moves": if word(e, 20) > 0 { json!([move_id(word(e, 20))]) } else { Value::Null },
-            "iv": values(&e[22..28]),
+            "moves": if size > 24 && word(e, 20) > 0 { json!([move_id(word(e, 20))]) } else { Value::Null },
+            "iv": values(&e[own..own + 6]),
         });
         add(out, format!("gift/{i}"), index, species, v);
     }
@@ -79,9 +81,10 @@ fn gifts(files: &Files, index: &Index, last: usize, out: &mut Dataset) {
 
 /// Pokémon one fights at a fixed place
 fn battles(files: &Files, index: &Index, last: usize, out: &mut Dataset) {
+    let xy = files.pair == super::files::Pair::XY;
     let fits = |e: &[u8]| {
         (1..=last).contains(&(word(e, 0) as usize)) && e[2] < 30 && (1..=100).contains(&e[3]) && (word(e, 4) == NONE || (1..900).contains(&word(e, 4)))
-            && e[7] < 8 && e[8] == e[9] && e[8] > 0 && e[11] == 0
+            && e[7] < 8 && e[8] == e[9] && e[11] == 0 && if xy { matches!(e[6] & 0x7F, 2 | 0x12) } else { e[8] > 0 }
     };
     let list = table(files, 12, 10, &fits);
     if list.is_empty() {
@@ -101,23 +104,29 @@ fn battles(files: &Files, index: &Index, last: usize, out: &mut Dataset) {
 fn trades(files: &Files, texts: &Texts, index: &Index, last: usize, out: &mut Dataset) {
     let species = |v: u16| (1..=last).contains(&(v as usize));
     let fits = |e: &[u8]| {
-        species(word(e, 0)) && species(word(e, 32)) && (1..=100).contains(&e[4]) && e[5..11].iter().all(|v| *v <= 32) && e[11] < 4 && e[12] < 25 && e[13] < 3
+        // Some take any Pokémon.
+        species(word(e, 0)) && (word(e, 32) == 0 || species(word(e, 32))) && (1..=100).contains(&e[4]) && e[5..11].iter().all(|v| *v <= 32) && e[11] < 4 && e[12] < 25 && e[13] < 3
             && word(e, 2) < 100 && e[25..32].iter().all(|v| *v == 0xFF)
     };
     let list = table(files, 36, 3, &fits);
     if list.is_empty() {
         out.notes.push("Die Liste der Tausche wurde nicht gefunden.".into());
     }
-    // Nicknames and the names of their trainers are lines of the same file.
+    // Nicknames and the names of their trainers are lines of the same file. Whoever
+    // has the same number has the same name.
+    let same = |l: &[String]| list.iter().all(|a| list.iter().all(|b| word(a, 14) != word(b, 14) || l.get(a[18] as usize) == l.get(b[18] as usize)));
     let numbers: Vec<usize> = list.iter().flat_map(|e| [word(e, 2) as usize, e[18] as usize]).collect();
     let name = |l: &[String], n: usize| l.get(n).is_some_and(|t| readable(t) && t.chars().count() <= 12);
     let first = numbers.iter().min().copied().unwrap_or(0);
-    let file = texts.find(|l| !numbers.is_empty() && numbers.iter().all(|n| name(l, *n)) && l.len() < 120 && first > 0 && !name(l, first - 1));
+    let last = numbers.iter().max().copied().unwrap_or(0);
+    // They stand between other texts, or the file has nothing else.
+    let edges = |l: &[String]| if first > 0 { !name(l, first - 1) } else { l.len() == last + 1 };
+    let file = texts.find(|l| !numbers.is_empty() && numbers.iter().all(|n| name(l, *n)) && l.len() < 120 && edges(l) && same(l));
     for (i, e) in list.into_iter().enumerate() {
         let own = word(e, 0) as usize;
         let line = |n: usize| file.and_then(|f| texts.get((SYSTEM, f, n))).map_or(Value::Null, |t| json!(t));
         let v = json!({
-            "kind": "trade", "pokemon": pokemon_id(own), "level": e[4], "wants": pokemon_id(word(e, 32) as usize), "nickname": line(word(e, 2) as usize),
+            "kind": "trade", "pokemon": pokemon_id(own), "level": e[4], "wants": Some(word(e, 32)).filter(|w| *w > 0).map(|w| pokemon_id(w as usize)), "nickname": line(word(e, 2) as usize),
             "original_trainer": line(e[18] as usize), "trainer_id": e.u16_at(14).unwrap_or(0), "ability": index.ability(own, 0, e[11] + 1),
             "nature": format!("nature/{}", e[12]), "gender": (["male", "female"].get(e[13] as usize)), "item": item_id(word(e, 22)), "iv": values(&e[5..11]),
         });
@@ -133,8 +142,10 @@ fn shops(files: &Files, out: &mut Dataset) {
     const LOADED_AT: usize = 0x10_0000;
     const USUAL: usize = 9;
     let d = files.part("code");
-    let start: Vec<u8> = [4u16, 17, 18, 4, 3, 17].iter().flat_map(|v| v.to_le_bytes()).collect();
-    let found = super::files::find_in(d, &start).and_then(|at| {
+    // What the first shops sell without a badge, then with one. X and Y have no
+    // Antidote at first.
+    let starts = [&[4u16, 17, 18, 4, 3, 17][..], &[4, 17, 4, 3, 17]].map(|l| l.iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<u8>>());
+    let found = starts.iter().find_map(|s| super::files::find_in(d, s)).and_then(|at| {
         let place = ((at + LOADED_AT) as u32).to_le_bytes();
         Some((at, super::files::find_in(d, &place)?))
     });
@@ -175,6 +186,10 @@ fn shops(files: &Files, out: &mut Dataset) {
     }
     for (n, p) in usual.iter().skip(plain.len()).take(4).enumerate() {
         let offers: Vec<Value> = priced(*p).into_iter().filter(|e| out.get(&format!("move/{}", e.0)).is_some()).map(|(m, price)| json!({"move": move_id(m), "price": price})).collect();
+        // Other games have other things in their place.
+        if offers.is_empty() {
+            continue;
+        }
         out.add("shops", format!("shop/tutor.{n}"), format!("Attacken-Lehrer {}", n + 1), json!({"currency": "battle_points", "offers": offers}));
     }
 }
@@ -207,7 +222,8 @@ pub fn places(out: &mut Dataset) {
         while let Some(v) = open.pop() {
             for c in v["commands"].as_array().into_iter().flatten() {
                 for key in ["shop", "gift"] {
-                    if let Some(id) = c[key].as_str() {
+                    let several = c[key].as_array().into_iter().flatten();
+                    for id in several.chain([&c[key]]).filter_map(|x| x.as_str()) {
                         let l = found.entry(id.to_owned()).or_default();
                         users.iter().for_each(|u| if !l.contains(u) { l.push(u.clone()) });
                     }
