@@ -522,7 +522,7 @@ fn events(files: &Files, dir: &Path, audio: &wwise::Banks, species: usize) -> Ha
 
 /// Names of places by their labels
 fn romfs_names(root: &Path) -> HashMap<String, String> {
-    let get = |ext: &str| std::fs::read(root.join(format!("bin/message/German/script/place_name.{ext}"))).ok();
+    let get = |ext: &str| ["script", "common"].iter().find_map(|d| std::fs::read(root.join(format!("bin/message/German/{d}/place_name.{ext}"))).ok());
     let labels = get("tbl").and_then(|d| crate::text::labels(&d).ok()).unwrap_or_default();
     let lines = get("dat").and_then(|d| crate::text::lines(&d).ok()).unwrap_or_default();
     labels.into_iter().zip(lines).filter(|(_, l)| crate::cast::readable(l)).collect()
@@ -573,7 +573,7 @@ impl Source for GfpakSource {
     }
 
     fn has_data(&self) -> bool {
-        self.files.contains("bin/pml/personal/personal_total.bin")
+        ["bin/pml/personal/personal_total.bin", "bin/pokelib/personal/personal_total.bin"].iter().any(|p| self.files.contains(p))
     }
 
     fn data(&self) -> Option<Arc<Dataset>> {

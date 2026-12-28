@@ -53,48 +53,48 @@ pub fn hash(t: &Table, i: usize) -> u64 {
 }
 
 /// Whole numbers of any size, as far as the next field or four bytes
-fn small(t: &Table, i: usize) -> i64 {
+pub(super) fn small(t: &Table, i: usize) -> i64 {
     i64::from(t.u8(i, 0))
 }
 
-fn short(t: &Table, i: usize) -> i64 {
+pub(super) fn short(t: &Table, i: usize) -> i64 {
     t.field(i).and_then(|p| t.buf.u16_at(p).ok()).unwrap_or(0).into()
 }
 
-fn rows(d: &[u8], column: usize) -> Vec<Table<'_>> {
+pub(super) fn rows(d: &[u8], column: usize) -> Vec<Table<'_>> {
     flat::root(d).map(|r| r.vec(column).tables().collect()).unwrap_or_default()
 }
 
-pub struct Reader<'a> {
-    files: &'a Files,
+pub(super) struct Reader<'a> {
+    pub files: &'a Files,
     /// All names the game has for objects, areas, flags and variables
-    names: HashMap<u64, String>,
-    items: HashMap<u64, i64>,
-    index: Index,
+    pub names: HashMap<u64, String>,
+    pub items: HashMap<u64, i64>,
+    pub index: Index,
 }
 
 /// Position in meters, turn and name of an object, and the flag that hides it
-struct Spot {
-    values: Map<String, Value>,
-    name: String,
-    script: u64,
+pub(super) struct Spot {
+    pub values: Map<String, Value>,
+    pub name: String,
+    pub script: u64,
 }
 
 impl Reader<'_> {
-    fn file(&self, path: &str) -> Vec<u8> {
+    pub fn file(&self, path: &str) -> Vec<u8> {
         self.files.read(path).unwrap_or_default()
     }
 
     /// A file of an archive by its name, whatever folder it is in
-    fn packed(&self, archive: &str, name: &str) -> Vec<u8> {
+    pub fn packed(&self, archive: &str, name: &str) -> Vec<u8> {
         self.files.pak(archive).and_then(|p| p.get()).and_then(|g| g.read(g.find_name(name)?).ok()).unwrap_or_default()
     }
 
-    fn name(&self, h: u64) -> Option<&str> {
+    pub fn name(&self, h: u64) -> Option<&str> {
         self.names.get(&h).map(String::as_str)
     }
 
-    fn spot(&self, t: &Table) -> Option<Spot> {
+    pub fn spot(&self, t: &Table) -> Option<Spot> {
         let round = |v: f32| (f64::from(v) * 100.0).round() / 100.0;
         let [x, y, z] = [0, 1, 2].map(|i| round(t.f32(i, 0.0) / 100.0));
         let name = self.name(hash(t, 9)).unwrap_or_default().to_owned();
@@ -109,7 +109,7 @@ impl Reader<'_> {
         (!(x == 0.0 && z == 0.0)).then_some(Spot { values, name, script: hash(t, 11) })
     }
 
-    fn item(&self, h: u64) -> Value {
+    pub fn item(&self, h: u64) -> Value {
         self.items.get(&h).map_or(Value::Null, |i| item_id(*i))
     }
 }
@@ -122,7 +122,7 @@ pub fn unwrapped<'a>(t: Table<'a>, is_deep: bool) -> Option<(Table<'a>, Table<'a
 }
 
 /// Whole numbers of a list
-fn numbers(t: &Table, i: usize) -> Vec<u32> {
+pub(super) fn numbers(t: &Table, i: usize) -> Vec<u32> {
     let v = t.vec(i);
     (0..v.len).map(|k| v.u32(k)).collect()
 }
@@ -150,7 +150,7 @@ fn items(r: &Reader, texts: &Texts, pictures: &Pictures, machines: &BTreeMap<usi
 
 /// Machines by their number, TRs behind the TMs: item and move. The items
 /// have the description of the move they teach.
-fn machines(texts: &Texts) -> BTreeMap<usize, (usize, i64)> {
+pub(super) fn machines(texts: &Texts) -> BTreeMap<usize, (usize, i64)> {
     let (names, described, moves) = (texts.lines("common/itemname"), texts.lines("common/iteminfo"), texts.lines("common/wazainfo"));
     let mut by: HashMap<&str, Option<i64>> = HashMap::new();
     for (i, m) in moves.iter().enumerate().skip(1) {
@@ -484,15 +484,14 @@ fn raids(r: &Reader, texts: &Texts, out: &mut Dataset) {
     }
 }
 
-fn shops(r: &Reader, texts: &Texts, out: &mut Dataset) {
-    let data = r.file("bin/appli/shop/bin/shop_data.bin");
+pub(super) fn shops(data: &[u8], r: &Reader, texts: &Texts, out: &mut Dataset) {
     let ids = |t: &Table| numbers(t, 0);
     let mut list: Vec<(u64, Vec<(u32, Value)>)> = Vec::new();
-    for t in rows(&data, 0) {
+    for t in rows(data, 0) {
         list.push((hash(&t, 0), t.table(1).map(|i| ids(&i)).unwrap_or_default().into_iter().map(|i| (i, Value::Null)).collect()));
     }
     // Others offer more with every badge.
-    for t in rows(&data, 1) {
+    for t in rows(data, 1) {
         let mut offers: Vec<(u32, Value)> = Vec::new();
         for (badges, i) in t.vec(1).tables().enumerate() {
             for item in ids(&i) {
@@ -542,7 +541,7 @@ fn gifts(r: &Reader, out: &mut Dataset) {
     }
 }
 
-fn add(out: &mut Dataset, id: String, v: Value) {
+pub(super) fn add(out: &mut Dataset, id: String, v: Value) {
     let name = v["pokemon"].as_str().and_then(|p| out.get(p)).map(|p| p.name.clone());
     if let Some(name) = name {
         out.add("gifts", id, name, v);
@@ -571,10 +570,7 @@ fn places(r: &Reader, scripts: &HashMap<u64, String>, trainers: &HashMap<u64, St
             let Some(head) = zone.table(0) else { continue };
             let Some(name) = r.name(hash(&head, 1)).filter(|n| !n.is_empty()).map(str::to_owned) else { continue };
             let id = format!("map/{name}");
-            let mut v = json!({
-                "unit": "meters", "inner_name": name, "area": area, "environment": if name.starts_with("z_wr") || name.starts_with("z_r") { "world" } else { "room" },
-                "people": [], "warps": [], "signs": [], "triggers": [], "items": [], "hidden_items": [], "pokemon": [], "raid_dens": [], "fly_points": [],
-            });
+            let mut v = zone_record(&name, &area, areas.iter().any(|a| a.name == area && !a.is_room()));
             if let Some(m) = head.str(5) {
                 v["music_name"] = json!(m);
             }
@@ -700,6 +696,13 @@ fn places(r: &Reader, scripts: &HashMap<u64, String>, trainers: &HashMap<u64, St
             }
         }
     }
+    finish(r.files, maps, areas, out);
+    users
+}
+
+/// What the places of all these games have in common: areas for several
+/// zones, their ground, and whether the maps that are named exist
+pub(super) fn finish(files: &Files, mut maps: BTreeMap<String, (String, Value)>, areas: &[Area], out: &mut Dataset) {
     // Areas are as large as their zones together and are called like them.
     let mut whole: BTreeMap<String, (Vec<String>, Value)> = BTreeMap::new();
     for (zone, (name, v)) in &mut maps {
@@ -729,7 +732,7 @@ fn places(r: &Reader, scripts: &HashMap<u64, String>, trainers: &HashMap<u64, St
     // Shapes one stands on or bumps into, by their material
     let shapes: Vec<(Option<String>, Vec<Value>)> = areas.par_iter().map(|a| {
         let round = |v: Vec3| v.to_array().map(|x| (f64::from(x) * 100.0).round() / 100.0);
-        let list = a.shapes(r.files).into_iter().flat_map(|(file, l)| {
+        let list = a.shapes(files).into_iter().flat_map(|(file, l)| {
             let kind = if file.ends_with("_wall.gfbcol") { "wall" } else { "floor" };
             l.into_iter().filter_map(move |s| {
                 let (lo, hi) = s.triangles.iter().flatten().fold((Vec3::MAX, Vec3::MIN), |b, p| (b.0.min(*p), b.1.max(*p)));
@@ -773,7 +776,14 @@ fn places(r: &Reader, scripts: &HashMap<u64, String>, trainers: &HashMap<u64, St
         }
         out.add("maps", format!("map/{id}"), name, v);
     }
-    users
+}
+
+/// An empty record for a zone
+pub(super) fn zone_record(name: &str, area: &str, is_open: bool) -> Value {
+    json!({
+        "unit": "meters", "inner_name": name, "area": area, "environment": if is_open { "world" } else { "room" },
+        "people": [], "warps": [], "signs": [], "triggers": [], "items": [], "hidden_items": [], "pokemon": [], "raid_dens": [], "fly_points": [],
+    })
 }
 
 pub(super) fn read(files: &Files, game: &Path, areas: &[Area], pictures: &Pictures, icon: &dyn Fn(usize, usize) -> Option<String>, texts: &mut Texts, out: &mut Dataset) {
@@ -787,11 +797,9 @@ pub(super) fn read(files: &Files, game: &Path, areas: &[Area], pictures: &Pictur
         names.extend(hashed(&get(&format!("bin/flagwork/{kind}.tbl"))));
     }
     names.remove(&NOTHING);
-    let numbers = get("bin/pml/item/item_hash_to_index.dat");
-    let item = |i: usize| Some((numbers.u64_at(4 + 16 * i).ok()?, i64::from(numbers.u32_at(12 + 16 * i).ok()?)));
     let mut index = Index::default();
     index.stones = (1..3000).map(|i| (i, i)).collect();
-    let r = Reader { files, names, items: (0..(numbers.u32_at(0).unwrap_or(0) as usize).min(10_000)).filter_map(item).collect(), index };
+    let r = Reader { files, names, items: item_numbers(&get("bin/pml/item/item_hash_to_index.dat")), index };
     let machines = machines(texts);
     items(&r, texts, pictures, &machines, out);
     tables::types(texts, program::chart_of(game).as_ref(), out);
@@ -800,12 +808,33 @@ pub(super) fn read(files: &Files, game: &Path, areas: &[Area], pictures: &Pictur
     tables::natures(texts, out);
     pokemon(&r, texts, icon, &machines, out);
     let by = trainers(&r, texts, out);
-    // Scripts: their file and the texts they show
-    let list = get("bin/script/param/script_id/script_id_record.bin");
-    let stem = |p: &str| p.rsplit('/').next().unwrap_or(p).split('.').next().unwrap_or_default().to_owned();
-    let mut known: HashMap<u64, String> = HashMap::new();
-    let mut said: HashMap<String, String> = HashMap::new();
-    for t in rows(&list, 0) {
+    let (known, said) = script_files(&get("bin/script/param/script_id/script_id_record.bin"));
+    let users = places(&r, &known, &by, areas, texts, out);
+    encounters(&r, out);
+    raids(&r, texts, out);
+    shops(&r.file("bin/appli/shop/bin/shop_data.bin"), &r, texts, out);
+    gifts(&r, out);
+    let mut sources: Vec<Source> = files.loose().filter(|p| p.starts_with("bin/script/amx/") && p.ends_with(".amx")).map(|p| Source { name: stem(p), data: get(p), texts: said.get(&stem(p)).cloned() }).collect();
+    sources.sort_by(|a, b| a.name.cmp(&b.name));
+    let words = words(&r, &known, &by, texts);
+    pawn_scripts::read(&sources, &|n| words.get(&(n as u64)).cloned(), &users, texts, out);
+}
+
+/// Numbers of items by their checksums
+pub(super) fn item_numbers(d: &[u8]) -> HashMap<u64, i64> {
+    let count = (d.u32_at(0).unwrap_or(0) as usize).min(10_000);
+    (0..count).filter_map(|i| Some((d.u64_at(4 + 16 * i).ok()?, i64::from(d.u32_at(12 + 16 * i).ok()?)))).collect()
+}
+
+/// Name of a file without folder and ending
+pub(super) fn stem(p: &str) -> String {
+    p.rsplit('/').next().unwrap_or(p).split('.').next().unwrap_or_default().to_owned()
+}
+
+/// Files of the scripts by their checksums, and the texts of a file
+pub(super) fn script_files(list: &[u8]) -> (HashMap<u64, String>, HashMap<String, String>) {
+    let (mut known, mut said) = (HashMap::new(), HashMap::new());
+    for t in rows(list, 0) {
         if let Some(f) = t.str(1).map(stem) {
             known.insert(hash(&t, 0), f.clone());
             if let Some(x) = t.str(2) {
@@ -813,16 +842,16 @@ pub(super) fn read(files: &Files, game: &Path, areas: &[Area], pictures: &Pictur
             }
         }
     }
-    let users = places(&r, &known, &by, areas, texts, out);
-    encounters(&r, out);
-    raids(&r, texts, out);
-    shops(&r, texts, out);
-    gifts(&r, out);
-    let mut sources: Vec<Source> = files.loose().filter(|p| p.starts_with("bin/script/amx/") && p.ends_with(".amx")).map(|p| Source { name: stem(p), data: get(p), texts: said.get(&stem(p)).cloned() }).collect();
-    sources.sort_by(|a, b| a.name.cmp(&b.name));
-    let labels: HashMap<u64, String> = texts.labels();
-    let word = |n: i64| r.names.get(&(n as u64)).or_else(|| known.get(&(n as u64))).or_else(|| labels.get(&(n as u64))).cloned().or_else(|| by.get(&(n as u64)).map(|t| t.trim_start_matches("trainer/").to_owned()));
-    pawn_scripts::read(&sources, &word, &users, texts, out);
+    (known, said)
+}
+
+/// Words for the checksums in scripts
+pub(super) fn words(r: &Reader, known: &HashMap<u64, String>, trainers: &HashMap<u64, String>, texts: &Texts) -> HashMap<u64, String> {
+    let mut out: HashMap<u64, String> = trainers.iter().map(|(h, t)| (*h, t.trim_start_matches("trainer/").to_owned())).collect();
+    out.extend(texts.labels());
+    out.extend(known.iter().map(|(h, s)| (*h, s.clone())));
+    out.extend(r.names.iter().map(|(h, s)| (*h, s.clone())));
+    out
 }
 
 #[cfg(test)]

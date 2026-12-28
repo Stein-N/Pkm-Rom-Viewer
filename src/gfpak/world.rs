@@ -14,7 +14,38 @@ use rayon::prelude::*;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 const MODELS: &str = "bin/field/model/";
-const PLACES: &str = "bin/archive/field/resident/placement.gfpak";
+/// Where the things of a game are, and in which columns
+struct Layout {
+    places: &'static str,
+    /// Tables of names outside the archive
+    names: &'static [&'static str],
+    label: usize,
+    /// Objects with a model
+    objects: usize,
+    /// Lists that say how far a zone goes, and whether their objects are deep
+    lists: &'static [(usize, bool)],
+}
+
+const GALAR: Layout = Layout {
+    places: "bin/archive/field/resident/placement.gfpak",
+    names: &[],
+    label: 7,
+    objects: 1,
+    lists: &[(3, false), (6, false), (7, false), (8, true), (11, false), (13, false), (16, true), (19, false), (20, false)],
+};
+const KANTO: Layout = Layout {
+    places: "bin/archive/field/placement.gfpak",
+    names: &["bin/field/param/placement/table/AreaNameHashTable.tbl", "bin/field/param/placement/table/ZoneNameHashTable.tbl"],
+    label: 9,
+    objects: 2,
+    lists: &[(1, false), (4, false), (5, false), (13, false), (14, false), (15, true), (17, false)],
+};
+
+impl Layout {
+    fn of(files: &Files) -> &'static Self {
+        if files.pak(KANTO.places).is_some() { &KANTO } else { &GALAR }
+    }
+}
 const PLANTS: &str = "bin/archive/field/resident/instance_obj.gfpak";
 /// Larger pictures take much room and are only seen from afar.
 const PICTURE: u32 = 1024;
@@ -45,7 +76,10 @@ impl Area {
 
     /// Rooms have a part for the building and one for the room in their name.
     pub fn is_room(&self) -> bool {
-        !self.is_battle() && self.name.matches('_').count() >= 2
+        // "t011r04" in Kanto, where "area04", "safari" and "r004d01" for caves are others
+        let digits = self.name.get(1..4).is_some_and(|n| n.bytes().all(|b| b.is_ascii_digit()));
+        let kanto = digits && self.name.len() > 4 && self.name.as_bytes()[4] != b'd';
+        !self.is_battle() && (self.name.matches('_').count() >= 2 || kanto)
     }
 
     /// Record in the data: the only zone, or one for all of them together
@@ -60,28 +94,31 @@ impl Area {
 
 /// Files with placements, without the tables of names between them
 fn placements(files: &Files) -> (Vec<Vec<u8>>, HashMap<u64, String>) {
-    let Some(pak) = files.pak(PLACES).and_then(|p| p.get()) else { return Default::default() };
+    let layout = Layout::of(files);
+    let Some(pak) = files.pak(layout.places).and_then(|p| p.get()) else { return Default::default() };
     let all: Vec<Vec<u8>> = (0..pak.entries.len()).into_par_iter().filter_map(|i| pak.read(i).ok()).collect();
     let (tables, rest): (Vec<_>, Vec<_>) = all.into_iter().partition(|d| d.starts_with(b"AHTB"));
-    (rest, tables.iter().flat_map(|d| galar::hashed(d)).collect())
+    let more: Vec<Vec<u8>> = layout.names.iter().filter_map(|p| files.read(p).ok()).collect();
+    (rest, tables.iter().chain(&more).flat_map(|d| galar::hashed(d)).collect())
 }
 
-fn zone(z: &Table, names: &HashMap<u64, String>) -> Option<Zone> {
+fn zone(z: &Table, layout: &Layout, names: &HashMap<u64, String>) -> Option<Zone> {
     let head = z.table(0)?;
-    // Doors, items, people and the like
-    let lists = [(3, false), (6, false), (7, false), (8, true), (11, false), (13, false), (16, true), (19, false), (20, false)];
-    let points = lists.iter().flat_map(|(i, deep)| z.vec(*i).tables().filter_map(|t| galar::unwrapped(t, *deep)).map(|t| t.1).collect::<Vec<_>>());
+    let points = layout.lists.iter().flat_map(|(i, deep)| z.vec(*i).tables().filter_map(|t| galar::unwrapped(t, *deep)).map(|t| t.1).collect::<Vec<_>>());
     let points = points.map(|t| Vec3::new(t.f32(0, 0.0), t.f32(1, 0.0), t.f32(2, 0.0)) * METER).filter(|p| p.x != 0.0 || p.z != 0.0).collect();
-    Some(Zone { name: names.get(&galar::hash(&head, 1))?.clone(), label: galar::hash(&head, 7), points })
+    Some(Zone { name: names.get(&galar::hash(&head, 1))?.clone(), label: galar::hash(&head, layout.label), points })
 }
 
 /// Areas with ground of their own
 pub fn areas(files: &Files) -> Vec<Area> {
     let (data, names) = placements(files);
+    let layout = Layout::of(files);
+    // The archive of Galar also has settings, which name no area.
+    let is_area = |n: &str| layout.objects == KANTO.objects || n.starts_with("a_");
     let mut zones: BTreeMap<&str, Vec<Zone>> = BTreeMap::new();
     for root in data.iter().filter_map(|d| flat::root(d).ok()) {
-        if let Some(a) = names.get(&galar::hash(&root, 1)).filter(|n| n.starts_with("a_")) {
-            zones.entry(a).or_default().extend(root.vec(0).tables().filter_map(|z| zone(&z, &names)));
+        if let Some(a) = names.get(&galar::hash(&root, 1)).filter(|n| is_area(n)) {
+            zones.entry(a).or_default().extend(root.vec(0).tables().filter_map(|z| zone(&z, layout, &names)));
         }
     }
     let mut folders: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
@@ -90,16 +127,20 @@ pub fn areas(files: &Files) -> Vec<Area> {
             folders.entry(folder).or_default().push(p);
         }
     }
-    let known: BTreeSet<&str> = names.values().map(String::as_str).filter(|n| n.starts_with("a_")).chain(folders.keys().copied()).collect();
+    let known: BTreeSet<&str> = names.values().map(String::as_str).filter(|n| n.starts_with("a_")).chain(zones.keys().copied()).chain(folders.keys().copied()).collect();
     let mut out = Vec::new();
     for name in known {
         // The settings list the parts of an area, which may be those of another folder.
-        let list = files.read(&format!("bin/field/param/terrain/{name}.bin")).unwrap_or_default();
-        let rows: Vec<Table> = flat::root(&list).map(|r| r.vec(0).tables().filter_map(|t| t.table(0)).collect()).unwrap_or_default();
+        // Galar has a file for each, with every part in a table of its own.
+        let (list, [model, wall, floor]) = match files.read(&format!("bin/field/param/terrain/{name}.bin")) {
+            Ok(d) => (d, [0, 4, 5]),
+            Err(_) => (files.read(&format!("bin/field/param/terrain/{name}/terrain_data.bin")).unwrap_or_default(), [6, 8, 9]),
+        };
+        let rows = flat::root(&list).map(|r| r.vec(0).tables().filter_map(|t| if model == 0 { t.table(0) } else { Some(t) }).collect::<Vec<Table>>()).unwrap_or_default();
         let text = |t: &Table, i: usize| t.str(i).filter(|p| !p.is_empty()).map(str::to_owned);
-        let models = rows.iter().filter_map(|t| text(t, 0)).chain(folders.get(name).into_iter().flatten().map(|p| (*p).to_owned()));
+        let models = rows.iter().filter_map(|t| text(t, model)).chain(folders.get(name).into_iter().flatten().map(|p| (*p).to_owned()));
         let models: BTreeSet<String> = models.filter(|p| is_wanted(p) && files.contains(p)).collect();
-        let shapes: BTreeSet<String> = rows.iter().flat_map(|t| [text(t, 4), text(t, 5)]).flatten().filter(|p| files.contains(p)).collect();
+        let shapes: BTreeSet<String> = rows.iter().flat_map(|t| [text(t, wall), text(t, floor)]).flatten().filter(|p| files.contains(p)).collect();
         if models.iter().any(|m| m.ends_with(".gfbmdl")) {
             out.push(Area { name: name.to_owned(), models: models.into_iter().collect(), shapes: shapes.into_iter().collect(), zones: zones.remove(name).unwrap_or_default() });
         }
@@ -209,10 +250,11 @@ fn plants(d: &[u8]) -> Vec<(String, Mat4)> {
 /// Objects of the zones with a model of their own
 fn objects(files: &Files, area: &str) -> Vec<(String, Mat4)> {
     let mut out = Vec::new();
+    let column = Layout::of(files).objects;
     let wanted = hash_path(area);
     let data = placements(files).0;
     for root in data.iter().filter_map(|d| flat::root(d).ok()).filter(|r| galar::hash(r, 1) == wanted) {
-        for t in root.vec(0).tables().flat_map(|z| z.vec(1).tables().collect::<Vec<_>>()) {
+        for t in root.vec(0).tables().flat_map(|z| z.vec(column).tables().collect::<Vec<_>>()) {
             let Some((o, at)) = t.table(0).and_then(|o| Some((o, o.table(0)?))) else { continue };
             let Some(model) = o.str(1).filter(|m| m.ends_with(".gfbmdl")) else { continue };
             let v = |i: usize, usual: f32| Vec3::new(at.f32(i, usual), at.f32(i + 1, usual), at.f32(i + 2, usual));
