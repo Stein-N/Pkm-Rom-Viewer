@@ -2,7 +2,7 @@
 //! signs, triggers, and where one can walk at which height.
 
 use super::files::{Files, Members, Pair};
-use super::layout::{BLOCK, Frame, Grid, Ground, SIDE, UNIT, Zone};
+use super::layout::{BLOCK, Frame, Grid, Ground, OnRail, Rails, SIDE, Spot, UNIT, Zone};
 use super::scripts::Scripts;
 use super::tables::{Index, item_id};
 use super::texts::{SYSTEM, Texts};
@@ -205,8 +205,34 @@ struct Way {
     y: i64,
 }
 
+/// Field of a place on a line, counted from the corner of the map, and its height
+fn field_of(s: &Spot, f: Frame) -> (i64, i64, f32) {
+    let field = |v: f32, from: usize| (v / UNIT).floor() as i64 - (from * BLOCK) as i64;
+    (field(s.at[0], f.x), field(s.at[2], f.y), s.at[1] / UNIT)
+}
+
 impl Way {
-    fn parse(e: &[u8], f: Frame) -> Option<(Self, f32, usize, usize)> {
+    fn parse(e: &[u8], f: Frame, rails: Option<&Rails>) -> Option<(Self, f32, usize, usize)> {
+        if let (Some(on), Some(rails)) = (OnRail::parse(e, 6, 8, false), rails) {
+            let s = rails.spot(on)?;
+            let (x, y, height) = field_of(&s, f);
+            let toward = match e[4] {
+                0 => Some(s.down),
+                1 => Some(s.down.map(|v| -v)),
+                2 => Some(s.right),
+                3 => Some(s.right.map(|v| -v)),
+                _ => None,
+            };
+            let open = toward.filter(|_| e[5] == 5).map(|[x, z]| match (x.abs() > z.abs(), x > 0.0, z > 0.0) {
+                (true, true, _) => "east",
+                (true, false, _) => "west",
+                (_, _, true) => "south",
+                _ => "north",
+            });
+            // The size is given along the line and to its side.
+            let size = |at: usize| e.i16_at(at).map(|n| n.unsigned_abs().max(1) as usize).ok();
+            return Some((Self { zone: e.u16_at(0).ok()? as usize, index: e.u16_at(2).ok()? as usize, open, x, y }, height, size(16)?, size(18)?));
+        }
         let (width, depth) = (e.u16_at(14).ok()? as usize, e.u16_at(16).ok()? as usize);
         // The middle in world units
         let corner = |at: usize, size: usize| Some((e.i16_at(at).ok()? as f32 / UNIT - size as f32 / 2.0).round() as i64);
@@ -243,6 +269,25 @@ fn connections(plan: &Plan, zone: usize, frames: &[Frame], ways: &[Vec<Way>]) ->
     out.into_values().collect()
 }
 
+/// The lines of all grids on which a map places something
+pub fn rails(rom: &Rom, zones: &[Zone], grids: &[Grid], pieces: &str) -> HashMap<usize, Rails> {
+    let on_lines = |z: &Zone| {
+        z.lists().iter().zip([(6, 8, false), (36, 40, true), (6, 8, false), (8, 12, false), (8, 12, false)]).any(|(l, (flag, at, short))| l.iter().any(|e| OnRail::parse(e, flag, at, short).is_some()))
+    };
+    let used: HashSet<usize> = zones.iter().filter(|z| on_lines(z)).map(|z| z.grid).collect();
+    let Some(archive) = rom.find(pieces).and_then(|f| Garc::parse(rom.data(f)).ok()) else { return HashMap::new() };
+    let read = |n: usize| -> Option<(usize, Rails)> {
+        let g = grids.get(n)?;
+        let mut out = Rails::default();
+        for (i, p) in g.pieces.iter().enumerate().filter_map(|(i, p)| Some((i, (*p)?))) {
+            let middle = |k: usize| (k as f32 + 0.5) * SIDE as f32 * UNIT;
+            out.add(&archive.get(p), middle(i % g.width), middle(i / g.width));
+        }
+        Some((n, out)).filter(|r| !r.1.is_empty())
+    };
+    used.into_par_iter().filter_map(read).collect()
+}
+
 /// Writes the records of all maps and their wild Pokémon.
 #[allow(clippy::too_many_arguments)]
 pub fn write(rom: &Rom, files: &Files, plan: &Plan, index: &Index, scripts: &mut Scripts, texts: &mut Texts, paths: &HashSet<&str>, out: &mut Dataset) {
@@ -257,13 +302,15 @@ pub fn write(rom: &Rom, files: &Files, plan: &Plan, index: &Index, scripts: &mut
     let ground: HashMap<usize, Ground> = used.into_par_iter().filter_map(|i| Some((i, Ground::parse(&pieces.as_ref()?.get(i))?))).collect();
     // Number of a person's look -> member with the model
     let models: HashMap<u16, u16> = all(rom, p.people).iter().filter_map(|d| Some((d.u16_at(0).ok()?, d.u16_at(20).ok()?))).collect();
-    let ways: Vec<Vec<Way>> = plan.zones.iter().enumerate().map(|(z, zone)| zone.lists()[2].iter().filter_map(|e| Some(Way::parse(e, frames[z])?.0)).collect()).collect();
+    let rails = rails(rom, &plan.zones, &plan.grids, p.pieces);
+    let ways: Vec<Vec<Way>> = plan.zones.iter().enumerate().map(|(z, zone)| zone.lists()[2].iter().filter_map(|e| Some(Way::parse(e, frames[z], rails.get(&zone.grid))?.0)).collect()).collect();
     let of_script = |i: usize| scripts.hidden(i);
     let hidden = hidden_items(&files.code, plan.zones.len(), index.items.len(), if files.pair == Pair::XY { Some(&of_script) } else { None });
     if hidden.is_empty() {
         out.notes.push("Die Liste der versteckten Items wurde nicht gefunden.".into());
     }
     let empty = Grid::default();
+
     for (z, zone) in plan.zones.iter().enumerate() {
         let f = frames[z];
         let id = format!("map/{z}");
@@ -271,12 +318,25 @@ pub fn write(rom: &Rom, files: &Files, plan: &Plan, index: &Index, scripts: &mut
         let place = |x: i64, y: i64| (x - (f.x * BLOCK) as i64, y - (f.y * BLOCK) as i64);
         let [signs, people, exits, triggers, more] = zone.lists();
         let word = |e: &[u8], at: usize| e.u16_at(at).unwrap_or(0);
+        // What is on a line gets the field below it, and its place on the line as well.
+        let rail = |v: &mut Value, e: &[u8], flag: usize, at: usize| {
+            let Some((on, s)) = rails.get(&zone.grid).and_then(|r| OnRail::parse(e, flag, at, flag == 36).map(|on| (on, r.spot(on)))) else { return };
+            // A few name lines that are not there.
+            (v["x"], v["y"], v["height"]) = s.map(|s| field_of(&s, f)).map_or_else(Default::default, |(x, y, h)| (json!(x), json!(y), tidy(h)));
+            v["on_rail"] = json!({"line": on.line, "along": on.x, "beside": on.y});
+            if flag != 36 {
+                let size = |k: usize| word(e, at + k).cast_signed().unsigned_abs().max(1);
+                (v["width"], v["depth"]) = (json!(size(8)), json!(size(10)));
+            }
+        };
         let signs: Vec<Value> = signs.iter().enumerate().map(|(i, e)| {
             let (x, y) = place(word(e, 8).into(), word(e, 10).into());
-            json!({
+            let mut v = json!({
                 "number": i, "x": x, "y": y, "width": word(e, 12), "depth": word(e, 14), "height": tidy(e.i32_at(16).unwrap_or(0) as f32 / UNIT), "kind": word(e, 2),
                 "read_facing": word(e, 4), "script": scripts.used(word(e, 0), z, &format!("sign/{i}")),
-            })
+            });
+            rail(&mut v, e, 6, 8);
+            v
         }).collect();
         let people: Vec<Value> = people.iter().map(|e| {
             let number = word(e, 0);
@@ -287,6 +347,7 @@ pub fn write(rom: &Rom, files: &Files, plan: &Plan, index: &Index, scripts: &mut
                 "range": {"x": word(e, 24), "y": word(e, 26)}, "sprite_number": word(e, 2), "event_hides": if word(e, 8) == 0 { Value::Null } else { json!(word(e, 8)) },
                 "script": scripts.used(script, z, &format!("person/{number}")),
             });
+            rail(&mut v, e, 36, 40);
             if let Some(path) = models.get(&word(e, 2)).map(|m| format!("{}#{m}.0", p.models)).filter(|p| paths.contains(p.as_str())) {
                 v["model"] = json!(path);
             }
@@ -302,8 +363,9 @@ pub fn write(rom: &Rom, files: &Files, plan: &Plan, index: &Index, scripts: &mut
             v
         }).collect();
         let exits: Vec<Value> = exits.iter().enumerate().filter_map(|(i, e)| {
-            let (w, height, width, depth) = Way::parse(e, f)?;
+            let (w, height, width, depth) = Way::parse(e, f, rails.get(&zone.grid))?;
             let mut v = json!({"number": i, "x": w.x, "y": w.y, "height": tidy(height), "width": width, "depth": depth, "to_warp": w.index, "to_map": Value::Null});
+            rail(&mut v, e, 6, 8);
             match ways.get(w.zone) {
                 Some(to) => {
                     v["to_map"] = json!(format!("map/{}", w.zone));
@@ -317,11 +379,13 @@ pub fn write(rom: &Rom, files: &Files, plan: &Plan, index: &Index, scripts: &mut
         let triggers: Vec<Value> = triggers.iter().chain(&more).enumerate().map(|(i, e)| {
             let (x, y) = place(word(e, 12).into(), word(e, 14).into());
             let variable = word(e, 4);
-            json!({
+            let mut v = json!({
                 "number": i, "x": x, "y": y, "height": tidy(e.i16_at(20).unwrap_or(0) as f32 / UNIT), "width": word(e, 16), "depth": word(e, 18),
                 "variable": if variable == 0 { Value::Null } else { json!(format!("VAR_0x{variable:04X}")) }, "value": word(e, 2),
                 "script": scripts.used(word(e, 0), z, &format!("trigger/{i}")),
-            })
+            });
+            rail(&mut v, e, 8, 12);
+            v
         }).collect();
         let hidden: Vec<Value> = hidden.iter().filter(|h| h.zone == z).map(|h| {
             let (x, y) = place(h.at[0].into(), h.at[2].into());

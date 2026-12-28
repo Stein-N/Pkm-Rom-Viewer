@@ -7,7 +7,8 @@
 //! hides.
 
 use super::bch::{Bch, BchClip};
-use super::data::{Pair, Places, places};
+use super::data::layout::{self, OnRail};
+use super::data::{Pair, Places, places, rails};
 use super::names::text_archives;
 use super::rom::{Garc, Rom, leaves, package};
 use crate::bytes::Bytes;
@@ -51,6 +52,10 @@ struct Exit {
     index: usize,
     /// Walking on without a door
     open: bool,
+    /// Walking on where only maps under the open sky meet
+    near: bool,
+    /// Where it is on a curve
+    rail: Option<OnRail>,
     /// Direction of travel
     step: Vec3,
     at: Vec3,
@@ -66,6 +71,8 @@ pub struct Atlas {
     files: Places,
     zones: Vec<Zone>,
     grids: Vec<Grid>,
+    /// X and Y use the same few rooms for the gates between their maps.
+    gates: bool,
     names: Vec<String>,
     /// Internal name of every map piece, like "world01_02_01"
     pieces: Vec<String>,
@@ -125,9 +132,26 @@ impl Exit {
             zone: d.u16_at(0)? as usize,
             index: d.u16_at(2)? as usize,
             open: d.u8_at(5)? == 5,
+            near: matches!(d.u8_at(5)?, 3 | 7),
+            rail: OnRail::parse(d, 6, 8, false),
             step: step * TILE,
             at: Vec3::new(signed(d, 8)?, signed(d, 10)?, signed(d, 12)?),
         })
+    }
+}
+
+/// Finds the places of exits that are given along a curve.
+fn place_on_curves(rom: &Rom, files: Places, zones: &Vec<Vec<u8>>, grids: &[Vec<u8>], out: &mut [Zone]) {
+    let zones = layout::Zone::all(zones);
+    let grids: Vec<layout::Grid> = grids.iter().map(|d| layout::Grid::parse(d).unwrap_or_default()).collect();
+    let rails = rails(rom, &zones, &grids, files.pieces);
+    for z in out {
+        let Some(r) = rails.get(&z.grid) else { continue };
+        z.exits.iter_mut().for_each(|e| {
+            let Some(s) = e.rail.and_then(|on| r.spot(on)) else { return };
+            let step = Vec3::new(s.right[0], 0.0, s.right[1]) * e.step.x + Vec3::new(s.down[0], 0.0, s.down[1]) * e.step.z;
+            (e.at, e.step) = (s.at.into(), step);
+        });
     }
 }
 
@@ -164,9 +188,14 @@ impl Atlas {
             Ok((0..g.members.len()).into_par_iter().map(|i| g.get(i).into_owned()).collect())
         };
         // The last file is a table, not a zone.
-        let zones = all(files.zones)?;
-        let zones: Vec<Zone> = zones.iter().map_while(|z| Zone::parse(z).ok()).collect();
-        let grids = all(files.grids)?.iter().map(|d| Grid::parse(d)).collect::<Result<_>>()?;
+        let files_of_zones = all(files.zones)?;
+        let mut zones: Vec<Zone> = files_of_zones.iter().map_while(|z| Zone::parse(z).ok()).collect();
+        let files_of_grids = all(files.grids)?;
+        let grids = files_of_grids.iter().map(|d| Grid::parse(d)).collect::<Result<_>>()?;
+        let gates = pair == Pair::XY;
+        if gates {
+            place_on_curves(rom, files, &files_of_zones, &files_of_grids, &mut zones);
+        }
         let g = archive(rom, files.pieces)?;
         let read = |i: usize| {
             let d = g.get(i);
@@ -189,7 +218,7 @@ impl Atlas {
             let g = archive(rom, p).ok()?;
             (0..g.members.len()).filter_map(|i| text::lines(&g.get(i)).ok()).find(is_places)
         });
-        Ok(Self { files, zones, grids, names: names.unwrap_or_default(), pieces, tiles, region: OnceLock::new() })
+        Ok(Self { files, zones, grids, gates, names: names.unwrap_or_default(), pieces, tiles, region: OnceLock::new() })
     }
 
     /// Test maps without a place of their own use the first grid, if it is a room.
@@ -228,13 +257,19 @@ impl Atlas {
     fn links(&self) -> Vec<Link> {
         const WATER: u32 = 6;
         let mut links = Vec::new();
-        for z in &self.zones {
-            for a in z.exits.iter().filter(|e| e.open) {
+        // Rooms that several maps use are a place of their own for each of them.
+        let room = |zone: usize, grid: usize, outside: bool| if self.gates && !outside { self.grids.len() + zone } else { grid };
+        for (n, z) in self.zones.iter().enumerate() {
+            for a in z.exits.iter().filter(|e| e.open || self.gates && e.near) {
                 let Some((to, b)) = self.zones.get(a.zone).and_then(|t| Some((t, t.exits.get(a.index)?))) else { continue };
                 if to.grid == z.grid || self.placeholder(z.grid) || self.placeholder(to.grid) {
                     continue;
                 }
-                let outside = outdoors(self.first_piece(z.grid)) && outdoors(self.first_piece(to.grid));
+                let (here, there) = (outdoors(self.first_piece(z.grid)), outdoors(self.first_piece(to.grid)));
+                let outside = here && there;
+                if !a.open && !outside {
+                    continue;
+                }
                 let sea = |g, p| self.tile(g, p).is_some_and(|t| t & 7 == WATER);
                 // Land routes should keep their shape. The sea can be stretched
                 // and caves only help without any other way.
@@ -243,7 +278,7 @@ impl Atlas {
                     (true, true) => 0.1,
                     _ => 0.01,
                 };
-                links.push(Link { from: z.grid, to: to.grid, exit: a.at - a.step, entry: b.at, weight, outside });
+                links.push(Link { from: room(n, z.grid, here), to: room(a.zone, to.grid, there), exit: a.at - a.step, entry: b.at, weight, outside });
             }
         }
         links

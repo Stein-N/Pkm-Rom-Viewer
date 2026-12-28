@@ -5,6 +5,7 @@ use super::files::Members;
 use crate::bytes::Bytes;
 use crate::gamedata::field;
 use crate::n3ds::rom::package;
+use std::collections::HashMap;
 
 /// Fields along the side of a map piece
 pub const SIDE: usize = 40;
@@ -224,6 +225,121 @@ fn height([a, b, c]: &[[f32; 3]; 3], x: f32, z: f32) -> Option<f32> {
     let part = |p: &[f32; 3], q: &[f32; 3]| ((q[0] - p[0]) * (z - p[2]) - (q[2] - p[2]) * (x - p[0])) / area;
     let share = [part(b, c), part(c, a), part(a, b)];
     share.iter().all(|s| *s >= -1e-4).then(|| share[0] * a[1] + share[1] * b[1] + share[2] * c[1])
+}
+
+/// Curves that people walk along in Lumiose City and a few other places of X and
+/// Y. Positions there are fields along a line and to its side.
+#[derive(Default)]
+pub struct Rails {
+    points: HashMap<u32, Point>,
+    lines: HashMap<u32, Line>,
+}
+
+/// End of lines, in world units from the corner of the grid
+#[derive(Clone, Copy)]
+struct Point {
+    at: [f32; 3],
+    /// Direction in which lines pass it, as long as the curve is fast there
+    speed: [f32; 3],
+}
+
+struct Line {
+    ends: [u32; 2],
+    /// Where it leads on the screen: left, right, up or down
+    toward: u32,
+    /// How far along the curve each unit of length is, from 0 to 1
+    lengths: Vec<f32>,
+}
+
+/// Where something is on a line, as it is stored
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct OnRail {
+    pub line: u32,
+    pub x: i16,
+    pub y: i16,
+}
+
+impl OnRail {
+    /// Reads the position at `at` if the word at `flag` says that there is a line.
+    /// People have a single byte for the second number.
+    pub fn parse(e: &[u8], flag: usize, at: usize, short: bool) -> Option<Self> {
+        let y = if short { *e.get(at + 6)? as i8 as i16 } else { e.i16_at(at + 6).ok()? };
+        e.u16_at(flag).is_ok_and(|v| v == 1).then_some(Self { line: e.u32_at(at).ok()?, x: e.i16_at(at + 4).ok()?, y })
+    }
+}
+
+/// A place on a line in world units
+pub struct Spot {
+    pub at: [f32; 3],
+    /// What is right and down on the screen there, seen from above
+    pub right: [f32; 2],
+    pub down: [f32; 2],
+}
+
+impl Rails {
+    pub fn is_empty(&self) -> bool {
+        self.lines.is_empty()
+    }
+    /// Adds the lines of a map piece whose middle lies at `x` and `z`.
+    pub fn add(&mut self, piece: &[u8], x: f32, z: f32) {
+        _ = self.read(piece, x, z);
+    }
+
+    fn read(&mut self, piece: &[u8], x: f32, z: f32) -> Option<()> {
+        let parts = package(piece)?.1;
+        let d = *parts.get(4)?;
+        // The first number is the size of a field.
+        if d.f32_at(4).ok()? != UNIT {
+            return None;
+        }
+        let (lines, points) = (d.u16_at(8).ok()? as usize, d.u16_at(10).ok()? as usize);
+        let entry = |list: usize, i: usize| Some(d.u32_at(d.u32_at(list).ok()? as usize + 4 * i).ok()? as usize);
+        for o in (0..points).filter_map(|i| entry(0x18, i)) {
+            let v = |at: usize| d.f32_at(o + at).ok();
+            let at = [v(16)? + x, v(20)?, v(24)? + z];
+            self.points.insert(d.u32_at(o).ok()?, Point { at, speed: [v(40)?, v(44)?, v(48)?] });
+        }
+        for o in (0..lines).filter_map(|i| entry(0x14, i)) {
+            let count = d.u16_at(o + 0x3C).ok()? as usize * UNIT as usize;
+            let from = d.u32_at(o + 0x48).ok()? as usize;
+            let lengths = (0..count).map(|i| d.f32_at(from + 4 * i).ok()).collect::<Option<_>>()?;
+            let word = |at: usize| d.u32_at(o + at).ok();
+            self.lines.insert(word(0)?, Line { ends: [word(8)?, word(12)?], toward: word(16)?, lengths });
+        }
+        Some(())
+    }
+
+    /// The middle of a field on a line, or a point, by the two numbers of a position
+    pub fn spot(&self, OnRail { line: id, x, y }: OnRail) -> Option<Spot> {
+        let Some(l) = self.lines.get(&id) else {
+            return self.points.get(&id).map(|p| Spot { at: p.at, right: [1.0, 0.0], down: [0.0, 1.0] });
+        };
+        let (along, beside) = match l.toward {
+            0 => (-x, -y),
+            1 => (x, y),
+            2 => (-y, x),
+            _ => (y, -x),
+        };
+        let [a, b] = [self.points.get(&l.ends[0])?, self.points.get(&l.ends[1])?];
+        let unit = ((along as f32 + 0.5) * UNIT).max(0.0) as usize;
+        let t = l.lengths.get(unit).or(l.lengths.last()).copied()?;
+        let mix = |p: [f32; 4]| -> [f32; 3] { std::array::from_fn(|k| p[0] * a.at[k] + p[1] * a.speed[k] + p[2] * b.at[k] + p[3] * b.speed[k]) };
+        let (t2, t3) = (t * t, t * t * t);
+        let at = mix([2.0 * t3 - 3.0 * t2 + 1.0, t3 - 2.0 * t2 + t, 3.0 * t2 - 2.0 * t3, t3 - t2]);
+        let ahead = mix([6.0 * t2 - 6.0 * t, 3.0 * t2 - 4.0 * t + 1.0, 6.0 * t - 6.0 * t2, 3.0 * t2 - 2.0 * t]);
+        let length = ahead[0].hypot(ahead[2]).max(1e-6);
+        let ahead = [ahead[0] / length, ahead[2] / length];
+        let side = [-ahead[1], ahead[0]];
+        let far = beside as f32 * UNIT;
+        let minus = |v: [f32; 2]| [-v[0], -v[1]];
+        let (right, down) = match l.toward {
+            0 => (minus(ahead), minus(side)),
+            1 => (ahead, side),
+            2 => (side, minus(ahead)),
+            _ => (minus(side), ahead),
+        };
+        Some(Spot { at: [at[0] + side[0] * far, at[1], at[2] + side[1] * far], right, down })
+    }
 }
 
 #[cfg(test)]

@@ -17,7 +17,7 @@ use crate::gamedata::Dataset;
 use crate::library::{Asset, Kind};
 use files::{Files, Members, members};
 pub use files::Pair;
-pub(in crate::n3ds) use maps::{Places, Plan, places};
+pub(in crate::n3ds) use maps::{Places, Plan, places, rails};
 use rayon::prelude::*;
 use scripts::{Scripts, Source};
 use serde_json::json;
