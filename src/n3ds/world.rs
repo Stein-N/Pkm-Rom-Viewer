@@ -42,6 +42,8 @@ struct Zone {
     name: usize,
     /// Where the town map or a flight puts the player
     spot: Vec3,
+    /// The same on a curve
+    rail: Option<OnRail>,
     exits: Vec<Exit>,
 }
 
@@ -102,18 +104,25 @@ fn signed(d: &[u8], p: usize) -> Result<f32> {
 }
 
 impl Zone {
-    fn parse(d: &[u8]) -> Result<Self> {
+    fn parse(d: &[u8], pair: Pair) -> Result<Self> {
         let (_, parts) = package(d).context("zone")?;
         let (head, things) = (*parts.first().context("zone header")?, *parts.get(1).context("zone contents")?);
         let word = |i: usize| head.u16_at(2 * i).map(usize::from);
         let (signs, people, ways) = (things.u8_at(4)?, things.u8_at(5)?, things.u8_at(6)?);
         let first = 12 + 0x14 * signs as usize + 0x30 * people as usize;
         let exits = (0..ways as usize).map(|i| Exit::parse(things.sub(first + 0x18 * i, 0x18)?));
+        // X and Y have long numbers there. Bit 4 before them says that it is a line.
+        let xy = pair == Pair::XY;
+        let spot = if xy { [44, 48, 52] } else { [44, 46, 48] }.map(|p| signed(head, p));
+        let on_line = |at: usize| Some((head.i32_at(at).ok()? as f32 / TILE).floor() as i16);
+        let rail = (xy && head.u16_at(42)? & 0x10 != 0).then(|| Some(OnRail { line: head.u32_at(44).ok()?, x: on_line(48)?, y: on_line(52)? })).flatten();
+        let [x, y, z] = spot;
         Ok(Self {
             area: word(1)?,
             grid: word(2)?,
             name: word(14)? & 0x1FF,
-            spot: Vec3::new(signed(head, 44)?, signed(head, 46)?, signed(head, 48)?),
+            spot: Vec3::new(x?, y?, z?),
+            rail,
             exits: exits.collect::<Result<_>>()?,
         })
     }
@@ -147,6 +156,9 @@ fn place_on_curves(rom: &Rom, files: Places, zones: &Vec<Vec<u8>>, grids: &[Vec<
     let rails = rails(rom, &zones, &grids, files.pieces);
     for z in out {
         let Some(r) = rails.get(&z.grid) else { continue };
+        if let Some(s) = z.rail.and_then(|on| r.spot(on)) {
+            z.spot = s.at.into();
+        }
         z.exits.iter_mut().for_each(|e| {
             let Some(s) = e.rail.and_then(|on| r.spot(on)) else { return };
             let step = Vec3::new(s.right[0], 0.0, s.right[1]) * e.step.x + Vec3::new(s.down[0], 0.0, s.down[1]) * e.step.z;
@@ -189,7 +201,7 @@ impl Atlas {
         };
         // The last file is a table, not a zone.
         let files_of_zones = all(files.zones)?;
-        let mut zones: Vec<Zone> = files_of_zones.iter().map_while(|z| Zone::parse(z).ok()).collect();
+        let mut zones: Vec<Zone> = files_of_zones.iter().map_while(|z| Zone::parse(z, pair).ok()).collect();
         let files_of_grids = all(files.grids)?;
         let grids = files_of_grids.iter().map(|d| Grid::parse(d)).collect::<Result<_>>()?;
         let gates = pair == Pair::XY;
@@ -393,7 +405,11 @@ impl Atlas {
                 let load = |i: usize| {
                     let middle = Vec3::new((i % grid.width) as f32 + 0.5, 0.0, (i / grid.width) as f32 + 0.5) * PIECE;
                     let data = pieces.get(grid.pieces[i] as usize);
-                    (id, area.piece(&data, &objects, middle).unwrap_or_default())
+                    let mut list = area.piece(&data, &objects, middle).unwrap_or_default();
+                    if self.gates {
+                        list.iter_mut().for_each(|p| p.backdrop.extend(void(&p.model)));
+                    }
+                    (id, list)
                 };
                 cells.into_par_iter().map(load).collect::<Vec<_>>()
             })
@@ -600,6 +616,17 @@ fn backdrop(m: &Model) -> Vec<usize> {
     let painted = |n: &str| ["enkei", "sora", "sky", "kemuri", "fog", "chip_steps01a1"].iter().any(|w| n.contains(w));
     let texture = |i: usize| m.materials[i].texture.is_some_and(|t| painted(&m.textures[t].name));
     (0..m.materials.len()).filter(|&i| painted(&m.materials[i].name) || texture(i)).collect()
+}
+
+/// Materials without a picture that are black all over. X and Y cover what lies
+/// beyond a map with them.
+fn void(m: &Model) -> Vec<usize> {
+    let black = |i: u32| m.vertices.get(i as usize).is_some_and(|v| v.color[..3].iter().all(|c| *c < 0.03));
+    let whole = |i: usize| {
+        let mut of = m.meshes.iter().filter(|s| s.material == i).peekable();
+        of.peek().is_some() && of.all(|s| m.indices.get(s.indices.start as usize..s.indices.end as usize).is_some_and(|l| l.iter().all(|v| black(*v))))
+    };
+    (0..m.materials.len()).filter(|&i| m.materials[i].texture.is_none() && whole(i)).collect()
 }
 
 /// Shared parts of all pieces of a grid.
