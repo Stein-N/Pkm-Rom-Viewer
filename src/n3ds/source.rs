@@ -154,21 +154,41 @@ impl N3dsSource {
         // The first model is the detailed one, the second its shadow.
         let bch = parts.iter().filter(|p| p.magic(b"BCH")).find_map(|p| Bch::parse(p).ok()).context("no model")?;
         let model = bch.model(0, &mut find)?;
-        let mut clips = Vec::new();
-        for (i, member) in members.iter().enumerate().skip(1) {
-            match package(member) {
-                Some((_, parts)) if parts.first().is_some_and(|p| motion::is_pack(p)) => {
-                    clips.extend(motion_set(&parts, &model));
-                }
-                _ => {
-                    let mut parts = Vec::new();
-                    leaves(member, &mut parts);
-                    clips.extend(collect_clips(&parts, &model, &format!("extra{i}_")));
+        let mut clips = pokemon_clips(&members, &model);
+        if clips.is_empty() {
+            // Some forms and females move like another model of the same Pokémon.
+            let index = (first - SHARED) / STRIDE;
+            let species = species_of_models(&g.get(0), g.members.len().saturating_sub(SHARED) / STRIDE);
+            let own = species.get(index).copied().flatten().map(|s| s.id);
+            let mut others: Vec<usize> = (0..species.len()).filter(|i| *i != index && own.is_some() && species[*i].map(|s| s.id) == own).collect();
+            others.sort_by_key(|i| (*i > index, i.abs_diff(index)));
+            for other in others {
+                let members: Vec<_> = (0..STRIDE).into_par_iter().map(|i| g.get(SHARED + STRIDE * other + i)).collect();
+                let found: Vec<NamedClip> = pokemon_clips(&members, &model).into_iter().filter(|c| c.clip.matches(&model) * 10 > model.joint_names.len() * 5).collect();
+                if !found.is_empty() {
+                    clips = found;
+                    break;
                 }
             }
         }
         Ok(LoadedModel { model, clips, variants: vec!["Normal".into(), "Schillernd".into()] })
     }
+}
+
+/// Animations in the files of a Pokémon that fit a model
+fn pokemon_clips(members: &[std::borrow::Cow<[u8]>], model: &Model) -> Vec<NamedClip> {
+    let mut clips = Vec::new();
+    for (i, member) in members.iter().enumerate().skip(1) {
+        match package(member) {
+            Some((_, parts)) if parts.first().is_some_and(|p| motion::is_pack(p)) => clips.extend(motion_set(&parts, model)),
+            _ => {
+                let mut parts = Vec::new();
+                leaves(member, &mut parts);
+                clips.extend(collect_clips(&parts, model, &format!("extra{i}_")));
+            }
+        }
+    }
+    clips
 }
 
 /// Several clips that always play together.
