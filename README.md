@@ -10,7 +10,7 @@ Sounds aus eigenen Spiel-Dumps. Es läuft kein Browser und kein Webserver mit.
 | Game Boy | `.gb`, `.gbc` | Sprites, Trainer, Karten, Kacheln, Musik, Effekte und Rufe von Rot bis Kristall |
 | Game Boy Advance | `.gba` | Sprites, Icons, Trainer, Items, Figuren, Karten, Kacheln, Menüs, Musik, Effekte und Rufe von Rubin, Saphir, Smaragd, Feuerrot und Blattgrün |
 | Nintendo DS | `.nds` | Nitro-3D-Modelle, Texturen, 5 Animationstypen, 2D-Grafiken, SDAT-Sound, zusammengesetzte Karten von Diamant bis Weiß 2 |
-| Nintendo 3DS | entschlüsselte `.cia`, `.3ds`, `.cci`, `.cxi` | BCH-Modelle, PICA-Texturen, CLIM-Menübilder, Skelett-, Material- und Sichtbarkeitsanimationen, CSTM-, CWAV- und CSAR-Sound |
+| Nintendo 3DS | entschlüsselte `.cia`, `.3ds`, `.cci`, `.cxi` | BCH-Modelle, PICA-Texturen, CLIM-Menübilder, Skelett-, Material- und Sichtbarkeitsanimationen, CSTM-, CWAV-, CSAR- und AAC-Sound |
 | Switch | entpackter Spielordner mit `romfs/arc/data.trpfd` | Trinity-Modelle, BNTX-Texturen, Skelett- und Materialanimationen, Wwise-Sound |
 | Switch (Let's Go, Schwert/Schild) | entpackter Spielordner mit `romfs/bin/archive` | GFBMDL-Modelle, GFBANM-Animationen, BNTX-Texturen, Menübilder, Wwise-Sound |
 | Switch (Legenden: Arceus, Legenden: Z-A) | entpackter Spielordner mit `romfs` | Trinity-Modelle, Figuren aus Einzelteilen, Animationen, Texturen, Menübilder, Wwise-Sound |
@@ -96,7 +96,7 @@ Drop öffnen.
 
 ## Namen der Charaktere
 
-In Omega Rubin und Karmesin steht hinter Charaktermodellen in Klammern, wen sie
+In Omega Rubin, X und Karmesin steht hinter Charaktermodellen in Klammern, wen sie
 zeigen, zum Beispiel `rstr0012_00_fi (Troy, Champ)`. Die Zuordnung stammt aus den
 Trainertabellen des Spiels. Teilen sich mehrere Trainer ein Modell, steht dort
 nur die Klasse, etwa `(Käfersammler)`. Modelle ohne Eintrag in diesen Tabellen
@@ -199,7 +199,7 @@ steht am Ende unter „Weitere“.
 
 - Attacken-Effekte und ihre Sounds tragen den Namen der Attacke, zum Beispiel
   `0011 Klammer · ew0011_hasami`.
-- Omega Rubin: Die Namen der Sound-Effekte stammen aus dem Soundarchiv des Spiels.
+- Omega Rubin und X: Die Namen der Sound-Effekte stammen aus dem Soundarchiv des Spiels.
 - Karmesin: Welches Pokémon ein Modell zeigt, steht im Katalog des Spiels. Die
   Nummer im Dateinamen (`pm0720`) ist nicht die Pokédex-Nummer.
 - Pokopia: Pokémon tragen ihre deutschen Namen, Möbel und Bauteile nur, wenn das
@@ -227,6 +227,7 @@ Grafik zuordnet.
   Farben, etwa einige Bänder.
 - Omega Rubin: Items, Pokémon-Icons, Pokémon-Bilder und Trainer tragen ihre
   deutschen Namen, Formen eingeschlossen. Die Trainer-Avatare haben nur Nummern.
+  X und Y enthalten keine gezeichneten Bilder der Pokémon, nur Icons.
 - Karmesin: Normal-Maps erhalten ihren Blaukanal zurück, Lichtkarten werden so
   weit abgedunkelt, dass ihre Abstufungen sichtbar sind.
 - Karmesin: Items ohne eigenes Bild stehen unter „Items · Nicht im Spiel“. Das
@@ -332,7 +333,7 @@ speichern, Sounds als WAV.
 ## Weltansicht
 
 Der Reiter „Welt“ setzt bei Pokémon Diamant/Perl, Platin, HeartGold/SoulSilver, Schwarz/Weiß,
-Schwarz 2/Weiß 2 und Omega Rubin/Alpha Saphir die ganze Overworld aus ihren Kartenteilen
+Schwarz 2/Weiß 2, X/Y und Omega Rubin/Alpha Saphir die ganze Overworld aus ihren Kartenteilen
 zusammen, mit Gebäuden, Türen und bewegtem Wasser, in Schwarz/Weiß auch mit den vier
 Jahreszeiten. Höhlen und
 Innenräume sind eigene Karten in derselben Liste. Bei Karmesin/Purpur zeigt er die
@@ -340,7 +341,7 @@ offenen Welten Paldea, Kitakami und Blaubeer-Terrarium und unter „Innenräume�
 Höhlen. Von Legenden: Z-A zeigt er Illumina City mit 116 weiteren Gebieten und Räumen, von
 Legenden: Arceus Jubeldorf, die fünf Gebiete der Hisui-Region und die Räume. Schwert und Schild haben
 43 Gebiete im Freien, 147 Räume und 56 Kampfplätze. Ein Klick auf einen Ort fliegt dorthin. Getestet mit
-allen acht deutschen DS-Spielen außer Schwarz 2, mit Omega Rubin und mit Karmesin.
+allen acht deutschen DS-Spielen außer Schwarz 2, mit Omega Rubin, mit X und mit Karmesin.
 
 Bei den DS-Spielen blendet die zweite Reihe der Leiste oben rechts ein, was auf den Karten ist:
 Auslöser, Warps, Schilder, versteckte Items, Personen und die Begehbarkeit jedes Feldes. Dafür
@@ -349,7 +350,7 @@ einer Markierung am Ziel. „Zur Karte“ führt dorthin, auch in eine andere Ka
 „Zurück“ wieder an die alte Stelle. Teilen sich mehrere Karten dieselben Räume, etwa die
 Pokémon-Center, lässt sich in der Leiste wählen, wessen Personen und Warps erscheinen.
 
-Omega Rubin und Alpha Saphir haben dieselben Einblendungen, auch auf der zusammengesetzten Overworld. Personen erscheinen
+X, Y, Omega Rubin und Alpha Saphir haben dieselben Einblendungen, auch auf der zusammengesetzten Overworld. Personen erscheinen
 dort als Punkt, ihr Modell steht unter „Charaktere“.
 
 Die Spiele für die Switch haben dieselbe Reihe. Dazu kommen Items, wilde Pokémon mit festem Platz,
@@ -382,6 +383,9 @@ Die Kollision liest der Viewer erst, wenn man sie einschaltet.
 - Omega Rubin: Xeneroville, der begehbare Schlotberg und die Unterwassergebiete
   sind eigene Karten. Malvenfroh City zeigt seinen Dachgarten, die Hallen darunter
   sind als eigene Karten zu finden.
+- X und Y: Zwischen den Teilkarten liegen Torhäuser, sie fehlen in der Overworld und hinterlassen Lücken.
+  Cromlexia und Frescora erscheinen so, wie sie am Anfang des Spiels sind, ihre späteren Fassungen sind eigene
+  Karten. Schwarze Flächen am Rand einer Karte gehören zur Kulisse.
 - „Kulisse“ blendet den gemalten Himmel und die Fernsicht ein.
 - Karmesin: Paldea, Kitakami und das Blaubeer-Terrarium sind je eine große Karte.
   Paldea lädt etwa 10 Sekunden und braucht rund 2 GB Arbeitsspeicher.
@@ -460,7 +464,7 @@ Auswahl der Variante wechselt zwischen zwei Frisuren mit passender Uniform.
 
 ## Reiter „Daten“
 
-Für die Spiele für Game Boy, Game Boy Advance und Nintendo DS sowie für Omega Rubin, Alpha Saphir, Karmesin, Purpur, Legenden: Z-A, Legenden: Arceus, Schwert und Schild gibt es
+Für die Spiele für Game Boy, Game Boy Advance und Nintendo DS sowie für X, Y, Omega Rubin, Alpha Saphir, Karmesin, Purpur, Legenden: Z-A, Legenden: Arceus, Schwert und Schild gibt es
 neben Texturen und Sounds den Reiter „Daten“:
 
 - Links stehen die Tabellen. Die Suche darüber gilt für alle zugleich und findet auch, was auf den
@@ -478,7 +482,7 @@ neben Texturen und Sounds den Reiter „Daten“:
 
 ## Spieldaten im JSON-Format
 
-Aus den Pokémon-Spielen für Game Boy, Game Boy Advance und Nintendo DS sowie aus Omega Rubin, Alpha Saphir, Karmesin, Purpur und beiden Legenden liest der Viewer auch Werte, Karten, Texte und Skripte. Jeder
+Aus den Pokémon-Spielen für Game Boy, Game Boy Advance und Nintendo DS sowie aus X, Y, Omega Rubin, Alpha Saphir, Karmesin, Purpur und beiden Legenden liest der Viewer auch Werte, Karten, Texte und Skripte. Jeder
 Datensatz ist ein JSON-Objekt mit `id` und `name`. Datensätze verweisen über diese IDs
 aufeinander, zum Beispiel `"move": "move/33"`. Die IDs bleiben gleich, solange sich die ROM nicht
 ändert. Bilder und Sounds nennen ihren Pfad im Viewer (`pokemon/25/front`, `cry/25`,
@@ -639,52 +643,62 @@ Beispiel `a/0/0/4#9900`. Karten heißen `map/<Nummer>` wie im Spiel.
 - Nicht enthalten sind die Preisgelder von Diamant bis SoulSilver und die Schwärme von Schwarz und
   Weiß. Nicht getestet sind Schwarz 2 und andere Sprachen als Deutsch.
 
-**Zusätzlich in Omega Rubin und Alpha Saphir**
+**Zusätzlich in X, Y, Omega Rubin und Alpha Saphir**
 
 Die Archive in der ROM heißen nur `a/<Nr>/<Nr>/<Nr>`. Der Viewer sieht zuerst am üblichen Ort nach und erkennt sie sonst am Inhalt.
 
-| Daten | Ort im Spiel |
-| --- | --- |
-| Pokémon, Attacken nach Level, Entwicklungen, Mega-Entwicklungen, Ei-Attacken | `a/1/9/5`, `a/1/9/1`, `a/1/9/2`, `a/1/9/3`, `a/1/9/0` |
-| Attacken, Items | `a/1/8/9` (Paket „WD“), `a/1/9/7` |
-| Trainer, Klassen, Teams, Texte im Kampf | `a/0/3/6`, `a/0/3/7`, `a/0/3/8`, `a/1/3/5` |
-| Kampfhaus | `a/1/8/2` bis `a/1/8/5` |
-| Karten mit Personen, Warps, Schildern, Auslösern, Skripten und wilden Pokémon | `a/0/1/3` (Paket „ZO“, eine Datei je Karte) |
-| Kartenraster, Kartenteile mit Feldern und Kollision | `a/0/4/0` (Paket „MM“), `a/0/3/9` (Paket „GR“) |
-| Gemeinsame Skripte | `a/0/2/9` (Pawn, 32 Bit) |
-| Texte | `a/0/7/1` bis `a/0/7/8` (Menüs und Listen), `a/0/7/9` bis `a/0/8/6` (Geschichte), je Sprache eine Datei |
-| TMs, Attacken-Lehrer, Händler, Tausche, Nummern der Musik und der gemeinsamen Skripte | im Programm (`code.bin`) |
-| Versteckte Items | im Programm (`code.bin`), zwei Listen hintereinander |
-| Geschenke und feste Begegnungen, Wachstum der Beeren | `DllField.cro` |
-| Typentabelle, Hoenn-Pokédex | `DllBattle.cro`, `DllSangoZukan.cro` |
+| Daten | Omega Rubin und Alpha Saphir | X und Y |
+| --- | --- | --- |
+| Pokémon, Attacken nach Level, Entwicklungen, Mega-Entwicklungen, Ei-Attacken | `a/1/9/5`, `a/1/9/1`, `a/1/9/2`, `a/1/9/3`, `a/1/9/0` | `a/2/1/8`, `a/2/1/4`, `a/2/1/5`, `a/2/1/6`, `a/2/1/3` |
+| Attacken, Items | `a/1/8/9` (Paket „WD“), `a/1/9/7` | `a/2/1/2`, `a/2/2/0` |
+| Trainer, Klassen, Teams, Texte im Kampf | `a/0/3/6`, `a/0/3/7`, `a/0/3/8`, `a/1/3/5` | `a/0/3/8`, `a/0/3/9`, `a/0/4/0`, `a/1/4/2` |
+| Kampfhaus | `a/1/8/2` bis `a/1/8/5` | `a/2/0/3` bis `a/2/0/7` |
+| Karten mit Personen, Warps, Schildern, Auslösern, Skripten und wilden Pokémon (Paket „ZO“, eine Datei je Karte) | `a/0/1/3` | `a/0/1/2` |
+| Kartenraster (Paket „MM“), Kartenteile mit Feldern und Kollision (Paket „GR“) | `a/0/4/0`, `a/0/3/9` | `a/0/4/2`, `a/0/4/1` |
+| Gemeinsame Skripte (Pawn, 32 Bit) | `a/0/2/9` | `a/0/3/1` |
+| Texte: Menüs und Listen, Geschichte, je Sprache eine Datei | `a/0/7/1` bis `a/0/7/8`, `a/0/7/9` bis `a/0/8/6` | `a/0/7/2` bis `a/0/7/9`, `a/0/8/0` bis `a/0/8/7` |
+| TMs, Händler, Tausche, Nummern der Musik und der gemeinsamen Skripte | im Programm (`code.bin`) | ebenso |
+| Versteckte Items | im Programm, zwei Listen hintereinander | im Programm, die Items selbst im Skript 8000 |
+| Geschenke und feste Begegnungen | `DllField.cro` | ebenso, auch die Kontaktsafari |
+| Wachstum der Beeren | `DllField.cro` | im Programm |
+| Typentabelle, regionaler Pokédex | `DllBattle.cro`, `DllSangoZukan.cro` | `DllBattle.cro`, `a/1/3/9` |
 
 - Karten sind wie bei den DS-Spielen Raster aus Feldern, die IDs heißen `map/<Nummer>`. `matrix` misst in Blöcken von 10 × 10
   Feldern (`fields`), denn so genau teilen sich mehrere Karten ein Raster. `heights` stammt aus den Dreiecken der Kollision.
   `setup` ist das Skript, das die Karte aufbaut. Das Wetter setzen meist Skripte, fest steht nur der Sandsturm auf Route 111.
 - Pokémon: `mega_evolutions` nennt je Mega-Entwicklung `to_form` und den Stein (`item`) oder die nötige Attacke
   (`knows_move`), `primal_reversion` die Protomorphose. Welcher Edelstein zu welchem Pokémon gehört, steht im Viewer, nicht
-  in einer Tabelle des Spiels. `dex_numbers` enthält den Hoenn-Pokédex. `affection` ist die Zuneigung aus PokéMonAmi.
+  in einer Tabelle des Spiels. `dex_numbers` enthält den Hoenn-Pokédex oder die drei von Kalos. `affection` ist die Zuneigung aus PokéMonAmi.
 - Trainer: `gift` in `lines` ist der Text, mit dem ein Trainer nach dem Kampf etwas verschenkt. Trainer des Kampfhauses heißen
   `trainer/maison.…` und haben statt eines festen Teams `party_choices`, aus denen das Spiel wählt. 510 Fleißpunkte
-  verteilen sich dort gleichmäßig auf die genannten Werte.
+  verteilen sich dort gleichmäßig auf die genannten Werte. Die Trainer des Kampfschlosses stehen bei den übrigen, erkennbar an
+  Klassen wie `Baron` oder `Herzogin`.
 - Wilde Pokémon: `long_grass`, `dexnav` und `horde` (fünf Pokémon zugleich, `chance` steht bei der Gruppe). Die
-  Wahrscheinlichkeiten stehen im Programm.
+  Wahrscheinlichkeiten stehen im Programm. In X und Y haben `yellow_flowers`, `purple_flowers`, `red_flowers` und
+  `rough_terrain` eigene Listen. `friend_safari` nennt je Typ (`with_type`) und Platz (`slot`) die Pokémon, von denen jeder
+  Kontakt eines hat. Level und Wahrscheinlichkeit stehen nicht dabei.
+- Illumina City, zwei Arenen und wenige andere Karten in X und Y haben gebogene Wege. Dort steht zusätzlich `on_rail` mit der
+  Nummer der Linie, `along` und `beside`, `x` und `y` sind das Feld darunter. `facing`, `width` und `depth` gelten dann
+  entlang der Linie. Bei 44 Einträgen in Illumina City und den Arenen von Tempera und Fluxia City fehlt die Linie in den
+  Kartendaten, ihre Position bleibt leer.
 - Händler: `shop/general` ist der Pokémon-Supermarkt, `badges` nennt die nötigen Orden. `currency` kann auch `battle_points`
   oder `poke_miles` sein, Attacken-Lehrer nennen `move` statt `item`. `used_by` sagt, wer verkauft oder verschenkt.
 - Skripte: `script/<Karte>.<Nummer>` gehört zu einer Karte, `script/<Nummer>` ab 2000 ist gemeinsam. Was mehrere Dateien
   gemeinsam haben, steht als `script/library.<Prüfsumme>`. Funktionen des Programms kennt das Spiel nur mit einer Prüfsumme.
-  30 davon tragen einen Namen wie `set_flag` oder `start_trainer_battle`, der aus ihrer Verwendung erschlossen ist. Alle
+  32 davon tragen einen Namen wie `set_flag` oder `start_trainer_battle`, der aus ihrer Verwendung erschlossen ist. Alle
   anderen heißen `native_<Prüfsumme>` und tragen `"unknown": "machine_code"`, das ist rund ein Drittel der Aufrufe.
   Texte, Flags, Variablen, Items, Trainer und Musik in den Argumenten sind aufgelöst.
 - Items: `natural_gift_type` und `natural_gift_power` gelten für Beerenkräfte. `cures`, `restores_hp`, `restores_pp`, `effort`
   und `friendship_change` sagen, was ein Item bewirkt. Die drei Werte bei `friendship_change` gelten für niedrige, mittlere
   und hohe Freundschaft. `growth` nennt den kleinsten und größten Ertrag einer Beere und ihre Dauer als Zahl des Spiels
-  (4, 8 oder 12). In welcher Einheit sie zählt, ist nicht bestimmt.
+  (4 bis 20). In welcher Einheit sie zählt, ist nicht bestimmt.
 - Versteckte Items: Wo `one_of` steht, liegt durch Zufall eines von mehreren Items. Diese Fundstellen füllt das Spiel wieder auf.
-- Geschenke: Bei 51 der 99 Einträge fehlt `place`. Welches Pokémon es bei Startern, Fossilien und einigen Legendären wird,
-  entscheidet das Programm, und das Skript nennt nur eine Variable.
-- Nicht enthalten: Wettbewerbe, das Angebot an Dekorationen, Items, die wilde Pokémon über das DexNav tragen, und die Reihenfolge der Kämpfe im Kampfhaus. Personen mit einer
-  Zahl in `facing` blicken in eine Richtung, deren Bedeutung nicht geprüft ist. 111 Trainer ohne Namen sind Platzhalter.
+- Geschenke: Bei 31 der 99 Einträge fehlt `place`, in X und Y bei 10 von 41. Welches Pokémon es dort wird, etwa bei den
+  Startern, entscheidet das Programm, oder die Nummer kommt in keinem Skript vor.
+- Nicht enthalten: Wettbewerbe, das Angebot an Dekorationen, Items, die wilde Pokémon über das DexNav tragen, was aus Beeren in
+  X und Y entstehen kann, und die Reihenfolge der Kämpfe im Kampfhaus. Personen mit einer Zahl in `facing` blicken in eine
+  Richtung, deren Bedeutung nicht geprüft ist. 111 Trainer ohne Namen sind Platzhalter, in X und Y sind es 210. Das Wetter
+  fehlt in X und Y, an seiner Stelle steht eine Nummer für die Gegend.
 
 **Zusätzlich in Karmesin und Purpur**
 
@@ -812,7 +826,7 @@ Woher die Daten kommen:
 - Pokopia: Das Spiel sagt nicht, welche Animation zu welchem Gegenstand gehört. Der Viewer bietet
   alle mit passendem Skelett an, manche stammen deshalb von einem ähnlichen Gegenstand.
 - 3DS-Materialien werden bei gleichmäßigem Licht in eine Textur gerechnet.
-  Glanz, Randlicht und Spiegelungen fehlen.
+  Glanz und Randlicht fehlen, statt einer Spiegelung erscheint ihre mittlere Farbe.
 - 3DS-Dateien im Format CGFX (viele Attacken-Effekte) werden nicht gelesen.
 - Einige 3DS-Effekte haben in Ruhe die Größe null und erscheinen erst, wenn ihre
   Animation läuft.

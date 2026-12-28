@@ -71,11 +71,45 @@ pub fn areas(d: &[u8], pair: Pair) -> Vec<Value> {
     out
 }
 
+/// Pokémon of the Friend Safari: for each type three places with four of them,
+/// of which every friend has one.
+pub fn safari(d: &[u8]) -> Vec<Value> {
+    const TYPES: usize = 18;
+    d.as_chunks::<4>().0.chunks(12).take(TYPES).enumerate().flat_map(|(t, l)| {
+        l.chunks(4).enumerate().map(move |(place, four)| {
+            let mut slots: Vec<Value> = Vec::new();
+            for e in four {
+                let mut v = json!({"pokemon": pokemon_id(u16::from_le_bytes([e[0], e[1]]) as usize)});
+                match u16::from_le_bytes([e[2], e[3]]) {
+                    0 => {}
+                    30 => v["form"] = json!("random"),
+                    f => v["form"] = json!(f),
+                }
+                // Some are there twice to fill the place.
+                if !slots.contains(&v) {
+                    slots.push(v);
+                }
+            }
+            json!({"method": "friend_safari", "time": null, "rate": null, "with_type": format!("type/{t}"), "slot": place + 1, "slots": slots})
+        })
+    }).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     const HEAD: usize = 14;
+
+    #[test]
+    fn friends_have_one_of_four() {
+        let mut d: Vec<u8> = (1..=216u32).flat_map(u32::to_le_bytes).collect();
+        d[4 * 13..4 * 14].copy_from_slice(&(666u32 | 30 << 16).to_le_bytes());
+        d.copy_within(4 * 14..4 * 15, 4 * 15);
+        let a = safari(&d);
+        assert_eq!((a.len(), &a[4]["with_type"], &a[4]["slot"], &a[0]["slots"][3]["pokemon"]), (54, &json!("type/1"), &json!(2), &json!("pokemon/4")));
+        assert_eq!(a[3]["slots"], json!([{"pokemon": "pokemon/13"}, {"pokemon": "pokemon/666", "form": "random"}, {"pokemon": "pokemon/15"}]));
+    }
 
     #[test]
     fn flowers_have_lists_of_their_own() {

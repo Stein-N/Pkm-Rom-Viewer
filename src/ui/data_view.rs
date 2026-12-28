@@ -610,6 +610,10 @@ impl DataView {
             if key == "slots" {
                 self.values(ui, d, "pokemon", &e["pokemon"], to);
                 let (a, b) = (d.plain(&e["min_level"]), d.plain(&e["max_level"]));
+                // Some lists only say which Pokémon there are.
+                if a.is_empty() && e["chance"].is_null() && e["weight"].is_null() {
+                    return;
+                }
                 ui.label(if a == b { format!("Lv. {a}") } else { format!("Lv. {a}–{b}") });
                 // Where the game chooses among those that fit, there is no fixed chance.
                 let share = if e["weight"].is_null() { format!("{} %", d.plain(&e["chance"])) } else { format!("Gewichtung {}", d.plain(&e["weight"])) };

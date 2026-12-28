@@ -406,8 +406,9 @@ pub fn write(rom: &Rom, files: &Files, plan: &Plan, index: &Index, scripts: &mut
             "number": z, "inner_name": plan.inner[z], "width": f.width * BLOCK, "height": f.height * BLOCK,
             "matrix": {"number": zone.grid, "x": f.x, "y": f.y, "width": f.width, "height": f.height, "fields": BLOCK},
             "place": index.places.get(zone.name).filter(|n| readable(n)), "area": zone.area, "music": scripts.song(zone.song),
-            // The other numbers are no weather that one knows from their maps.
-            "weather": match zone.settings & 31 { 0 => json!("clear"), 5 => json!("sandstorm"), _ => Value::Null },
+            // The other numbers are no weather that one knows from their maps. X and Y
+            // have a number for each region instead.
+            "weather": match zone.settings & 31 { _ if files.pair == Pair::XY => Value::Null, 0 => json!("clear"), 5 => json!("sandstorm"), _ => Value::Null },
             "signs": signs, "people": people, "warps": exits, "triggers": triggers, "hidden_items": hidden,
             "connections": if grid_of.width > 0 { connections(plan, z, &frames, &ways) } else { Vec::new() },
             "fields": grid(ways_on.rows), "barriers": ways_on.barriers, "heights": ways_on.heights, "setup": scripts.start(z),
@@ -421,7 +422,15 @@ pub fn write(rom: &Rom, files: &Files, plan: &Plan, index: &Index, scripts: &mut
         if zone.parent != z && zone.parent < plan.zones.len() {
             v["part_of"] = json!(format!("map/{}", zone.parent));
         }
-        let areas = wild::areas(&zone.wild, files.pair);
+        let mut areas = wild::areas(&zone.wild, files.pair);
+        if files.pair == Pair::XY && plan.inner[z] == "i02" {
+            // It starts with Lillipup, Dunsparce, Teddiursa and Aipom for the first type.
+            let start: Vec<u8> = [506u32, 206, 216, 190].iter().flat_map(|v| v.to_le_bytes()).collect();
+            match files.find_bytes(&start) {
+                Some(d) => areas.extend(wild::safari(d)),
+                None => out.notes.push("Die Liste der Kontaktsafari wurde nicht gefunden.".into()),
+            }
+        }
         if !areas.is_empty() {
             v["encounters"] = json!(format!("encounters/{z}"));
             out.add("encounters", format!("encounters/{z}"), plan.names[z].clone(), json!({"map": id, "areas": areas}));

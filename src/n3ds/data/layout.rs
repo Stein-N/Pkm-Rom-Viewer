@@ -176,6 +176,9 @@ impl Tile {
             _ if flags & 1 != 0 => field::BLOCKED,
             0x91 => field::ICE,
             0x27 => field::DARK_GRASS,
+            // Yellow, purple and red flowers of X and Y, and the swamps of two routes
+            0x21..=0x23 if flags & 4 != 0 => field::GRASS,
+            0x28 | 0x29 if flags & 4 != 0 => field::MARSH,
             // Wild Pokémon in grass, as opposed to those in caves
             0x1F | 0x20 if flags & 4 != 0 => field::GRASS,
             _ => field::FREE,
@@ -360,6 +363,40 @@ mod tests {
 
     fn words(l: &[u16]) -> Vec<u8> {
         l.iter().flat_map(|v| v.to_le_bytes()).collect()
+    }
+
+    #[test]
+    fn curves_have_places_beside_them() {
+        // One line of 10 fields to the east between two points, and an entry of a sign on it
+        let mut d = vec![0u8; 0x100 + 4 * 180];
+        let mut put = |at: usize, v: [u8; 4]| d[at..at + 4].copy_from_slice(&v);
+        let word = |v: u32| v.to_le_bytes();
+        put(4, UNIT.to_le_bytes());
+        put(8, [1, 0, 2, 0]);
+        for (at, v) in [(0x14, 0x28), (0x18, 0x2C), (0x28, 0xB0), (0x2C, 0x34), (0x30, 0x70)] {
+            put(at, word(v));
+        }
+        for (at, id, x) in [(0x34, 7, -90.0f32), (0x70, 8, 90.0)] {
+            put(at, word(id));
+            put(at + 16, x.to_le_bytes());
+            put(at + 40, 180f32.to_le_bytes());
+        }
+        for (at, v) in [(0, 9), (8, 7), (12, 8), (16, 1), (0x3C, 10), (0x48, 0x100)] {
+            put(0xB0 + at, word(v));
+        }
+        (0..180).for_each(|i| put(0x100 + 4 * i, (i as f32 / 180.0).to_le_bytes()));
+        let mut r = Rails::default();
+        r.add(&pack("GR", &[vec![0; 4], vec![0; 4], vec![0; 4], vec![0; 4], d]), 360.0, 360.0);
+        let sign = [&[0u8; 6][..], &[1, 0, 9, 0, 0, 0, 3, 0, 0xFE, 0xFF]].concat();
+        let on = OnRail::parse(&sign, 6, 8, false).unwrap();
+        assert_eq!(on, OnRail { line: 9, x: 3, y: -2 });
+        let s = r.spot(on).unwrap();
+        // The fourth field, two fields to the left of who walks east
+        let near = |a: f32, b: f32| (a - b).abs() < 0.5;
+        assert!(near(s.at[0], 360.0 - 90.0 + 3.5 * UNIT) && near(s.at[2], 360.0 - 2.0 * UNIT), "{:?}", s.at);
+        assert!(near(s.right[0], 1.0) && near(s.down[1], 1.0));
+        assert!(near(r.spot(OnRail { line: 8, x: 0, y: 0 }).unwrap().at[0], 450.0) && r.spot(OnRail { line: 3, x: 0, y: 0 }).is_none());
+        assert!(OnRail::parse(&[0; 16], 6, 8, false).is_none());
     }
 
     #[test]
