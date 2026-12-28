@@ -569,6 +569,17 @@ fn main() -> Result<()> {
                     }
                 }
             }
+            // PALE: textures of props without any color, or none at all, with how far they reach
+            if std::env::var("PALE").is_ok() {
+                for p in &w.props {
+                    for (m, ids) in p.levels[0].batches.iter().map(|b| (&w.materials[b.0], &p.levels[0].indices[b.1.start as usize..b.1.end as usize])) {
+                        let mean = m.texture.map(|t| { let t = &w.textures[t]; let n = (t.rgba.len() / 4).max(1); (t.name.clone(), [0, 1, 2].map(|c| t.rgba.iter().skip(c).step_by(4).map(|v| *v as usize).sum::<usize>() / n)) });
+                        if mean.as_ref().is_some_and(|(_, c)| c.iter().any(|v| *v < 245)) { continue; }
+                        let (lo, hi) = ids.iter().map(|i| p.spots[0].transform_point3(p.levels[0].vertices[*i as usize].pos.into())).fold((glam::Vec3::MAX, glam::Vec3::MIN), |a, v| (a.0.min(v), a.1.max(v)));
+                        if (hi - lo).length() > 20.0 { println!("  {} {mean:?} color {:?} {:?} {} triangles {lo:.0}..{hi:.0}", p.name, m.color, m.alpha, ids.len() / 3); }
+                    }
+                }
+            }
             // "what:x,z" names the textures around a position
             if let Some((x, z)) = args.get(5).and_then(|n| n.strip_prefix("what:")).and_then(|n| n.split_once(',')) {
                 let (x, z): (f32, f32) = (x.parse()?, z.parse()?);
@@ -1450,6 +1461,15 @@ fn main() -> Result<()> {
                 match r { Ok((v, t)) => { e.1 += v; e.2 += t; } Err(x) => e.3 = x.clone() }
             }
             by.iter().for_each(|(k, e)| println!("{k}: {} files, {} vertices, {} triangles, {} errors {}", e.0, e.1, e.2, found.iter().filter(|f| f.0 == *k && f.1.is_err()).count(), e.3));
+        }
+        // tr-shape <arc> <path or #hash>: types and items of a collision file
+        "tr-shape" => {
+            let fs = Trpfs::open(Path::new(arg(1)?))?;
+            let d = match arg(2)?.strip_prefix('#') { Some(h) => fs.read_hash(u64::from_str_radix(h, 16)?)?, None => fs.read(arg(2)?)? };
+            for n in [b"TYPE", b"TCRF", b"TCID", b"TNA1", b"TNAM", b"TBDY", b"TBOD", b"ITEM", b"DATA"] {
+                if let Some(at) = d.windows(4).position(|w| w == n) { println!("{} at {at:x}, size {:02x?}", String::from_utf8_lossy(n), &d[at - 4..at]); }
+            }
+            pkm_rom_viewer::switch::havok::outline(&d)?.iter().for_each(|l| println!("{l}"));
         }
         // tr-tree <arc>: scenes with the paths of the scenes they include, and whether these exist
         "tr-tree" => {

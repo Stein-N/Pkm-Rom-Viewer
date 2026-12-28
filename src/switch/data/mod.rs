@@ -6,6 +6,7 @@ pub mod places;
 pub mod scripts;
 pub mod tables;
 pub mod texts;
+mod triggers;
 
 use super::program;
 use super::schema::Sheets;
@@ -142,10 +143,9 @@ fn read_lumiose(fs: &Arc<Trpfs>, game: &Path, assets: &[Asset]) -> Dataset {
     p.trainers(&mut texts, &mut out);
     lumiose::trainer_extras(&p, &texts, &mut out);
     lumiose::shops(fs, &texts, &mut out);
-    lumiose::places(&p, &texts, &mut out);
-    if let Some(s) = lumiose::scripts(fs) {
-        s.finish(&mut texts, &mut out);
-    }
+    let mut scripts = lumiose::scripts(fs).unwrap_or_default();
+    lumiose::places(&p, &|path| assets.iter().any(|a| a.path == path), &mut scripts, &mut texts, &mut out);
+    scripts.finish(&mut texts, &mut out);
     texts.finish(|_| None, &mut out);
     out
 }

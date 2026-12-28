@@ -25,6 +25,7 @@ struct Class {
     functions: Vec<(String, usize, usize)>,
 }
 
+#[derive(Default)]
 pub struct Scripts {
     /// The events of the story are in a file of their own.
     files: Vec<Function>,

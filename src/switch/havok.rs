@@ -136,7 +136,10 @@ impl<'a> File<'a> {
                 // The upper half counts properties, which are not stored.
                 for _ in 0..r.number()? & 0xFFFF {
                     let name = fields.get(r.number()?).cloned().unwrap_or_default();
-                    r.number()?;
+                    // Some members say how they are aligned.
+                    if r.number()? & 0x80 != 0 {
+                        r.number()?;
+                    }
                     t.members.push((name, r.number()?));
                     r.number()?;
                 }
@@ -196,10 +199,61 @@ impl<'a> File<'a> {
 const TREE: &str = "hknpCompressedMeshShapeTree";
 const SECTION: &str = "hkcdStaticMeshTree::Section";
 
+/// Meshes of newer files: sections with up to 256 points of their own
+fn sections(f: &File, out: &mut Mesh) -> Result<()> {
+    let Some(kind) = f.kind("hknpMeshShape::GeometrySection") else { return Ok(()) };
+    let size = f.types[kind].size.max(1);
+    let of = |n: &str| f.member(kind, n).with_context(|| n.to_owned());
+    for shape in f.items.iter().filter(|i| f.types.get(i.kind).is_some_and(|t| t.name == "hknpMeshShape")) {
+        let list = f.list(shape.at + f.member(shape.kind, "geometrySections").context("geometrySections")?)?;
+        // The scale is 16 bits to the whole, the inverse comes behind it.
+        let inverse = f.kind("hknpMeshShapeVertexConversionUtil").and_then(|k| f.member(k, "bitScale16Inv")).unwrap_or(16);
+        let scale = f.vector(shape.at + f.member(shape.kind, "vertexConversionUtil").context("vertexConversionUtil")? + inverse)?;
+        for s in 0..list.count {
+            let b = list.at + size * s;
+            let (faces, points) = (f.list(b + of("primitives")?)?, f.list(b + of("vertexBuffer")?)?);
+            let corner = b + of("sectionOffset")?;
+            let offset = [0, 4, 8].map(|k| f.data.u32_at(corner + k).map(|v| v as i32));
+            let [x, y, z] = [offset[0].as_ref(), offset[1].as_ref(), offset[2].as_ref()].map(|v| v.ok().copied().unwrap_or(0));
+            let mut known: HashMap<u8, u32> = HashMap::new();
+            let mut vertex = |i: u8| -> Result<u32> {
+                if let Some(v) = known.get(&i) {
+                    return Ok(*v);
+                }
+                let k = i as usize;
+                let p = if x == i32::MAX {
+                    // Not packed
+                    ensure!(12 * k + 12 <= points.count, "point");
+                    f.vector(points.at + 12 * k)?
+                } else {
+                    ensure!(6 * k + 6 <= points.count, "point");
+                    let part = |n: usize| f.data.u16_at(points.at + 6 * k + 2 * n).map(f64::from);
+                    // Large places need more digits than the scaled number has.
+                    let whole = [part(0)? + x as f64, part(1)? + y as f64, part(2)? + z as f64];
+                    Vec3::new((whole[0] * scale.x as f64) as f32, (whole[1] * scale.y as f64) as f32, (whole[2] * scale.z as f64) as f32)
+                };
+                out.vertices.push(p);
+                known.insert(i, out.vertices.len() as u32 - 1);
+                Ok(out.vertices.len() as u32 - 1)
+            };
+            for i in 0..faces.count {
+                let q = f.data.sub(faces.at + 4 * i, 4)?;
+                let [a, b, c, d] = [vertex(q[0])?, vertex(q[1])?, vertex(q[2])?, vertex(q[3])?];
+                out.triangles.push([a, b, c]);
+                if q[2] != q[3] {
+                    out.triangles.push([a, c, d]);
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 /// The triangles of all meshes of a file. Simple shapes such as spheres have none.
 pub fn mesh(d: &[u8]) -> Result<Mesh> {
     let f = File::read(d)?;
     let mut out = Mesh::default();
+    sections(&f, &mut out)?;
     let (Some(tree), Some(part)) = (f.kind(TREE), f.kind(SECTION)) else { return Ok(out) };
     // Without a description there are no sections either.
     if f.types[part].members.is_empty() {
@@ -255,6 +309,21 @@ pub fn mesh(d: &[u8]) -> Result<Mesh> {
                 }
             }
         }
+    }
+    Ok(out)
+}
+
+/// Types with their members, and the items of a file, for the probe tool
+pub fn outline(d: &[u8]) -> Result<Vec<String>> {
+    let f = File::read(d)?;
+    let mut out = Vec::new();
+    for (i, t) in f.types.iter().enumerate().filter(|(_, t)| !t.members.is_empty()) {
+        let list: Vec<String> = t.members.iter().map(|m| format!("{}@{:x}", m.0, m.1)).collect();
+        out.push(format!("type {i} {} <- {} size {:x}: {}", t.name, f.types.get(t.parent).map_or("", |p| &p.name), t.size, list.join(" ")));
+    }
+    for (i, e) in f.items.iter().enumerate() {
+        let end = (e.at + 64).min(f.data.len());
+        out.push(format!("item {i} {} x{} @{:x} {:02x?}", f.types.get(e.kind).map_or("", |t| &t.name), e.count, e.at, f.data.get(e.at..end).unwrap_or_default()));
     }
     Ok(out)
 }
@@ -335,6 +404,55 @@ mod tests {
         let types = [part(b"TST1", true, &text(&names)), part(b"TNA1", true, &type_names), part(b"FST1", true, &text(&fields)), part(b"TBDY", true, &bodies)].concat();
         let all = [part(b"DATA", true, &data), part(b"TYPE", false, &types), part(b"INDX", false, &part(b"ITEM", true, &items))].concat();
         [vec![0; 4], part(b"TAG0", false, &all)].concat()
+    }
+
+    /// Two sections of a newer file: packed points and floats
+    fn sectioned() -> Vec<u8> {
+        let names = ["hknpMeshShape", "hknpMeshShapeVertexConversionUtil", "hknpMeshShape::GeometrySection", "x"];
+        let fields = ["vertexConversionUtil", "geometrySections", "bitScale16Inv", "primitives", "vertexBuffer", "sectionOffset"];
+        let text = |l: &[&str]| l.iter().flat_map(|w| [w.as_bytes(), &[0]].concat()).collect::<Vec<u8>>();
+        let mut type_names = number(5);
+        (0..4).for_each(|i| type_names.extend([i, 0]));
+        // The first member of each type also says how it is aligned.
+        let body = |i: usize, size: usize, members: &[(usize, usize)]| {
+            let mut b = [number(i), number(0), number(0x28), number(size), number(4), number(members.len())].concat();
+            for (k, (n, at)) in members.iter().enumerate() {
+                let flags = if k == 0 { [number(0xA0), number(3)].concat() } else { number(0x20) };
+                b.extend([number(*n), flags, number(*at), number(4)].concat());
+            }
+            b
+        };
+        let bodies = [body(1, 36, &[(0, 0), (1, 32)]), body(2, 32, &[(2, 16)]), body(3, 20, &[(3, 0), (4, 4), (5, 8)]), vec![0xFF, 0xFF]].concat();
+        let ints = |v: &[i32]| v.iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<u8>>();
+        let floats = |v: &[f32]| v.iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<u8>>();
+        let mut data = [floats(&[2.0, 2.0, 2.0, 0.0, 0.5, 0.5, 0.5, 0.0]), ints(&[2])].concat();
+        let list = data.len();
+        data.extend(ints(&[3, 4, -2, 0, 10, 3, 5, i32::MAX, i32::MAX, i32::MAX]));
+        let faces = data.len();
+        data.extend([0, 1, 2, 2]);
+        let packed = data.len();
+        data.extend([2u16, 0, 0, 4, 0, 0, 4, 6, 0].iter().flat_map(|v| v.to_le_bytes()));
+        let plain = data.len();
+        data.extend(floats(&[7.0, 8.0, 9.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0]));
+        let items = [(0, 0, 0), (1, 0, 1), (3, list, 2), (4, faces, 1), (4, packed, 18), (4, plain, 36)];
+        let items: Vec<u8> = items.iter().flat_map(|(k, at, n)| ints(&[*k, *at as i32, *n])).collect();
+        let types = [part(b"TST1", true, &text(&names)), part(b"TNA1", true, &type_names), part(b"FST1", true, &text(&fields)), part(b"TBDY", true, &bodies)].concat();
+        let all = [part(b"DATA", true, &data), part(b"TYPE", false, &types), part(b"INDX", false, &part(b"ITEM", true, &items))].concat();
+        [vec![0; 4], part(b"TAG0", false, &all)].concat()
+    }
+
+    #[test]
+    fn newer_meshes_have_points_in_their_sections() {
+        let d = sectioned();
+        let m = mesh(&d).unwrap();
+        assert_eq!(m.triangles, [[0, 1, 2], [3, 4, 5]]);
+        assert_eq!(m.vertices[..4], [Vec3::new(0.0, 0.0, 5.0), Vec3::new(1.0, 0.0, 5.0), Vec3::new(1.0, 3.0, 5.0), Vec3::new(7.0, 8.0, 9.0)]);
+        (0..d.len()).step_by(3).for_each(|n| _ = mesh(&d[..n]));
+        for i in 0..d.len() {
+            let mut broken = d.clone();
+            broken[i] ^= 0xFF;
+            _ = mesh(&broken);
+        }
     }
 
     #[test]
