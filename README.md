@@ -820,6 +820,8 @@ Woher die Daten kommen:
 - Wwise speichert keine Namen, deshalb tragen viele Switch-Sounds nur Nummern.
 - NDS-Animationen enthalten keinen Verweis auf ihr Modell. Der Viewer ordnet sie
   über Aufbau und Namen zu, dabei können unpassende Einträge auftauchen.
+- Schwert und Schild: In übersetzten Skripten führen Bedingungen aus zwei Teilen („a und b“) auch bei Erfolg auf die Stelle,
+  die den Wert auf 0 setzt. Bei den 3DS-Spielen ist das behoben.
 - DS-Musik wird durch einen eigenen Synthesizer erzeugt und weicht leicht vom
   Original ab.
 - Die animierten Einzelteile der DS-Kampfsprites erscheinen als Rohgrafik.
