@@ -34,7 +34,7 @@ const FLAGS: [&str; 17] = [
 ];
 
 /// Value that a move changes. Scarlet has one more before the last.
-pub(super) fn changed(n: usize) -> Option<&'static str> {
+fn changed(n: usize) -> Option<&'static str> {
     if n == 8 { Some("all") } else { tables::CHANGED.get(n).copied() }
 }
 
@@ -59,19 +59,19 @@ pub fn hash(t: &Table, i: usize) -> u64 {
 }
 
 /// Whole numbers of any size, as far as the next field or four bytes
-pub(super) fn small(t: &Table, i: usize) -> i64 {
+fn small(t: &Table, i: usize) -> i64 {
     i64::from(t.u8(i, 0))
 }
 
-pub(super) fn short(t: &Table, i: usize) -> i64 {
+fn short(t: &Table, i: usize) -> i64 {
     t.field(i).and_then(|p| t.buf.u16_at(p).ok()).unwrap_or(0).into()
 }
 
-pub(super) fn rows(d: &[u8], column: usize) -> Vec<Table<'_>> {
+fn rows(d: &[u8], column: usize) -> Vec<Table<'_>> {
     flat::root(d).map(|r| r.vec(column).tables().collect()).unwrap_or_default()
 }
 
-pub(super) struct Reader<'a> {
+struct Reader<'a> {
     pub files: &'a Files,
     /// All names the game has for objects, areas, flags and variables
     pub names: HashMap<u64, String>,
@@ -80,27 +80,27 @@ pub(super) struct Reader<'a> {
 }
 
 /// Position in meters, turn and name of an object, and the flag that hides it
-pub(super) struct Spot {
+struct Spot {
     pub values: Map<String, Value>,
     pub name: String,
     pub script: u64,
 }
 
 impl Reader<'_> {
-    pub fn file(&self, path: &str) -> Vec<u8> {
+    fn file(&self, path: &str) -> Vec<u8> {
         self.files.read(path).unwrap_or_default()
     }
 
     /// A file of an archive by its name, whatever folder it is in
-    pub fn packed(&self, archive: &str, name: &str) -> Vec<u8> {
+    fn packed(&self, archive: &str, name: &str) -> Vec<u8> {
         self.files.pak(archive).and_then(|p| p.get()).and_then(|g| g.read(g.find_name(name)?).ok()).unwrap_or_default()
     }
 
-    pub fn name(&self, h: u64) -> Option<&str> {
+    fn name(&self, h: u64) -> Option<&str> {
         self.names.get(&h).map(String::as_str)
     }
 
-    pub fn spot(&self, t: &Table) -> Option<Spot> {
+    fn spot(&self, t: &Table) -> Option<Spot> {
         let round = |v: f32| (f64::from(v) * 100.0).round() / 100.0;
         let [x, y, z] = [0, 1, 2].map(|i| round(t.f32(i, 0.0) / 100.0));
         let name = self.name(hash(t, 9)).unwrap_or_default().to_owned();
@@ -115,7 +115,7 @@ impl Reader<'_> {
         (!(x == 0.0 && z == 0.0)).then_some(Spot { values, name, script: hash(t, 11) })
     }
 
-    pub fn item(&self, h: u64) -> Value {
+    fn item(&self, h: u64) -> Value {
         self.items.get(&h).map_or(Value::Null, |i| item_id(*i))
     }
 }
@@ -128,7 +128,7 @@ pub fn unwrapped<'a>(t: Table<'a>, is_deep: bool) -> Option<(Table<'a>, Table<'a
 }
 
 /// Whole numbers of a list
-pub(super) fn numbers(t: &Table, i: usize) -> Vec<u32> {
+fn numbers(t: &Table, i: usize) -> Vec<u32> {
     let v = t.vec(i);
     (0..v.len).map(|k| v.u32(k)).collect()
 }
@@ -166,7 +166,7 @@ fn items(r: &Reader, texts: &Texts, pictures: &Pictures, machines: &BTreeMap<usi
 
 /// Machines by their number, TRs behind the TMs: item and move. The items
 /// have the description of the move they teach.
-pub(super) fn machines(texts: &Texts) -> BTreeMap<usize, (usize, i64)> {
+fn machines(texts: &Texts) -> BTreeMap<usize, (usize, i64)> {
     let (names, described, moves) = (texts.lines("common/itemname"), texts.lines("common/iteminfo"), texts.lines("common/wazainfo"));
     let mut by: HashMap<&str, Option<i64>> = HashMap::new();
     for (i, m) in moves.iter().enumerate().skip(1) {
@@ -523,7 +523,7 @@ fn raids(r: &Reader, texts: &Texts, out: &mut Dataset) {
     }
 }
 
-pub(super) fn shops(data: &[u8], r: &Reader, texts: &Texts, out: &mut Dataset) {
+fn shops(data: &[u8], r: &Reader, texts: &Texts, out: &mut Dataset) {
     let ids = |t: &Table| numbers(t, 0);
     let mut list: Vec<(u64, Vec<(u32, Value)>)> = Vec::new();
     for t in rows(data, 0) {
@@ -603,7 +603,7 @@ fn gifts(r: &Reader, out: &mut Dataset) {
     }
 }
 
-pub(super) fn add(out: &mut Dataset, id: String, v: Value) {
+fn add(out: &mut Dataset, id: String, v: Value) {
     let name = v["pokemon"].as_str().and_then(|p| out.get(p)).map(|p| p.name.clone());
     if let Some(name) = name {
         out.add("gifts", id, name, v);
@@ -762,9 +762,9 @@ fn places(r: &Reader, scripts: &HashMap<u64, String>, trainers: &HashMap<u64, St
     users
 }
 
-/// What the places of all these games have in common: areas for several
-/// zones, their ground, and whether the maps that are named exist
-pub(super) fn finish(files: &Files, mut maps: BTreeMap<String, (String, Value)>, areas: &[Area], out: &mut Dataset) {
+/// Areas for several zones, their ground, and whether the maps that are named
+/// exist
+fn finish(files: &Files, mut maps: BTreeMap<String, (String, Value)>, areas: &[Area], out: &mut Dataset) {
     // Areas are as large as their zones together and are called like them.
     let mut whole: BTreeMap<String, (Vec<String>, Value)> = BTreeMap::new();
     for (zone, (name, v)) in &mut maps {
@@ -847,7 +847,7 @@ pub(super) fn finish(files: &Files, mut maps: BTreeMap<String, (String, Value)>,
 }
 
 /// An empty record for a zone
-pub(super) fn zone_record(name: &str, area: &str, is_open: bool) -> Value {
+fn zone_record(name: &str, area: &str, is_open: bool) -> Value {
     json!({
         "unit": "meters", "inner_name": name, "area": area, "environment": if is_open { "world" } else { "room" },
         "people": [], "warps": [], "signs": [], "triggers": [], "items": [], "hidden_items": [], "pokemon": [], "raid_dens": [], "fly_points": [],
@@ -892,18 +892,18 @@ pub(super) fn read(files: &Files, game: &Path, areas: &[Area], pictures: &Pictur
 }
 
 /// Numbers of items by their checksums
-pub(super) fn item_numbers(d: &[u8]) -> HashMap<u64, i64> {
+fn item_numbers(d: &[u8]) -> HashMap<u64, i64> {
     let count = (d.u32_at(0).unwrap_or(0) as usize).min(10_000);
     (0..count).filter_map(|i| Some((d.u64_at(4 + 16 * i).ok()?, i64::from(d.u32_at(12 + 16 * i).ok()?)))).collect()
 }
 
 /// Name of a file without folder and ending
-pub(super) fn stem(p: &str) -> String {
+fn stem(p: &str) -> String {
     p.rsplit('/').next().unwrap_or(p).split('.').next().unwrap_or_default().to_owned()
 }
 
 /// Files of the scripts by their checksums, and the texts of a file
-pub(super) fn script_files(list: &[u8]) -> (HashMap<u64, String>, HashMap<String, String>) {
+fn script_files(list: &[u8]) -> (HashMap<u64, String>, HashMap<String, String>) {
     let (mut known, mut said) = (HashMap::new(), HashMap::new());
     for t in rows(list, 0) {
         if let Some(f) = t.str(1).map(stem) {
@@ -917,7 +917,7 @@ pub(super) fn script_files(list: &[u8]) -> (HashMap<u64, String>, HashMap<String
 }
 
 /// Words for the checksums in scripts
-pub(super) fn words(r: &Reader, known: &HashMap<u64, String>, trainers: &HashMap<u64, String>, texts: &Texts) -> HashMap<u64, String> {
+fn words(r: &Reader, known: &HashMap<u64, String>, trainers: &HashMap<u64, String>, texts: &Texts) -> HashMap<u64, String> {
     let mut out: HashMap<u64, String> = trainers.iter().map(|(h, t)| (*h, t.trim_start_matches("trainer/").to_owned())).collect();
     out.extend(texts.labels());
     out.extend(known.iter().map(|(h, s)| (*h, s.clone())));

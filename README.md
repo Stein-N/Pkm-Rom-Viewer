@@ -339,9 +339,8 @@ Innenräume sind eigene Karten in derselben Liste. Bei Karmesin/Purpur zeigt er 
 offenen Welten Paldea, Kitakami und Blaubeer-Terrarium und unter „Innenräume“ rund 90 Räume und
 Höhlen. Von Legenden: Z-A zeigt er Illumina City mit 116 weiteren Gebieten und Räumen, von
 Legenden: Arceus Jubeldorf, die fünf Gebiete der Hisui-Region und die Räume. Schwert und Schild haben
-43 Gebiete im Freien, 147 Räume und 56 Kampfplätze, Let's Go Pikachu und Evoli 24 Gebiete und Höhlen und
-120 Räume. Ein Klick auf einen Ort fliegt dorthin. Getestet mit allen acht deutschen DS-Spielen außer
-Schwarz 2, mit Omega Rubin und mit Karmesin.
+43 Gebiete im Freien, 147 Räume und 56 Kampfplätze. Ein Klick auf einen Ort fliegt dorthin. Getestet mit
+allen acht deutschen DS-Spielen außer Schwarz 2, mit Omega Rubin und mit Karmesin.
 
 Bei den DS-Spielen blendet die zweite Reihe der Leiste oben rechts ein, was auf den Karten ist:
 Auslöser, Warps, Schilder, versteckte Items, Personen und die Begehbarkeit jedes Feldes. Dafür
@@ -387,11 +386,9 @@ Die Kollision liest der Viewer erst, wenn man sie einschaltet.
   fehlen. In Räumen lässt der Viewer Decken und Außenwände weg, damit man hineinsieht. Wasser ist einfarbig, weil das Spiel es aus Wellen und Tiefe
   berechnet. Ferne Bäume sind vereinfacht.
 - Karmesin: Die Kamera folgt dem Gelände und taucht nicht in den Boden ein.
-- Schwert/Schild und Let's Go: Jedes Gebiet ist eine eigene Karte, so wie das Spiel es lädt. Eine Karte der ganzen
+- Schwert/Schild: Jedes Gebiet ist eine eigene Karte, so wie das Spiel es lädt. Eine Karte der ganzen
   Region gibt es nicht. Wasser ist einfarbig, Lichtkegel und Schattenflächen fehlen. Kollisionswände sind im Spiel
   100 Meter hoch, der Viewer zeigt sie bis 2,5 Meter über dem Boden.
-- Let's Go: Das hohe Gras verteilt erst das Spiel. Zu sehen sind nur die dunklen Bodenflächen, die Bereiche stehen
-  unter „Wilde Pokémon“.
 
 ## Export nach Godot
 
@@ -460,7 +457,7 @@ Auswahl der Variante wechselt zwischen zwei Frisuren mit passender Uniform.
 
 ## Reiter „Daten“
 
-Für die Spiele für Game Boy, Game Boy Advance und Nintendo DS sowie für Karmesin, Purpur, Legenden: Z-A, Legenden: Arceus, Schwert, Schild und Let's Go Pikachu und Evoli gibt es
+Für die Spiele für Game Boy, Game Boy Advance und Nintendo DS sowie für Karmesin, Purpur, Legenden: Z-A, Legenden: Arceus, Schwert und Schild gibt es
 neben Texturen und Sounds den Reiter „Daten“:
 
 - Links stehen die Tabellen. Die Suche darüber gilt für alle zugleich und findet auch, was auf den
@@ -723,39 +720,38 @@ Woher die Daten kommen:
   Bedingung nur als Nummer nennt.
 - In der Weltansicht stehen Orte so, wie sie ohne den Verlauf der Geschichte aussehen.
 
-**Zusätzlich in Schwert, Schild und Let's Go**
+**Zusätzlich in Schwert und Schild**
 
-| Daten | Schwert und Schild | Let's Go Pikachu und Evoli |
-| --- | --- | --- |
-| Pokémon, Attacken, Items | `bin/pml/…` | `bin/pokelib/…`, Attacken nach Level in `waza_oboe.gfpak` |
-| Trainer | `bin/trainer/…` | `bin/trainer/…` |
-| Wilde Pokémon, Raids | `archive/field/resident/data_table.gfpak` | `bin/field/param/encount/…` |
-| Personen, Türen, Items, Auslöser | `archive/field/resident/placement.gfpak` | `archive/field/placement.gfpak` |
-| Geschenke, Tausche, feste Kämpfe | `bin/script_event_data/…` | `bin/script_event_data/…` |
-| Händler | `bin/appli/shop/bin/shop_data.bin` | `bin/app/shop/shop_data.bin` |
-| Skripte | `bin/script/amx/` (Pawn, 64 Bit) | `archive/script_amx.gfpak` (Pawn, 64 Bit) |
-| Boden und Kollision | `bin/field/param/terrain/<Gebiet>.bin`, `.gfbcol` | `…/terrain/<Gebiet>/terrain_data.bin`, `.gfbcol` |
+| Daten | Ort im Spiel |
+| --- | --- |
+| Pokémon, Attacken, Items | `bin/pml/…` |
+| Trainer | `bin/trainer/…` |
+| Wilde Pokémon, Raids | `bin/archive/field/resident/data_table.gfpak` |
+| Personen, Türen, Items, Auslöser | `bin/archive/field/resident/placement.gfpak` |
+| Geschenke, Tausche, feste Kämpfe | `bin/script_event_data/…` |
+| Händler | `bin/appli/shop/bin/shop_data.bin` |
+| Skripte | `bin/script/amx/` (Pawn, 64 Bit) |
+| Boden und Kollision | `bin/field/param/terrain/<Gebiet>.bin`, Formen als `.gfbcol` |
 
-- Beide Editionen eines Paares enthalten dieselben Daten. Was sich unterscheidet, trägt `edition` (`sword`,
-  `shield`, `pikachu`, `eevee`).
+- Beide Editionen enthalten dieselben Daten. Was sich unterscheidet, trägt `edition` (`sword`, `shield`).
 - Karten sind die Zonen des Spiels. Teilen sich mehrere ein Gebiet, hat es einen eigenen Eintrag, und die Zonen
-  nennen es in `part_of`. Räume ohne eigenen Namen heißen nach ihrem Ort, etwa „Fuchsania City · t008r03“.
+  nennen es in `part_of`. Räume ohne eigenen Namen heißen nach ihrem Ort.
 - `collision` nennt je Material `kind` (`floor` oder `wall`), `material`, `triangles` und `bounds`.
-- Pokémon: `tutor_moves` in Schwert und Schild. Die Listen dazu stehen nur im Programm (`exefs/main`). Pokémon, die
-  das Spiel nur dem Namen nach kennt, haben `"in_game": false` und keine Werte. Let's Go enthält Werte für alle 809.
+- Pokémon: `tutor_moves`. Die Listen dazu stehen nur im Programm (`exefs/main`). Pokémon, die das Spiel nur dem
+  Namen nach kennt, haben `"in_game": false` und keine Werte.
 - Attacken: `max_move_power` ist die Stärke als Dyna-Attacke.
 - Items: `watts` ist der Preis in Watt, `pocket` die Tasche.
-- Trainer: `dynamax_level` und `gigantamax` in Galar, `awakening` (Punkte durch Bonbons) in Kanto.
+- Trainer: Ihre Pokémon haben `dynamax_level` und `gigantamax`.
 - Raids stehen unter „Wilde Pokémon“ als `encounters/raid.<Prüfsumme>`. `chances_by_stars` ist die Chance je
   Sternezahl von eins bis fünf. Raid-Höhlen verweisen mit `common` und `rare` auf ihre beiden Tabellen, deren
   `rewards` und `bonus_rewards` auf die Belohnungen.
 - Händler nennen in `badges`, ab wie vielen Orden es etwas gibt. Sie haben im Spiel keinen Namen.
 - Skripte: Funktionen, die mindestens sechs Dateien gemeinsam haben, stehen einmal als `script/library.<Prüfsumme>`.
-  Rund die Hälfte der Aufrufe (Let's Go: 43 Prozent) sind Funktionen des Programms. Das Spiel kennt sie nur mit
-  einer Prüfsumme, deshalb heißen sie `native_<Prüfsumme>` und tragen `"unknown": "machine_code"`. Objekte, Flags,
-  Texte und Trainer in ihren Argumenten sind aufgelöst. 309 Dateien in Let's Go haben selbst keinen Namen.
+  Die Hälfte der Aufrufe sind Funktionen des Programms. Das Spiel kennt sie nur mit einer Prüfsumme, deshalb heißen
+  sie `native_<Prüfsumme>` und tragen `"unknown": "machine_code"`. Objekte, Flags, Texte und Trainer in ihren
+  Argumenten sind aufgelöst.
 - Nicht enthalten: Curryrezepte und der Krambomat, das Preisgeld der Trainer, Fähigkeit und Schillern bei
-  Geschenken und Tauschen, die Bedeutung einiger Auslöser in Let's Go (`"kind": "unknown"`).
+  Geschenken und Tauschen.
 
 ## Bekannte Grenzen
 
@@ -803,9 +799,9 @@ git push origin 0.6.0
 - `src/cast.rs`: Namen der Charaktere
 - `src/sorting.rs`: Kategorien nach Namen, für Sounds, Attacken und unbekannte Spiele
 - `src/switch`: TRPFS-Archive, Trinity-Formate, BNTX, Wwise, Kollision
-- `src/switch/data`: Spieldaten von Karmesin, Purpur, beiden Legenden, Schwert, Schild und Let's Go
+- `src/switch/data`: Spieldaten von Karmesin, Purpur, beiden Legenden, Schwert und Schild
 - `src/lua`: liest übersetzte Lua-Skripte und macht daraus lesbare Schritte
-- `src/pawn.rs`: dasselbe für die Pawn-Skripte aus Schwert, Schild und Let's Go
+- `src/pawn.rs`: dasselbe für die Pawn-Skripte aus Schwert und Schild
 - `src/gfpak`: Let's Go und Schwert/Schild mit GFPAK-Archiven, Modellen und Animationen
 - `src/unity`: Strahlender Diamant mit Asset-Bundles, Modellen, Animationen und Bildern
 - `src/katana`: Pokopia mit Archiv, Objektdatenbanken, Texttabellen, G1M, G1T, Animationen und Sounds

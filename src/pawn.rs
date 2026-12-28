@@ -1,5 +1,5 @@
-//! Compiled Pawn scripts (AMX with cells of 64 bits), which Sword, Shield and
-//! both Let's Go games use. They are turned into the same steps as Lua.
+//! Compiled Pawn scripts (AMX with cells of 64 bits), which Sword and Shield
+//! use. They are turned into the same steps as Lua.
 //!
 //! The machine has two registers and a stack. Their contents are followed as
 //! expressions, so that a call shows what it is given.

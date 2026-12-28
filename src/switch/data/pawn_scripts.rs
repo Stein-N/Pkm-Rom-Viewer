@@ -1,4 +1,4 @@
-//! Scripts of Sword, Shield and the Let's Go games as records. Functions that
+//! Scripts of Sword and Shield as records. Functions that
 //! many files have in common are listed once.
 
 use super::scripts::Scripts;
