@@ -4,6 +4,7 @@ use super::bch::{Bch, Kind as Table};
 use super::rom::{Garc, Rom, leaves, package};
 use super::world::Atlas;
 use super::names::Names;
+use super::data::layout;
 use super::{clim, data, gallery, motion, sound};
 use crate::audio::Sound;
 use crate::bytes::Bytes;
@@ -11,7 +12,7 @@ use crate::cast::{Cast, readable};
 use crate::gamedata::Dataset;
 use crate::library::{Asset, Kind, LoadedModel, Source};
 use crate::scene::{Clip, Model, NamedClip, Pose, Texture};
-use crate::{sorting, text};
+use crate::{sorting, text, topview};
 use crate::world::World;
 use anyhow::{Context, Result, bail};
 use rayon::prelude::*;
@@ -35,6 +36,8 @@ enum Loc {
     Wave(usize, Option<usize>, usize, usize),
     /// Map grid
     World(usize),
+    /// Map seen from above
+    TopView(usize),
 }
 
 pub struct N3dsSource {
@@ -44,9 +47,12 @@ pub struct N3dsSource {
     /// Texture name -> file, member and BCH holding it
     textures: HashMap<String, Vec<(usize, usize, usize)>>,
     atlas: Option<Atlas>,
+    plan: Option<data::Plan>,
     data: OnceLock<Arc<Dataset>>,
 }
 
+/// Category of the pictures of maps
+const TOP_VIEWS: &str = "Karten (Draufsicht)";
 const CHARACTERS: &str = "a/0/2/1";
 const POKEMON: &str = "a/0/0/8";
 const CRIES: &str = "a/1/0/0";
@@ -90,7 +96,24 @@ impl N3dsSource {
             assets.push(Asset { kind: Kind::World, group: e.group.into(), name: e.name, path });
             locs.push(Loc::World(e.grid));
         }
-        Ok(Self { rom, assets, locs, textures, atlas, data: OnceLock::new() })
+        let plan = atlas.as_ref().and_then(|a| Some(data::Plan::read(&rom, data::Pair::of(&rom.code)?, a.place_names())));
+        for (z, name) in plan.iter().flat_map(|p| p.names.iter().enumerate()).filter(|(z, _)| plan.as_ref().is_some_and(|p| p.frame(*z).width > 0)) {
+            assets.push(Asset { kind: Kind::Texture, group: TOP_VIEWS.into(), name: name.clone(), path: format!("map/{z}") });
+            locs.push(Loc::TopView(z));
+        }
+        Ok(Self { rom, assets, locs, textures, atlas, plan, data: OnceLock::new() })
+    }
+
+    /// A map from above with sixteen pixels for each field
+    fn top_view(&self, zone: usize) -> Result<Texture> {
+        let (plan, atlas) = (self.plan.as_ref().context("maps")?, self.atlas.as_ref().context("maps")?);
+        let f = plan.frame(zone);
+        // Fields from the corner of the grid
+        let [x, y, w, h] = [f.x, f.y, f.width, f.height].map(|n| n * layout::BLOCK);
+        let touches = |from: usize, len: usize, piece: usize| from < (piece + 1) * layout::SIDE && piece * layout::SIDE < from + len;
+        let world = atlas.load(&self.rom, plan.zones[zone].grid, &|column, row| touches(x, w, column) && touches(y, h, row))?;
+        let size = |n: usize| n as f32 * layout::UNIT;
+        Ok(topview::draw(&world, topview::View { corner: [size(x), size(y)], size: [size(w), size(h)], scale: 16.0 / layout::UNIT, open: false }))
     }
 
     fn member<T>(&self, file: usize, member: usize, f: impl FnOnce(&[&[u8]]) -> Result<T>) -> Result<T> {
@@ -531,7 +554,8 @@ impl Source for N3dsSource {
         data::known(&self.rom)
     }
     fn data(&self) -> Option<Arc<Dataset>> {
-        self.has_data().then(|| self.data.get_or_init(|| Arc::new(data::read(&self.rom))).clone())
+        let plan = self.plan.as_ref().filter(|_| self.has_data())?;
+        Some(self.data.get_or_init(|| Arc::new(data::read(&self.rom, &self.assets, plan))).clone())
     }
 
     fn load_model(&self, asset: usize, variant: usize) -> Result<LoadedModel> {
@@ -560,6 +584,7 @@ impl Source for N3dsSource {
                 let b = Bch::parse(parts.get(part).context("texture file")?)?;
                 (0..b.count(Table::Texture)).map(|i| b.texture(i)).collect()
             }),
+            Loc::TopView(zone) => Ok(vec![self.top_view(zone)?]),
             Loc::Picture(file, member) => Ok(vec![clim::image(&unpacked(file, member)?, &self.assets[asset].name)?]),
             Loc::Pictures(file, member, set) => {
                 let d = unpacked(file, member)?;
@@ -572,7 +597,7 @@ impl Source for N3dsSource {
 
     fn load_world(&self, asset: usize, _variant: usize) -> Result<World> {
         let (Some(&Loc::World(grid)), Some(atlas)) = (self.locs.get(asset), &self.atlas) else { bail!("not a map") };
-        let mut world = atlas.load(&self.rom, grid)?;
+        let mut world = atlas.load(&self.rom, grid, &|_, _| true)?;
         world.name = self.assets[asset].name.clone();
         Ok(world)
     }

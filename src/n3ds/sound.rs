@@ -85,6 +85,31 @@ pub fn names(d: &[u8]) -> Result<HashMap<usize, String>> {
     Ok(out)
 }
 
+/// Name of each sound of a CSAR by its number, and the file it streams, if it
+/// is one of the songs next to the archive
+pub fn songs(d: &[u8]) -> Result<Vec<(String, Option<String>)>> {
+    let strings = block(d, b"STRG")? + 8;
+    let table = strings + d.u32_at(strings + 4)? as usize;
+    let count = d.u32_at(table)? as usize;
+    let string = |i: usize| -> Result<String> {
+        let e = table + 4 + 12 * i;
+        Ok(d.fixed_str(table + d.u32_at(e + 4)? as usize, d.u32_at(e + 8)? as usize)?)
+    };
+    let info = block(d, b"INFO")? + 8;
+    let list = |kind: u32| -> Result<Vec<usize>> {
+        let i = (0..8).find(|i| d.u32_at(info + 8 * i).is_ok_and(|k| k == kind)).context("list missing")?;
+        let base = info + d.u32_at(info + 8 * i + 4)? as usize;
+        (0..d.u32_at(base)? as usize).map(|i| Ok(base + d.u32_at(base + 8 + 8 * i)? as usize)).collect()
+    };
+    let (sounds, files) = (list(0x2100)?, list(0x2106)?);
+    let outside = |e: usize| -> Option<String> {
+        let file = *files.get(d.u32_at(e).ok()? as usize)?;
+        // A stream whose file is stored elsewhere, with its name
+        (d.u32_at(e + 12).ok()? == 0x2201 && d.u32_at(file).ok()? == 0x220D).then(|| d.fixed_str(file + d.u32_at(file + 4).ok()? as usize, 64).ok())?
+    };
+    Ok(sounds.iter().enumerate().filter(|(i, _)| *i < count).map(|(i, e)| (string(i).unwrap_or_default(), outside(*e))).collect())
+}
+
 /// Position of a block listed in the common file header.
 fn block(d: &[u8], magic: &[u8]) -> Result<usize> {
     (0..d.u16_at(16)? as usize)

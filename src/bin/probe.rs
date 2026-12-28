@@ -1327,7 +1327,9 @@ fn main() -> Result<()> {
             if path.is_file() {
                 let s = pawn::read(&std::fs::read(path)?)?;
                 let list = s.functions()?;
-                let f = list[args.get(2).and_then(|n| n.parse::<usize>().ok()).unwrap_or(0)];
+                // By its number, or "@" and the cell it starts at
+                let at = args.get(2).and_then(|n| n.strip_prefix('@')?.parse::<usize>().ok());
+                let f = at.map_or_else(|| list.get(args.get(2).and_then(|n| n.parse::<usize>().ok()).unwrap_or(0)), |a| list.iter().find(|f| f.0 == a)).copied().context("no such function")?;
                 let steps = s.steps(f.0, f.1, &|_| None, &native)?;
                 let results = flow::results(&steps);
                 let e = |e: &std::rc::Rc<flow::Expr>| e.show(&|n| n.to_owned(), &results);
@@ -1347,6 +1349,8 @@ fn main() -> Result<()> {
                 return Ok(());
             }
             let t = Instant::now();
+            // With a third argument all calls go into that file, one a line
+            let mut listed = String::new();
             let (mut files, mut functions, mut steps, mut bad, mut calls) = (0, 0, 0, Vec::new(), 0);
             for f in std::fs::read_dir(path)?.flatten() {
                 let Ok(s) = pawn::read(&std::fs::read(f.path())?) else { bad.push(format!("{:?}: not read", f.file_name())); continue };
@@ -1354,11 +1358,22 @@ fn main() -> Result<()> {
                 for g in s.functions().unwrap_or_default() {
                     functions += 1;
                     match s.steps(g.0, g.1, &|_| None, &native) {
-                        Ok(l) => { steps += l.len(); calls += l.iter().filter(|s| matches!(s.action, Action::Call { .. })).count(); }
+                        Ok(l) => {
+                            steps += l.len();
+                            calls += l.iter().filter(|s| matches!(s.action, Action::Call { .. })).count();
+                            let results = flow::results(&l);
+                            for a in l.iter().filter(|_| args.len() > 2) {
+                                if let Action::Call { function, arguments, .. } = &a.action {
+                                    let show = |e: &std::rc::Rc<flow::Expr>| e.show(&|n| n.to_owned(), &results);
+                                    listed += &format!("{}\t{}\t{}\t{}\n", f.file_name().to_string_lossy(), g.0, show(function), arguments.iter().map(show).collect::<Vec<_>>().join("\t"));
+                                }
+                            }
+                        }
                         Err(e) => bad.push(format!("{:?} {}: {e:#}", f.file_name(), g.0)),
                     }
                 }
             }
+            if let Some(out) = args.get(2) { std::fs::write(out, listed)?; }
             println!("{files} files, {functions} functions, {steps} steps, {calls} calls, {} errors in {:?}", bad.len(), t.elapsed());
             bad.iter().take(12).for_each(|b| println!("  {b}"));
         }

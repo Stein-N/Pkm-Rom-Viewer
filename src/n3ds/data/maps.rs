@@ -1,0 +1,300 @@
+//! What is on the maps of the sixth generation: people, ways to other maps,
+//! signs, triggers, and where one can walk at which height.
+
+use super::files::{Files, Members, Pair};
+use super::layout::{BLOCK, Frame, Grid, Ground, SIDE, UNIT, Zone};
+use super::scripts::Scripts;
+use super::tables::{Index, item_id};
+use super::texts::{SYSTEM, Texts};
+use super::wild;
+use crate::bytes::Bytes;
+use crate::cast::readable;
+use crate::gamedata::{Dataset, field, grid};
+use crate::n3ds::bch::Bch;
+use crate::n3ds::rom::{Garc, Rom, package};
+use rayon::prelude::*;
+use serde_json::{Value, json};
+use std::collections::{BTreeMap, HashMap, HashSet};
+
+/// Archives with the maps
+pub struct Places {
+    pub zones: &'static str,
+    pub grids: &'static str,
+    pub pieces: &'static str,
+    /// Models of people, and the list that says which one a number means
+    pub models: &'static str,
+    pub people: &'static str,
+}
+
+pub fn places(pair: Pair) -> Places {
+    match pair {
+        Pair::XY => Places { zones: "a/0/1/2", grids: "a/0/4/2", pieces: "a/0/4/1", models: "a/0/2/1", people: "a/0/2/2" },
+        _ => Places { zones: "a/0/1/3", grids: "a/0/4/0", pieces: "a/0/3/9", models: "a/0/2/1", people: "a/0/2/2" },
+    }
+}
+
+/// Maps of a game without what is on them
+pub struct Plan {
+    pub zones: Vec<Zone>,
+    pub grids: Vec<Grid>,
+    /// Names of the maps as in their records
+    pub names: Vec<String>,
+    /// Internal name of each map: "t101r0101"
+    pub inner: Vec<String>,
+}
+
+fn all(rom: &Rom, path: &str) -> Members {
+    rom.find(path).map(|f| super::files::members(rom, f)).unwrap_or_default()
+}
+
+impl Plan {
+    pub fn read(rom: &Rom, pair: Pair, places_of: &[String]) -> Self {
+        let p = places(pair);
+        let zones = Zone::all(&all(rom, p.zones));
+        let grids: Vec<Grid> = all(rom, p.grids).iter().map(|d| Grid::parse(d).unwrap_or_default()).collect();
+        // Map pieces are named after the place they show: "t101r0101_00_00".
+        let pieces = rom.find(p.pieces).and_then(|f| Garc::parse(rom.data(f)).ok());
+        let first = |z: &Zone| grids.get(z.grid)?.pieces.iter().flatten().next().copied();
+        let wanted: HashSet<usize> = zones.iter().filter_map(first).collect();
+        let found: HashMap<usize, String> = wanted.into_par_iter().filter_map(|i| {
+            let d = pieces.as_ref()?.get(i);
+            let name = Bch::parse(package(&d)?.1.get(1)?).ok()?.model_names().into_iter().next()?;
+            Some((i, name.split('_').next()?.to_owned()))
+        }).collect();
+        let inner: Vec<String> = zones.iter().map(|z| first(z).and_then(|p| found.get(&p)).cloned().unwrap_or_default()).collect();
+        let name = |z: &Zone| places_of.get(z.name).filter(|n| readable(n) && *n != "???");
+        let mut seen: HashMap<&str, usize> = HashMap::new();
+        zones.iter().filter_map(name).for_each(|n| *seen.entry(n).or_default() += 1);
+        // Many rooms share the name of their town.
+        // The place itself: the first one that belongs to no other. Test maps come before all.
+        let mut main: HashMap<&str, usize> = HashMap::new();
+        for (i, n) in zones.iter().enumerate().filter(|(i, z)| z.parent == *i && !inner[*i].starts_with("test")).filter_map(|(i, z)| Some((i, name(z)?))) {
+            main.entry(n).or_insert(i);
+        }
+        let names = zones.iter().enumerate().map(|(i, z)| match name(z) {
+            Some(n) if seen[n.as_str()] == 1 || main.get(n.as_str()) == Some(&i) => n.clone(),
+            Some(n) if inner[i].is_empty() || inner[i].starts_with("world") => format!("{n} · {i:03}"),
+            Some(n) => format!("{n} · {} ({i:03})", inner[i]),
+            None => format!("Karte {i:03}"),
+        }).collect();
+        Self { zones, grids, names, inner }
+    }
+
+    pub fn frame(&self, zone: usize) -> Frame {
+        self.zones.get(zone).and_then(|z| self.grids.get(z.grid)).map(|g| g.frame(zone)).unwrap_or_default()
+    }
+}
+
+/// Two digits are enough, and more would show how numbers are stored.
+fn tidy(v: f32) -> Value {
+    json!((v as f64 * 100.0).round() / 100.0)
+}
+
+/// Grid of a map with its heights
+struct Walk {
+    rows: Vec<String>,
+    barriers: Vec<Value>,
+    heights: Value,
+    stacked: Vec<Value>,
+}
+
+fn walk(g: &Grid, zone: usize, f: Frame, ground: &HashMap<usize, Ground>) -> Walk {
+    let (w, h) = (f.width * BLOCK, f.height * BLOCK);
+    let mut rows = vec![vec![field::OUTSIDE; w]; h];
+    let mut heights: Vec<Vec<Option<f32>>> = vec![vec![None; w]; h];
+    let (mut barriers, mut stacked) = (Vec::new(), Vec::new());
+    for (y, row) in rows.iter_mut().enumerate() {
+        for (x, sign) in row.iter_mut().enumerate() {
+            let (gx, gy) = (x + f.x * BLOCK, y + f.y * BLOCK);
+            let Some(p) = g.pieces.get(gy / SIDE * g.width + gx / SIDE).copied().flatten().and_then(|p| ground.get(&p)) else { continue };
+            if !g.is_of(zone, gx / BLOCK, gy / BLOCK) {
+                continue;
+            }
+            let Some(t) = p.tiles.get(gy % SIDE * SIDE + gx % SIDE) else { continue };
+            let (s, sides) = t.sign();
+            *sign = s;
+            barriers.extend(sides.iter().map(|s| json!({"x": x, "y": y, "side": s})));
+            let levels = p.heights(gx % SIDE, gy % SIDE);
+            heights[y][x] = levels.first().copied();
+            if levels.len() > 1 && s != field::BLOCKED {
+                stacked.push(json!({"x": x, "y": y, "heights": levels.iter().map(|l| tidy(*l)).collect::<Vec<_>>()}));
+            }
+        }
+    }
+    let different: HashSet<u32> = heights.iter().flatten().flatten().map(|h| h.to_bits()).collect();
+    let heights = match different.len() {
+        0 => Value::Null,
+        1 => heights.iter().flatten().flatten().next().map_or(Value::Null, |h| tidy(*h)),
+        _ => heights.iter().map(|r| r.iter().map(|h| h.map_or(Value::Null, tidy)).collect::<Value>()).collect(),
+    };
+    Walk { rows: rows.into_iter().map(|r| r.into_iter().collect()).collect(), barriers, heights, stacked }
+}
+
+/// The compass of the lists: direction and the step behind the edge
+const SIDES: [(&str, i64, i64); 4] = [("north", 0, -1), ("south", 0, 1), ("west", -1, 0), ("east", 1, 0)];
+
+fn facing(v: u16) -> Value {
+    match v {
+        0 => json!("up"),
+        1 => json!("down"),
+        2 => json!("left"),
+        3 => json!("right"),
+        n => json!(n),
+    }
+}
+
+/// A way to another map: its place in the lists of the maps
+struct Way {
+    zone: usize,
+    index: usize,
+    /// One walks on without a door. The direction is the one of travel.
+    open: Option<&'static str>,
+    x: i64,
+    y: i64,
+}
+
+impl Way {
+    fn parse(e: &[u8], f: Frame) -> Option<(Self, f32, usize, usize)> {
+        let (width, depth) = (e.u16_at(14).ok()? as usize, e.u16_at(16).ok()? as usize);
+        // The middle in world units
+        let corner = |at: usize, size: usize| Some((e.i16_at(at).ok()? as f32 / UNIT - size as f32 / 2.0).round() as i64);
+        let open = (e[5] == 5).then(|| ["south", "north", "east", "west"].get(e[4] as usize).copied()).flatten();
+        let way = Self {
+            zone: e.u16_at(0).ok()? as usize, index: e.u16_at(2).ok()? as usize, open,
+            x: corner(8, width)? - (f.x * BLOCK) as i64, y: corner(12, depth)? - (f.y * BLOCK) as i64,
+        };
+        Some((way, e.i16_at(10).ok()? as f32 / UNIT, width, depth))
+    }
+}
+
+/// Maps next to each other: those in the same grid, and those one walks on to
+fn connections(plan: &Plan, zone: usize, frames: &[Frame], ways: &[Vec<Way>]) -> Vec<Value> {
+    let own = &frames[zone];
+    let g = &plan.grids[plan.zones[zone].grid];
+    let mut out: BTreeMap<(usize, usize), Value> = BTreeMap::new();
+    if g.is_shared() {
+        for (x, y) in (own.y..own.y + own.height).flat_map(|y| (own.x..own.x + own.width).map(move |x| (x, y))).filter(|(x, y)| g.neighbor(*x as i64, *y as i64) == Some(zone)) {
+            for (d, (name, dx, dy)) in SIDES.into_iter().enumerate() {
+                let Some(other) = g.neighbor(x as i64 + dx, y as i64 + dy).filter(|o| *o != zone && *o < frames.len()) else { continue };
+                let o = &frames[other];
+                let offset = if dx == 0 { o.x as i64 - own.x as i64 } else { o.y as i64 - own.y as i64 };
+                out.entry((d, other)).or_insert_with(|| json!({"direction": name, "map": format!("map/{other}"), "offset": offset * BLOCK as i64}));
+            }
+        }
+    }
+    for w in &ways[zone] {
+        let Some((d, direction)) = w.open.and_then(|o| Some((SIDES.iter().position(|s| s.0 == o)?, o))) else { continue };
+        let Some(t) = ways.get(w.zone).and_then(|l| l.get(w.index)) else { continue };
+        let offset = if matches!(direction, "north" | "south") { w.x - t.x } else { w.y - t.y };
+        out.entry((d, w.zone)).or_insert_with(|| json!({"direction": direction, "map": format!("map/{}", w.zone), "offset": offset}));
+    }
+    out.into_values().collect()
+}
+
+/// Writes the records of all maps and their wild Pokémon.
+#[allow(clippy::too_many_arguments)]
+pub fn write(rom: &Rom, files: &Files, plan: &Plan, index: &Index, scripts: &mut Scripts, texts: &mut Texts, paths: &HashSet<&str>, out: &mut Dataset) {
+    let p = places(files.pair);
+    if plan.zones.is_empty() {
+        out.notes.push("Die Karten wurden nicht gefunden.".into());
+        return;
+    }
+    let frames: Vec<Frame> = (0..plan.zones.len()).map(|z| plan.frame(z)).collect();
+    let pieces = rom.find(p.pieces).and_then(|f| Garc::parse(rom.data(f)).ok());
+    let used: HashSet<usize> = plan.zones.iter().filter_map(|z| plan.grids.get(z.grid)).flat_map(|g| g.pieces.iter().flatten().copied()).collect();
+    let ground: HashMap<usize, Ground> = used.into_par_iter().filter_map(|i| Some((i, Ground::parse(&pieces.as_ref()?.get(i))?))).collect();
+    // Number of a person's look -> member with the model
+    let models: HashMap<u16, u16> = all(rom, p.people).iter().filter_map(|d| Some((d.u16_at(0).ok()?, d.u16_at(20).ok()?))).collect();
+    let ways: Vec<Vec<Way>> = plan.zones.iter().enumerate().map(|(z, zone)| zone.lists()[2].iter().filter_map(|e| Some(Way::parse(e, frames[z])?.0)).collect()).collect();
+    let empty = Grid::default();
+    for (z, zone) in plan.zones.iter().enumerate() {
+        let f = frames[z];
+        let id = format!("map/{z}");
+        let grid_of = plan.grids.get(zone.grid).unwrap_or(&empty);
+        let place = |x: i64, y: i64| (x - (f.x * BLOCK) as i64, y - (f.y * BLOCK) as i64);
+        let [signs, people, exits, triggers, more] = zone.lists();
+        let word = |e: &[u8], at: usize| e.u16_at(at).unwrap_or(0);
+        let signs: Vec<Value> = signs.iter().enumerate().map(|(i, e)| {
+            let (x, y) = place(word(e, 8).into(), word(e, 10).into());
+            json!({
+                "number": i, "x": x, "y": y, "width": word(e, 12), "depth": word(e, 14), "height": tidy(e.i32_at(16).unwrap_or(0) as f32 / UNIT), "kind": word(e, 2),
+                "read_facing": word(e, 4), "script": scripts.used(word(e, 0), z, &format!("sign/{i}")),
+            })
+        }).collect();
+        let people: Vec<Value> = people.iter().map(|e| {
+            let number = word(e, 0);
+            let (x, y) = place(word(e, 40).into(), word(e, 42).into());
+            let script = word(e, 10);
+            let mut v = json!({
+                "number": number, "x": x, "y": y, "height": tidy(e.f32_at(44).unwrap_or(0.0) / UNIT), "facing": facing(word(e, 12)), "movement": format!("movement_{}", word(e, 4)),
+                "range": {"x": word(e, 24), "y": word(e, 26)}, "sprite_number": word(e, 2), "event_hides": if word(e, 8) == 0 { Value::Null } else { json!(word(e, 8)) },
+                "script": scripts.used(script, z, &format!("person/{number}")),
+            });
+            if let Some(path) = models.get(&word(e, 2)).map(|m| format!("{}#{m}.0", p.models)).filter(|p| paths.contains(p.as_str())) {
+                v["model"] = json!(path);
+            }
+            if let Some(t) = scripts.trainer(script) {
+                v["trainer"] = t;
+                v["sight"] = json!(word(e, 14));
+            } else if word(e, 14) != 0 {
+                v["sight"] = json!(word(e, 14));
+            }
+            if let Some((item, count)) = scripts.item(script) {
+                (v["item"], v["quantity"]) = (item_id(item), json!(count));
+            }
+            v
+        }).collect();
+        let exits: Vec<Value> = exits.iter().enumerate().filter_map(|(i, e)| {
+            let (w, height, width, depth) = Way::parse(e, f)?;
+            let mut v = json!({"number": i, "x": w.x, "y": w.y, "height": tidy(height), "width": width, "depth": depth, "to_warp": w.index, "to_map": Value::Null});
+            match ways.get(w.zone) {
+                Some(to) => {
+                    v["to_map"] = json!(format!("map/{}", w.zone));
+                    (v["to_x"], v["to_y"]) = to.get(w.index).map(|t| (json!(t.x), json!(t.y))).unwrap_or_default();
+                }
+                // Filled in by the program, such as in elevators
+                None => (v["set_by_program"], v["to_warp"]) = (json!(true), Value::Null),
+            }
+            Some(v)
+        }).collect();
+        let triggers: Vec<Value> = triggers.iter().chain(&more).enumerate().map(|(i, e)| {
+            let (x, y) = place(word(e, 12).into(), word(e, 14).into());
+            let variable = word(e, 4);
+            json!({
+                "number": i, "x": x, "y": y, "height": tidy(e.i16_at(20).unwrap_or(0) as f32 / UNIT), "width": word(e, 16), "depth": word(e, 18),
+                "variable": if variable == 0 { Value::Null } else { json!(format!("VAR_0x{variable:04X}")) }, "value": word(e, 2),
+                "script": scripts.used(word(e, 0), z, &format!("trigger/{i}")),
+            })
+        }).collect();
+        let ways_on = walk(grid_of, z, f, &ground);
+        let mut v = json!({
+            "number": z, "inner_name": plan.inner[z], "width": f.width * BLOCK, "height": f.height * BLOCK,
+            "matrix": {"number": zone.grid, "x": f.x, "y": f.y, "width": f.width, "height": f.height, "fields": BLOCK},
+            "place": index.places.get(zone.name).filter(|n| readable(n)), "area": zone.area, "music": scripts.song(zone.song),
+            // The other numbers are no weather that one knows from their maps.
+            "weather": match zone.settings & 31 { 0 => json!("clear"), 5 => json!("sandstorm"), _ => Value::Null },
+            "signs": signs, "people": people, "warps": exits, "triggers": triggers, "hidden_items": [],
+            "connections": if grid_of.width > 0 { connections(plan, z, &frames, &ways) } else { Vec::new() },
+            "fields": grid(ways_on.rows), "barriers": ways_on.barriers, "heights": ways_on.heights, "setup": scripts.start(z),
+        });
+        if paths.contains(id.as_str()) {
+            v["picture"] = json!(id);
+        }
+        if !ways_on.stacked.is_empty() {
+            v["levels"] = ways_on.stacked.into();
+        }
+        if zone.parent != z && zone.parent < plan.zones.len() {
+            v["part_of"] = json!(format!("map/{}", zone.parent));
+        }
+        let areas = wild::areas(&zone.wild, files.pair);
+        if !areas.is_empty() {
+            v["encounters"] = json!(format!("encounters/{z}"));
+            out.add("encounters", format!("encounters/{z}"), plan.names[z].clone(), json!({"map": id, "areas": areas}));
+        }
+        // The name shown when one enters
+        if let Some(file) = index.places_file {
+            texts.used((SYSTEM, file, zone.name), &id, "place");
+        }
+        out.add("maps", id, plan.names[z].clone(), v);
+    }
+}

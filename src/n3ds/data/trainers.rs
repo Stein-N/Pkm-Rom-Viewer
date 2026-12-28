@@ -196,8 +196,8 @@ fn guest(e: &[u8]) -> Option<Value> {
 
 /// Trainers of the Battle Maison or Battle Tree. Each brings some of the
 /// Pokémon in its list, by chance.
-pub fn guests(files: &Files, small: &[Members], all: &[Members], texts: &Texts, class_names: usize, out: &mut Dataset) {
-    let classes = texts.find(|l| l.len() == files.classes.len() && l.iter().any(|t| t.contains("Trainer") || t.contains("Dresseur"))).unwrap_or(class_names);
+pub fn guests(files: &Files, small: &[Members], all: &[Members], texts: &Texts, out: &mut Dataset) {
+    let classes = texts.find(|l| l.len() == files.classes.len() && l.iter().any(|t| t.contains("Trainer") || t.contains("Dresseur"))).unwrap_or(0);
     // Class, number of Pokémon, then their numbers
     let is_list = |m: &&Members| {
         m.len() > 40 && m.iter().all(|d| d.len() >= 4 && d.u16_at(2).is_ok_and(|n| n > 0 && 4 + 2 * n as usize <= d.len() + 2 && d.len() < 8 + 2 * n as usize) && d.u16_at(0).is_ok_and(|c| (c as usize) < files.classes.len()))

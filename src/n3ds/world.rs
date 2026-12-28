@@ -13,12 +13,12 @@ use crate::cast::readable;
 use crate::scene::{Clip, Model, Texture};
 use crate::text;
 use crate::seam::{Claim, Ground, Owners, Sheet};
-use crate::world::{Builder, Layer, Motion, Piece, Place, World};
+use crate::world::{Builder, FieldGrid, Layer, Motion, Piece, Place, World};
 use anyhow::{Context, Result};
 use glam::{EulerRot, Mat4, Quat, Vec3};
 use rayon::prelude::*;
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 const PIECES: &str = "a/0/3/9";
 const GRIDS: &str = "a/0/4/0";
@@ -327,7 +327,13 @@ impl Atlas {
         self.grids[grid].pieces.iter().filter(|p| **p != EMPTY).count()
     }
 
-    pub fn load(&self, rom: &Rom, grid: usize) -> Result<World> {
+    /// Text with the name of a place by its number
+    pub fn place_names(&self) -> &[String] {
+        &self.names
+    }
+
+    /// `only` picks pieces by column and row.
+    pub fn load(&self, rom: &Rom, grid: usize, only: &(dyn Fn(usize, usize) -> bool + Sync)) -> Result<World> {
         let whole = (grid == REGION).then(|| self.region());
         let grids: Vec<usize> = whole.map_or_else(|| vec![grid], |r| r.grids.keys().copied().collect());
         let (pieces, objects) = (archive(rom, PIECES)?, archive(rom, OBJECTS)?);
@@ -338,7 +344,7 @@ impl Atlas {
                 let grid = &self.grids[id];
                 let zone = self.zones.iter().find(|z| z.grid == id);
                 let area = zone.and_then(|z| Area::read(&areas.get(z.area)).ok()).unwrap_or_default();
-                let cells: Vec<usize> = (0..grid.pieces.len()).filter(|&i| grid.pieces[i] != EMPTY).collect();
+                let cells: Vec<usize> = (0..grid.pieces.len()).filter(|&i| grid.pieces[i] != EMPTY && only(i % grid.width, i / grid.width)).collect();
                 let load = |i: usize| {
                     let middle = Vec3::new((i % grid.width) as f32 + 0.5, 0.0, (i / grid.width) as f32 + 0.5) * PIECE;
                     let data = pieces.get(grid.pieces[i] as usize);
@@ -378,9 +384,17 @@ impl Atlas {
         let mut b = Builder::default();
         cells.into_iter().for_each(|c| b.cell(c.1));
         let mut world = b.finish();
-        if let Some(r) = whole {
-            world.places = self.places(r);
-        }
+        let field = |matrix: usize, place| FieldGrid { matrix, unit: TILE, place };
+        world.grids = match whole {
+            Some(r) => {
+                world.places = self.places(r);
+                r.grids.iter().map(|(g, sheet)| {
+                    let sheet = sheet.clone();
+                    field(*g, Arc::new(move |p| sheet.place(p)))
+                }).collect()
+            }
+            None => vec![field(grid, Arc::new(|p| p))],
+        };
         Ok(world)
     }
 

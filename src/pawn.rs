@@ -1,5 +1,5 @@
-//! Compiled Pawn scripts (AMX with cells of 64 bits), which Sword and Shield
-//! use. They are turned into the same steps as Lua.
+//! Compiled Pawn scripts (AMX), with cells of 64 bits in Sword and Shield and of
+//! 32 bits on the Nintendo 3DS. They are turned into the same steps as Lua.
 //!
 //! The machine has two registers and a stack. Their contents are followed as
 //! expressions, so that a call shows what it is given.
@@ -13,12 +13,16 @@ use std::rc::Rc;
 
 type E = Rc<Expr>;
 
-/// Cell size in bytes
-const CELL: i64 = 8;
-const MAGIC: u16 = 0xF1E1;
+/// Mark of a script with its cell size in bytes
+const MAGIC: [(u16, i64); 2] = [(0xF1E1, 8), (0xF1E0, 4)];
 
+#[derive(Default)]
 pub struct Script {
+    /// Size of a cell in bytes
+    cell: i64,
     code: Vec<i64>,
+    /// Lists and texts of the script, in cells
+    pub data: Vec<i64>,
     /// Checksums of the functions of the program that it calls
     pub natives: Vec<u32>,
     /// Cell at which the script starts
@@ -45,16 +49,18 @@ fn cells(d: &[u8]) -> Vec<i64> {
 }
 
 pub fn read(d: &[u8]) -> Result<Script> {
-    ensure!(d.u16_at(4)? == MAGIC, "not a script with 64 bits");
+    let mark = d.u16_at(4)?;
+    let cell = MAGIC.iter().find(|m| m.0 == mark).context("not a script")?.1;
     let word = |at: usize| d.u32_at(at).map(|v| v as usize);
     let (code, data) = (word(12)?, word(16)?);
     ensure!(d.u16_at(8)? & 4 != 0 && code <= data, "script is not packed");
     let mut list = cells(d.get(code..).context("code")?);
-    list.truncate((data - code) / CELL as usize);
+    let values = list.split_off(((data - code) / cell as usize).min(list.len()));
     let size = d.u16_at(10)? as usize;
-    ensure!(size >= 12, "size of an entry");
-    let natives = (word(36)?..word(40)?).step_by(size).map(|p| d.u32_at(p + 8)).collect::<Result<_>>()?;
-    Ok(Script { code: list, natives, start: word(28)? / CELL as usize })
+    // An address, then the checksum of the name
+    ensure!(size >= cell as usize + 4, "size of an entry");
+    let natives = (word(36)?..word(40)?).step_by(size).map(|p| d.u32_at(p + cell as usize)).collect::<Result<_>>()?;
+    Ok(Script { cell, code: list, data: values, natives, start: word(28)? / cell as usize })
 }
 
 /// An instruction and its operands
@@ -72,8 +78,8 @@ fn is_alone(op: i64) -> bool {
 
 impl Script {
     fn at(&self, i: usize) -> Result<Code> {
-        let cell = *self.code.get(i).context("end of the code")?;
-        let op = cell & 0xFFFF;
+        let word = *self.code.get(i).context("end of the code")?;
+        let op = word & 0xFFFF;
         // The larger ones have the operand in the same cell and mean the same as an older one.
         if op >= 162 {
             let plain = match op - 6 {
@@ -108,7 +114,7 @@ impl Script {
                 206 => 133,
                 _ => bail!("instruction {op}"),
             };
-            return Ok(Code { op: plain, given: vec![cell >> 32], len: 1 });
+            return Ok(Code { op: plain, given: vec![word >> (4 * self.cell)], len: 1 });
         }
         let count = match op {
             130 => 2 + 2 * usize::try_from(*self.code.get(i + 1).context("table")?).ok().filter(|n| *n < 10_000).context("table")?,
@@ -176,7 +182,7 @@ impl Script {
 
     /// Number of a function by the place of a call or jump and its distance
     fn target(&self, at: usize, by: i64) -> Result<usize> {
-        usize::try_from(at as i64 + by / CELL).ok().filter(|t| *t < self.code.len()).context("jump out of the code")
+        usize::try_from(at as i64 + by / self.cell).ok().filter(|t| *t < self.code.len()).context("jump out of the code")
     }
 
     /// Values of a table for a choice: value and place, the default first
@@ -325,9 +331,9 @@ fn word(s: impl Into<String>) -> E {
     Rc::new(Expr::Name(s.into()))
 }
 
-fn local(place: i64) -> String {
+fn local(place: i64, cell: i64) -> String {
     // Three cells lie between the frame and what the function is given.
-    if place >= 3 * CELL { format!("a{}", place / CELL - 2) } else { format!("v{}", -place / CELL) }
+    if place >= 3 * cell { format!("a{}", place / cell - 2) } else { format!("v{}", -place / cell) }
 }
 
 /// Signs from SHL, ADD and EQ on
@@ -436,7 +442,9 @@ impl Run<'_> {
 
     fn step(&self, at: usize, c: &Code, s: &mut State, out: &mut Vec<Step>, known: &mut HashMap<usize, State>) -> Result<bool> {
         let g = |i: usize| c.given.get(i).copied().unwrap_or(0);
-        let global = |a: i64| word(format!("g{}", a / CELL));
+        let cell = self.script.cell;
+        let local = |place: i64| local(place, cell);
+        let global = |a: i64| word(format!("g{}", a / cell));
         let unary = |sign, e: &E| Rc::new(Expr::Unary(sign, e.clone()));
         let binary = |sign, a: &E, b: &E| Rc::new(Expr::Binary(sign, a.clone(), b.clone()));
         let emit = |out: &mut Vec<Step>, action| out.push(Step { at, target: false, action });
@@ -452,7 +460,7 @@ impl Run<'_> {
             out.push(Step { at, target: false, action: Action::Set { target, value } });
         };
         let push = |s: &mut State, out: &mut Vec<Step>, e: E| {
-            let place = -(s.stack.len() as i64 + 1) * CELL;
+            let place = -(s.stack.len() as i64 + 1) * cell;
             if self.variables.contains(&place) {
                 out.push(Step { at, target: false, action: Action::Set { target: word(local(place)), value: e.clone() } });
                 s.stack.push(Slot { shown: word(local(place)), value: e, made: Some(out.len() - 1) });
@@ -462,7 +470,7 @@ impl Run<'_> {
         };
         // Whatever is used by its place is a variable for good.
         for p in places(c).iter().filter(|p| **p < 0) {
-            if let Some(slot) = usize::try_from(-p / CELL - 1).ok().and_then(|i| s.stack.get_mut(i)) {
+            if let Some(slot) = usize::try_from(-p / cell - 1).ok().and_then(|i| s.stack.get_mut(i)) {
                 slot.made = None;
             }
         }
@@ -517,10 +525,10 @@ impl Run<'_> {
             42 => s.primary = self.take(s, 1, out)?.remove(0),
             43 => s.other = self.take(s, 1, out)?.remove(0),
             44 => {
-                let n = g(0) / CELL;
+                let n = g(0) / cell;
                 if n < 0 {
                     for _ in 0..(-n).min(100_000) {
-                        let v = word(local(-(s.stack.len() as i64 + 1) * CELL));
+                        let v = word(local(-(s.stack.len() as i64 + 1) * cell));
                         s.stack.push(Slot { shown: v.clone(), value: v, made: None });
                     }
                 } else {
@@ -540,16 +548,16 @@ impl Run<'_> {
                 // The amount of bytes it is given lies on top.
                 let count = s.stack.last().and_then(|n| n.value.whole()).context("call without a number")?;
                 self.take(s, 1, out)?;
-                let arguments = self.take(s, usize::try_from(count / CELL).unwrap_or(0), out)?;
+                let arguments = self.take(s, usize::try_from(count / cell).unwrap_or(0), out)?;
                 emit(out, Action::Call { function: word(format!("function_{to}")), arguments, position: at });
                 s.primary = Rc::new(Expr::Returned(at, 0));
             }
             123 | 135 | 158 | 159 => {
                 let id = *self.script.natives.get(usize::try_from(g(0)).unwrap_or(usize::MAX)).context("function of the program")?;
-                let arguments = if c.op == 135 || c.op == 159 { self.take(s, usize::try_from(g(1) / CELL).unwrap_or(0), out)? } else {
+                let arguments = if c.op == 135 || c.op == 159 { self.take(s, usize::try_from(g(1) / cell).unwrap_or(0), out)? } else {
                     // The caller cleans up the stack itself.
                     let count = s.stack.last().and_then(|n| n.value.whole()).context("call without a number")?;
-                    s.stack.iter().rev().skip(1).take(usize::try_from(count / CELL).unwrap_or(0)).map(|l| l.shown.clone()).collect()
+                    s.stack.iter().rev().skip(1).take(usize::try_from(count / cell).unwrap_or(0)).map(|l| l.shown.clone()).collect()
                 };
                 emit(out, Action::Call { function: word((self.native)(id)), arguments, position: at });
                 s.primary = Rc::new(Expr::Returned(at, 0));
@@ -680,7 +688,7 @@ mod tests {
     fn file(code: &[i64], natives: &[u32]) -> Vec<u8> {
         let head = 60 + 12 * natives.len();
         let mut d = vec![0; 60];
-        d[4..6].copy_from_slice(&MAGIC.to_le_bytes());
+        d[4..6].copy_from_slice(&MAGIC[0].0.to_le_bytes());
         (d[8], d[10]) = (4, 12);
         for (at, v) in [(12, head), (16, head + 8 * code.len()), (20, head + 8 * code.len()), (28, 8), (36, 60), (40, head)] {
             d[at..at + 4].copy_from_slice(&(v as u32).to_le_bytes());

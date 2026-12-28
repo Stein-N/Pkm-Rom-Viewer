@@ -8,6 +8,7 @@ use glam::{Mat3, Mat4, Vec2, Vec3};
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::ops::Range;
+use std::sync::Arc;
 
 /// What a batch belongs to, so that parts can be hidden.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, PartialOrd, Ord)]
@@ -213,6 +214,17 @@ impl Collision {
     }
 }
 
+/// Where the maps of a grid are in a world
+#[derive(Clone)]
+pub struct FieldGrid {
+    /// Its number in the data
+    pub matrix: usize,
+    /// World units of a field
+    pub unit: f32,
+    /// Moves a position in the grid to the one in the world
+    pub place: Arc<dyn Fn(Vec3) -> Vec3 + Send + Sync>,
+}
+
 #[derive(Default)]
 pub struct World {
     pub name: String,
@@ -233,6 +245,8 @@ pub struct World {
     pub matrix: Option<usize>,
     /// Id of the map in the data of games that measure in meters
     pub map: Option<String>,
+    /// Grids of fields in it, for games whose fields differ from those of the DS
+    pub grids: Vec<FieldGrid>,
     /// Corners of the part to show first, where scenery reaches far beyond it
     pub focus: Option<(Vec3, Vec3)>,
 }
