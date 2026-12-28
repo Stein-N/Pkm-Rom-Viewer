@@ -492,6 +492,30 @@ fn main() -> Result<()> {
             if args.get(5).is_none() { return Ok(()); }
             std::fs::write(format!("{}.json", arg(3)?), serde_json::Value::from(checks).to_string())?;
         }
+        // opacity <game>: vertices that are not solid although their material is, and
+        // triangles cut out by their vertices
+        "opacity" => {
+            let lib = library::open(Path::new(arg(1)?))?;
+            let (mut models, mut wrong, mut cut) = (0, 0, 0);
+            for (i, a) in lib.assets().iter().enumerate().filter(|(_, a)| a.kind == Kind::Model) {
+                let Ok(l) = lib.load_model(i, 0) else { continue };
+                models += 1;
+                for m in &l.model.meshes {
+                    let material = &l.model.materials[m.material];
+                    let list = l.model.indices[m.indices.start as usize..m.indices.end as usize].as_chunks::<3>().0;
+                    let alpha = |t: &[u32; 3]| t.map(|i| l.model.vertices[i as usize].color[3]);
+                    let bad = list.iter().filter(|t| alpha(t) != [1.0; 3]).count();
+                    let gone = list.iter().filter(|t| alpha(t).iter().all(|v| *v < 0.5)).count();
+                    match material.alpha {
+                        pkm_rom_viewer::scene::Alpha::Opaque if bad > 0 => { wrong += 1; println!("OPAQUE {} {} {bad}", a.name, material.name); }
+                        pkm_rom_viewer::scene::Alpha::Mask if gone > 0 => { cut += 1; println!("MASK {} {} {} {gone} of {}", a.group, a.name, material.name, list.len()); }
+                        pkm_rom_viewer::scene::Alpha::Mask if bad > 0 => println!("PART {} {} {} {bad} of {}", a.group, a.name, material.name, list.len()),
+                        _ => {}
+                    }
+                }
+            }
+            println!("{models} models, {wrong} solid parts with see-through vertices, {cut} tested parts with triangles cut out");
+        }
         // marks <game> <world>: people, exits, signs and more of all maps in a world that have
         // no ground below them where the world view shows them
         "marks" => {

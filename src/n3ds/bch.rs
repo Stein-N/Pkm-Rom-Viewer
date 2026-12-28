@@ -199,13 +199,7 @@ impl Bch {
                 out.materials[k].expressions = Some(e);
             }
         }
-        // Fully solid textures need no blending, nor do solid vertices.
-        for (m, _) in out.materials.iter_mut().zip(soft).filter(|(_, soft)| !soft) {
-            let clear = |t: usize| out.textures[t].rgba.chunks_exact(4).any(|p| p[3] < 250);
-            if m.alpha != Alpha::Opaque && !m.texture.is_some_and(clear) && m.color[3] > 0.99 {
-                m.alpha = Alpha::Opaque;
-            }
-        }
+        solidify(&mut out, &soft);
         Ok(out)
     }
 
@@ -406,7 +400,8 @@ impl Bch {
             baked.iter_mut().for_each(|t| t.rgba.chunks_exact_mut(4).for_each(|p| p[3] = 255));
         }
         let added = blends && blend >> 20 & 15 == 1;
-        Ok((m, baked, Colors { whole: combiner.uses_vertex_color(), alpha: combiner.uses_vertex_alpha(), added }))
+        let least = (test >> 8 & 0xFF) as f32 / 255.0;
+        Ok((m, baked, Colors { whole: combiner.uses_vertex_color(), alpha: combiner.uses_vertex_alpha(), added, least }))
     }
 
     fn mesh(&self, p: usize, bones: usize, nodes: &[String], out: &mut Model) -> Result<()> {
@@ -1017,6 +1012,8 @@ struct Colors {
     alpha: bool,
     /// The material is light that is added to what lies behind.
     added: bool,
+    /// Without blending, everything with more opacity than this is solid.
+    least: f32,
 }
 
 /// Keeps of the colors of the vertices what their materials use, and tells which
@@ -1029,7 +1026,15 @@ fn color(out: &mut Model, colors: &[Colors]) -> Vec<bool> {
     for m in &out.meshes {
         let Some(c) = colors.get(m.material) else { continue };
         let mut done = std::collections::HashSet::new();
-        for &i in &out.indices[m.indices.start as usize..m.indices.end as usize] {
+        let list = &out.indices[m.indices.start as usize..m.indices.end as usize];
+        // Triangles are cut out as a whole, or not at all.
+        let mut seen: std::collections::HashSet<u32> = Default::default();
+        for t in list.as_chunks::<3>().0 {
+            if t.iter().any(|i| out.vertices[*i as usize].color[3] > c.least) {
+                seen.extend(t);
+            }
+        }
+        for &i in list {
             if !done.insert(i) {
                 continue;
             }
@@ -1046,10 +1051,13 @@ fn color(out: &mut Model, colors: &[Colors]) -> Vec<bool> {
                 (0..3).for_each(|k| v[k] = if most > 0.0 { v[k] / most } else { 1.0 });
                 v[3] *= most;
             }
-            soft[m.material] |= v[3] < 0.98 && out.materials[m.material].alpha == Alpha::Blend;
+            if out.materials[m.material].alpha == Alpha::Mask && c.alpha && !hidden {
+                v[3] = if seen.contains(&i) { 1.0 } else { 0.0 };
+            }
+            soft[m.material] |= v[3] < 0.98;
         }
     }
-    // A solid texture tells everyone that nothing shines through, so make it a hair less than solid.
+    // A solid texture tells everyone that there is nothing to look through, so make it a hair less than solid.
     for (m, _) in out.materials.iter_mut().zip(&soft).filter(|(_, soft)| **soft) {
         let Some(t) = m.texture else { continue };
         if out.textures[t].rgba.chunks_exact(4).all(|p| p[3] >= 250) {
@@ -1062,6 +1070,22 @@ fn color(out: &mut Model, colors: &[Colors]) -> Vec<bool> {
         }
     }
     soft
+}
+
+/// Fully solid textures need no blending, nor do solid vertices. `soft` tells
+/// which materials have others.
+fn solidify(out: &mut Model, soft: &[bool]) {
+    for (m, _) in out.materials.iter_mut().zip(soft).filter(|(_, soft)| !**soft) {
+        let clear = |t: usize| out.textures[t].rgba.chunks_exact(4).any(|p| p[3] < 250);
+        if m.alpha != Alpha::Opaque && !m.texture.is_some_and(clear) && m.color[3] > 0.99 {
+            m.alpha = Alpha::Opaque;
+        }
+    }
+    for m in out.meshes.iter().filter(|m| out.materials[m.material].alpha == Alpha::Opaque) {
+        for &i in &out.indices[m.indices.start as usize..m.indices.end as usize] {
+            out.vertices[i as usize].color[3] = 1.0;
+        }
+    }
 }
 
 /// Which part of its textures a material shows.
@@ -1171,6 +1195,40 @@ impl Clip for BchClip {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn opacity_of_vertices_fits_the_material() {
+        // Each material has two triangles: a faint and an unseen one.
+        let model = |alpha| {
+            let vertex = |a: f32| Vertex { color: [1.0, 1.0, 1.0, a], ..Default::default() };
+            Model {
+                name: String::new(),
+                vertices: [0.05, 0.5, 0.0, 0.0, 0.0, 0.0].map(vertex).into(),
+                indices: (0..6).collect(),
+                meshes: vec![Mesh { name: String::new(), material: 0, indices: 0..6 }],
+                materials: vec![Material { alpha, texture: Some(0), ..Default::default() }],
+                textures: vec![Texture { width: 1, height: 1, rgba: vec![255; 4], ..Default::default() }],
+                joint_names: Vec::new(),
+                rest: Vec::new(),
+                rig: Rig::Tree(TreeRig::default()),
+            }
+        };
+        let run = |alpha, used, least, n: u32| {
+            let mut m = model(alpha);
+            m.meshes[0].indices = 0..n;
+            let soft = color(&mut m, &[Colors { whole: true, alpha: used, added: false, least }]);
+            solidify(&mut m, &soft);
+            let list: Vec<f32> = m.vertices.iter().take(n as usize).map(|v| v.color[3]).collect();
+            (m.materials[0].alpha, list)
+        };
+        assert_eq!(run(Alpha::Opaque, true, 0.0, 6), (Alpha::Opaque, vec![1.0; 6]));
+        // Only what is fully clear is cut out, and without that there is nothing to test.
+        assert_eq!(run(Alpha::Mask, true, 0.0, 6), (Alpha::Mask, vec![1.0, 1.0, 1.0, 0.0, 0.0, 0.0]));
+        assert_eq!(run(Alpha::Mask, true, 0.0, 3), (Alpha::Opaque, vec![1.0; 3]));
+        assert_eq!(run(Alpha::Mask, true, 0.6, 3), (Alpha::Mask, vec![0.0; 3]));
+        assert_eq!(run(Alpha::Blend, true, 0.0, 3), (Alpha::Blend, vec![0.05, 0.5, 0.0]));
+        assert_eq!(run(Alpha::Blend, false, 0.0, 3), (Alpha::Opaque, vec![1.0; 3]));
+    }
 
     #[test]
     fn command_lists_expand() {
