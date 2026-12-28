@@ -143,7 +143,7 @@ fn items(r: &Reader, texts: &Texts, pictures: &Pictures, machines: &BTreeMap<usi
     let start = data.len().saturating_sub(count * SIZE);
     for (i, name) in names.iter().enumerate().filter(|(i, n)| *i > 0 && readable(n)) {
         let at = data.u16_at(LIST + 2 * i).ok().map(usize::from).filter(|k| *k > 0 && *k < count && LIST + 2 * i < start).map(|k| start + SIZE * k);
-        let mut v = json!({"number": i, "price": at.and_then(|a| data.u32_at(a).ok()), "description": described.get(i).filter(|d| readable(d)), "in_game": at.is_some()});
+        let mut v = json!({"number": i, "price": at.and_then(|a| data.u32_at(a).ok()), "description": described.get(i).filter(|d| crate::cast::readable_lines(d)), "in_game": at.is_some()});
         if let Some(d) = at.and_then(|a| data.get(a..a + SIZE)) {
             let pocket = POCKETS.get(usize::from(d[0x11] & 15));
             (v["pocket"], v["fling_power"], v["held_effect"], v["parameter"]) = (json!(pocket), json!(d[0x12]), json!(d[0xC]), json!(d[0xD]));
@@ -821,6 +821,12 @@ fn finish(files: &Files, mut maps: BTreeMap<String, (String, Value)>, areas: &[A
             m.1["collision"] = json!(list);
         }
     }
+    let extents: HashMap<String, Value> = maps.iter().filter(|m| !m.1.1["collision"].is_null()).map(|(k, m)| (format!("map/{k}"), m.1["bounds"].clone())).collect();
+    for (_, v) in maps.values_mut() {
+        if let Some(around) = v["part_of"].as_str().and_then(|a| extents.get(a)) {
+            super::hisui::bounds_inside(v, around);
+        }
+    }
     let known: Vec<String> = maps.keys().map(|k| format!("map/{k}")).collect();
     let names: HashMap<String, String> = maps.iter().filter(|(k, m)| **k != m.0).map(|(k, m)| (format!("map/{k}"), m.0.clone())).collect();
     for (id, (mut name, mut v)) in maps {
@@ -928,6 +934,14 @@ fn words(r: &Reader, known: &HashMap<u64, String>, trainers: &HashMap<u64, Strin
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn things_parked_outside_do_not_make_a_map_larger() {
+        let at = |x: f64, z: f64| json!({"position": [x, 0.0, z]});
+        let mut v = json!({"people": [at(10.0, 20.0), at(1000.0, 1000.0)], "warps": [at(30.0, 40.0)]});
+        super::super::hisui::bounds_inside(&mut v, &json!({"min": [0.0, 0.0, 0.0], "max": [100.0, 10.0, 100.0]}));
+        assert_eq!(v["bounds"], json!({"min": [5.0, -5.0, 15.0], "max": [35.0, 5.0, 45.0]}));
+    }
 
     #[test]
     fn names_come_with_their_checksums() {

@@ -128,7 +128,7 @@ fn items(r: &Reader, texts: &Texts, pictures: &Pictures, out: &mut Dataset) {
     for (i, name) in names.iter().enumerate().filter(|(i, n)| *i > 0 && readable(n)) {
         let at = data.u16_at(LIST + 2 * i).ok().map(|k| start + SIZE * k as usize).filter(|a| LIST + 2 * i < start && *a > start);
         let price = at.and_then(|a| data.u32_at(a).ok());
-        let mut v = json!({"number": i, "price": price, "description": described.get(i).filter(|d| readable(d))});
+        let mut v = json!({"number": i, "price": price, "description": described.get(i).filter(|d| crate::cast::readable_lines(d))});
         if let Some(p) = pictures.items.get(&i) {
             v["picture"] = json!(p);
         }
@@ -489,8 +489,15 @@ fn places(r: &Reader, worlds: &dyn Fn(&str) -> bool, texts: &mut Texts, out: &mu
 
 /// Files that do not say how large a map is leave it to its contents.
 pub(super) fn bounds(v: &mut Value) {
+    bounds_inside(v, &Value::Null);
+}
+
+/// The same without the things that are parked outside of the area around
+pub(super) fn bounds_inside(v: &mut Value, around: &Value) {
+    let end = |side: &str, k: usize, other: f64| around[side][k].as_f64().unwrap_or(other);
+    let inside = |p: &[f64; 3]| [0, 2].iter().all(|k| p[*k] >= end("min", *k, f64::MIN) - 5.0 && p[*k] <= end("max", *k, f64::MAX) + 5.0);
     let lists = ["people", "warps", "signs", "triggers", "items", "hidden_items", "pokemon", "locations", "raid_dens", "fly_points"];
-    let points = lists.iter().flat_map(|l| v[*l].as_array().into_iter().flatten()).filter_map(|e| Some([0, 1, 2].map(|k| e["position"][k].as_f64().unwrap_or(f64::NAN)))).filter(|p| p.iter().all(|x| x.is_finite()));
+    let points = lists.iter().flat_map(|l| v[*l].as_array().into_iter().flatten()).filter_map(|e| Some([0, 1, 2].map(|k| e["position"][k].as_f64().unwrap_or(f64::NAN)))).filter(|p| p.iter().all(|x| x.is_finite()) && inside(p));
     let ends = points.fold(None::<([f64; 3], [f64; 3])>, |e, p| Some(e.map_or((p, p), |(a, b)| ([0, 1, 2].map(|k| p[k].min(a[k])), [0, 1, 2].map(|k| p[k].max(b[k]))))));
     if let Some((lo, hi)) = ends {
         v["bounds"] = json!({"min": lo.map(|x| x - 5.0), "max": hi.map(|x| x + 5.0)});

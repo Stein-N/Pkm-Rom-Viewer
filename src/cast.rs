@@ -22,6 +22,11 @@ pub fn readable(s: &str) -> bool {
     s.chars().any(char::is_alphanumeric) && !s.chars().any(|c| c.is_control() || matches!(c, '\u{BDFF}' | '\u{FFFD}'))
 }
 
+/// The same for a text with several lines
+pub fn readable_lines(s: &str) -> bool {
+    readable(&s.replace('\n', " "))
+}
+
 impl Cast {
     /// One trainer appearing as `model`. Unused entries are skipped.
     pub fn add(&mut self, model: &str, person: &str, class: &str) {
@@ -53,6 +58,11 @@ impl Cast {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn descriptions_have_lines() {
+        assert_eq!(["One\ntwo", "\n", "\u{BDFF}\n"].map(readable_lines), [true, false, false]);
+    }
 
     #[test]
     fn one_person_or_the_class() {
