@@ -349,6 +349,9 @@ einer Markierung am Ziel. „Zur Karte“ führt dorthin, auch in eine andere Ka
 „Zurück“ wieder an die alte Stelle. Teilen sich mehrere Karten dieselben Räume, etwa die
 Pokémon-Center, lässt sich in der Leiste wählen, wessen Personen und Warps erscheinen.
 
+Omega Rubin und Alpha Saphir haben dieselben Einblendungen, auch auf der zusammengesetzten Overworld. Personen erscheinen
+dort als Punkt, ihr Modell steht unter „Charaktere“.
+
 Die Spiele für die Switch haben dieselbe Reihe. Dazu kommen Items, wilde Pokémon mit festem Platz,
 Raid-Kristalle, Flugpunkte und die Kollision: grün, worauf man steht, rot, woran man hängen bleibt.
 Die Kollision liest der Viewer erst, wenn man sie einschaltet.
@@ -457,7 +460,7 @@ Auswahl der Variante wechselt zwischen zwei Frisuren mit passender Uniform.
 
 ## Reiter „Daten“
 
-Für die Spiele für Game Boy, Game Boy Advance und Nintendo DS sowie für Karmesin, Purpur, Legenden: Z-A, Legenden: Arceus, Schwert und Schild gibt es
+Für die Spiele für Game Boy, Game Boy Advance und Nintendo DS sowie für Omega Rubin, Alpha Saphir, Karmesin, Purpur, Legenden: Z-A, Legenden: Arceus, Schwert und Schild gibt es
 neben Texturen und Sounds den Reiter „Daten“:
 
 - Links stehen die Tabellen. Die Suche darüber gilt für alle zugleich und findet auch, was auf den
@@ -475,7 +478,7 @@ neben Texturen und Sounds den Reiter „Daten“:
 
 ## Spieldaten im JSON-Format
 
-Aus den Pokémon-Spielen für Game Boy, Game Boy Advance und Nintendo DS sowie aus Karmesin, Purpur und beiden Legenden liest der Viewer auch Werte, Karten, Texte und Skripte. Jeder
+Aus den Pokémon-Spielen für Game Boy, Game Boy Advance und Nintendo DS sowie aus Omega Rubin, Alpha Saphir, Karmesin, Purpur und beiden Legenden liest der Viewer auch Werte, Karten, Texte und Skripte. Jeder
 Datensatz ist ein JSON-Objekt mit `id` und `name`. Datensätze verweisen über diese IDs
 aufeinander, zum Beispiel `"move": "move/33"`. Die IDs bleiben gleich, solange sich die ROM nicht
 ändert. Bilder und Sounds nennen ihren Pfad im Viewer (`pokemon/25/front`, `cry/25`,
@@ -635,6 +638,46 @@ Beispiel `a/0/0/4#9900`. Karten heißen `map/<Nummer>` wie im Spiel.
   Programm selbst tun, steht nicht in den Skripten und fehlt.
 - Nicht enthalten sind die Preisgelder von Diamant bis SoulSilver und die Schwärme von Schwarz und
   Weiß. Nicht getestet sind Schwarz 2 und andere Sprachen als Deutsch.
+
+**Zusätzlich in Omega Rubin und Alpha Saphir**
+
+Die Archive in der ROM heißen nur `a/<Nr>/<Nr>/<Nr>`. Der Viewer sieht zuerst am üblichen Ort nach und erkennt sie sonst am Inhalt.
+
+| Daten | Ort im Spiel |
+| --- | --- |
+| Pokémon, Attacken nach Level, Entwicklungen, Mega-Entwicklungen, Ei-Attacken | `a/1/9/5`, `a/1/9/1`, `a/1/9/2`, `a/1/9/3`, `a/1/9/0` |
+| Attacken, Items | `a/1/8/9` (Paket „WD“), `a/1/9/7` |
+| Trainer, Klassen, Teams, Texte im Kampf | `a/0/3/6`, `a/0/3/7`, `a/0/3/8`, `a/1/3/5` |
+| Kampfhaus | `a/1/8/2` bis `a/1/8/5` |
+| Karten mit Personen, Warps, Schildern, Auslösern, Skripten und wilden Pokémon | `a/0/1/3` (Paket „ZO“, eine Datei je Karte) |
+| Kartenraster, Kartenteile mit Feldern und Kollision | `a/0/4/0` (Paket „MM“), `a/0/3/9` (Paket „GR“) |
+| Gemeinsame Skripte | `a/0/2/9` (Pawn, 32 Bit) |
+| Texte | `a/0/7/1` bis `a/0/7/8` (Menüs und Listen), `a/0/7/9` bis `a/0/8/6` (Geschichte), je Sprache eine Datei |
+| TMs, Attacken-Lehrer, Händler, Tausche, Nummern der Musik und der gemeinsamen Skripte | im Programm (`code.bin`) |
+| Geschenke und feste Begegnungen | `DllField.cro` |
+| Typentabelle, Hoenn-Pokédex | `DllBattle.cro`, `DllSangoZukan.cro` |
+
+- Karten sind wie bei den DS-Spielen Raster aus Feldern, die IDs heißen `map/<Nummer>`. `matrix` misst in Blöcken von 10 × 10
+  Feldern (`fields`), denn so genau teilen sich mehrere Karten ein Raster. `heights` stammt aus den Dreiecken der Kollision.
+  `setup` ist das Skript, das die Karte aufbaut. Das Wetter setzen meist Skripte, fest steht nur der Sandsturm auf Route 111.
+- Pokémon: `mega_evolutions` nennt je Mega-Entwicklung `to_form` und den Stein (`item`) oder die nötige Attacke
+  (`knows_move`), `primal_reversion` die Protomorphose. Welcher Edelstein zu welchem Pokémon gehört, steht im Viewer, nicht
+  in einer Tabelle des Spiels. `dex_numbers` enthält den Hoenn-Pokédex. `affection` ist die Zuneigung aus PokéMonAmi.
+- Trainer: `gift` in `lines` ist der Text, mit dem ein Trainer nach dem Kampf etwas verschenkt. Trainer des Kampfhauses heißen
+  `trainer/maison.…` und haben statt eines festen Teams `party_choices`, aus denen das Spiel wählt. 510 Fleißpunkte
+  verteilen sich dort gleichmäßig auf die genannten Werte.
+- Wilde Pokémon: `long_grass`, `dexnav` und `horde` (fünf Pokémon zugleich, `chance` steht bei der Gruppe). Die
+  Wahrscheinlichkeiten stehen im Programm.
+- Händler: `shop/general` ist der Pokémon-Supermarkt, `badges` nennt die nötigen Orden. `currency` kann auch `battle_points`
+  oder `poke_miles` sein, Attacken-Lehrer nennen `move` statt `item`. `used_by` sagt, wer verkauft oder verschenkt.
+- Skripte: `script/<Karte>.<Nummer>` gehört zu einer Karte, `script/<Nummer>` ab 2000 ist gemeinsam. Was mehrere Dateien
+  gemeinsam haben, steht als `script/library.<Prüfsumme>`. Funktionen des Programms kennt das Spiel nur mit einer Prüfsumme.
+  28 davon tragen einen Namen wie `set_flag` oder `start_trainer_battle`, der aus ihrer Verwendung erschlossen ist. Alle
+  anderen heißen `native_<Prüfsumme>` und tragen `"unknown": "machine_code"`, das ist rund ein Drittel der Aufrufe.
+  Texte, Flags, Variablen, Items, Trainer und Musik in den Argumenten sind aufgelöst.
+- Nicht enthalten: versteckte Items (ihre Orte wurden nicht gefunden), Beeren und ihr Wachstum, Wettbewerbe, das Angebot an
+  Dekorationen, Items, die wilde Pokémon über das DexNav tragen, und die Reihenfolge der Kämpfe im Kampfhaus. Personen mit einer
+  Zahl in `facing` blicken in eine Richtung, deren Bedeutung nicht geprüft ist. 111 Trainer ohne Namen sind Platzhalter.
 
 **Zusätzlich in Karmesin und Purpur**
 
@@ -796,12 +839,13 @@ git push origin 0.6.0
 - `src/nds/data`: Spieldaten der DS-Spiele, `commands` enthält die Skriptbefehle je Spielpaar
 - `src/topview.rs`: Draufsicht auf Karten ohne Grafikkarte
 - `src/n3ds`: CIA und RomFS, GARC, BCH, Texture Combiner, Bewegungen, Sound
+- `src/n3ds/data`: Spieldaten der 3DS-Spiele, `layout.rs` enthält Raster und Kollision der Karten
 - `src/cast.rs`: Namen der Charaktere
 - `src/sorting.rs`: Kategorien nach Namen, für Sounds, Attacken und unbekannte Spiele
 - `src/switch`: TRPFS-Archive, Trinity-Formate, BNTX, Wwise, Kollision
 - `src/switch/data`: Spieldaten von Karmesin, Purpur, beiden Legenden, Schwert und Schild
 - `src/lua`: liest übersetzte Lua-Skripte und macht daraus lesbare Schritte
-- `src/pawn.rs`: dasselbe für die Pawn-Skripte aus Schwert und Schild
+- `src/pawn.rs`: dasselbe für die Pawn-Skripte aus Schwert und Schild und der 3DS-Spiele
 - `src/gfpak`: Let's Go und Schwert/Schild mit GFPAK-Archiven, Modellen und Animationen
 - `src/unity`: Strahlender Diamant mit Asset-Bundles, Modellen, Animationen und Bildern
 - `src/katana`: Pokopia mit Archiv, Objektdatenbanken, Texttabellen, G1M, G1T, Animationen und Sounds
@@ -823,4 +867,5 @@ git push origin 0.6.0
 Die Beschreibung des PtADPCM-Formats stammt aus dem Projekt
 [vgmstream](https://github.com/vgmstream/vgmstream).
 Der Aufbau der BCH- und Bewegungsdateien folgt dem gemeinfreien Projekt
-[SPICA](https://github.com/gdkchan/SPICA).
+[SPICA](https://github.com/gdkchan/SPICA). Wo die Tabellen der 3DS-Spiele liegen und wie ihre Einträge aufgebaut sind,
+beschreibt das Projekt [pk3DS](https://github.com/kwsch/pk3DS), Code wurde daraus nicht übernommen.
