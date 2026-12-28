@@ -118,16 +118,24 @@ fn read(rom: &Rom, at: usize, starts: &HashSet<usize>, palettes: &HashMap<u16, u
     let object = object_size(d.u16_at(oam)? >> 14, d.u16_at(oam + 2)? >> 14).context("shape")?;
     let mut parts = vec![(0, 0, object, 0)];
     if (8 * object.0, 8 * object.1) != size {
-        // The first list is empty, all others show the same picture.
-        let list = rom.follow(at + 0x14)? + 8;
+        // The first lists may be empty, all others show the same picture.
+        let lists = rom.follow(at + 0x14)?;
+        let list = (0..6).map(|k| lists + 8 * k).find(|l| d.u8_at(*l).is_ok_and(|n| n > 0)).context("parts")?;
         let (n, first) = (d.u8_at(list)? as usize, rom.follow(list + 4)?);
-        parts = (0..n)
-            .map(|i| {
-                let o = first + 4 * i;
-                let (x, y, v) = (d.u8_at(o)? as i8 as i32, d.u8_at(o + 1)? as i8 as i32, d.u16_at(o + 2)?);
-                Ok((x, y, object_size(v & 3, v >> 2).context("shape")?, (v >> 4 & 0x3FF) as usize))
-            })
-            .collect::<Result<Vec<_>>>()?;
+        // Ruby and Sapphire store the positions with 16 bits each.
+        let part = |wide: bool, i: usize| -> Result<(i32, i32, (usize, usize), usize)> {
+            let (x, y, v) = match wide {
+                true => (d.i16_at(first + 8 * i)? as i32, d.i16_at(first + 8 * i + 2)? as i32, d.u16_at(first + 8 * i + 4)?),
+                false => (d.u8_at(first + 4 * i)? as i8 as i32, d.u8_at(first + 4 * i + 1)? as i8 as i32, d.u16_at(first + 4 * i + 2)?),
+            };
+            Ok((x, y, object_size(v & 3, v >> 2).context("shape")?, (v >> 4 & 0x3FF) as usize))
+        };
+        let read = |wide: bool| (0..n).map(|i| part(wide, i)).collect::<Result<Vec<_>>>();
+        let complete = |p: &Vec<(i32, i32, (usize, usize), usize)>| p.iter().map(|p| p.2.0 * p.2.1).sum::<usize>() * 64 == size.0 * size.1;
+        parts = match read(true).ok().filter(complete) {
+            Some(p) => p,
+            None => read(false)?,
+        };
         // Positions count from the middle.
         let (left, top) = (parts.iter().map(|p| p.0).min().unwrap_or(0), parts.iter().map(|p| p.1).min().unwrap_or(0));
         parts.iter_mut().for_each(|p| (p.0, p.1) = (p.0 - left, p.1 - top));

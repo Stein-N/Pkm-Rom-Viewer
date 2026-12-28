@@ -1,10 +1,17 @@
 pub mod anim;
 pub mod arceus;
 pub mod bntx;
+pub mod events;
+pub mod files;
 pub mod flat;
 pub mod gallery;
+pub mod look;
+pub mod lumiose;
 pub mod model;
+pub mod people;
+pub mod sarc;
 pub mod source;
+pub mod tree;
 pub mod trpfs;
 pub mod world;
 pub mod wwise;

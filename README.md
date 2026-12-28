@@ -8,10 +8,12 @@ Sounds aus eigenen Spiel-Dumps. Es läuft kein Browser und kein Webserver mit.
 | Plattform | Eingabe | Inhalt |
 | --- | --- | --- |
 | Game Boy | `.gb`, `.gbc` | Sprites, Trainer, Karten, Kacheln, Musik, Effekte und Rufe von Rot bis Kristall |
+| Game Boy Advance | `.gba` | Sprites, Icons, Trainer, Items, Figuren, Karten, Kacheln, Menüs, Musik, Effekte und Rufe von Rubin, Saphir, Smaragd, Feuerrot und Blattgrün |
 | Nintendo DS | `.nds` | Nitro-3D-Modelle, Texturen, 5 Animationstypen, 2D-Grafiken, SDAT-Sound |
 | Nintendo 3DS | entschlüsselte `.cia`, `.3ds`, `.cci`, `.cxi` | BCH-Modelle, PICA-Texturen, CLIM-Menübilder, Skelett-, Material- und Sichtbarkeitsanimationen, CSTM-, CWAV- und CSAR-Sound |
 | Switch | entpackter Spielordner mit `romfs/arc/data.trpfd` | Trinity-Modelle, BNTX-Texturen, Skelett- und Materialanimationen, Wwise-Sound |
 | Switch (Let's Go, Schwert/Schild) | entpackter Spielordner mit `romfs/bin/archive` | GFBMDL-Modelle, GFBANM-Animationen, BNTX-Texturen, Menübilder, Wwise-Sound |
+| Switch (Legenden: Arceus, Legenden: Z-A) | entpackter Spielordner mit `romfs` | Trinity-Modelle, Figuren aus Einzelteilen, Animationen, Texturen, Menübilder, Wwise-Sound |
 | Switch (Strahlender Diamant) | entpackter Spielordner mit `romfs/Data` | Unity-Modelle mit Animationen, Texturen, Menübilder, Wwise-Sound |
 | Switch 2 (Pokopia) | entpackter Spielordner mit `base/romfs/motor_asset_re` | G1M-Modelle mit Skelett, G1T-Texturen und Menübilder |
 
@@ -112,6 +114,20 @@ nur die Klasse, etwa `(Käfersammler)`. Modelle ohne Eintrag in diesen Tabellen
 - Pokémon tragen deutsche Namen, alle anderen Namen stehen in der Sprache der ROM.
 - 3D-Modelle gibt es in diesen Spielen nicht.
 
+## Rubin bis Blattgrün (Game Boy Advance)
+
+- Pokémon gibt es von vorne und hinten, normal und schillernd, dazu Formen, Icons und Fußabdrücke.
+  Itembilder haben nur Smaragd, Feuerrot und Blattgrün.
+- Orte, Routen, Höhlen und Innenräume sind fertig zusammengesetzte Karten mit den Ortsnamen des
+  Spiels. Unter „Karten · Weitere“ stehen ungenutzte Reste, in Feuerrot und Blattgrün viele davon
+  durcheinander.
+- Musik, Jingles, Effekte und Rufe spielt ein eigener Player. Endlose Stücke laufen zweimal und
+  blenden dann aus.
+- Menüs, Minispiele, Titelbild und Vorspann findet der Viewer über den Programmcode. Bei einigen
+  stimmen Farben oder Anordnung nicht, gut 100 Grafiken je Spiel bleiben unter „Weitere …“ unsortiert.
+- Geprüft sind die amerikanischen Fassungen. Tabellen findet der Viewer über ihren Inhalt, andere
+  Sprachen sollten deshalb gehen, sind aber nicht getestet.
+
 ## Diamant/Perl bis Schwarz 2/Weiß 2
 
 - **Sprites:** Kampfsprites, Formen, Icons, Items, Trainer und Fußabdrücke tragen ihre deutschen
@@ -150,6 +166,19 @@ Hinter Gebäuden und Objekten steht in Klammern, was sie sind. Den internen Name
   1100 Klänge aus Schwert/Schild ohne auffindbaren Namen stehen unter „Weitere Klänge“.
 - Lange Musikstücke aus Let's Go brauchen bis zu 20 Sekunden zum Laden.
 - Weltansicht, Partikeleffekte und Animationen der Zwischensequenzen fehlen. Wasser ist einfarbig.
+
+## Legenden: Arceus und Legenden: Z-A
+
+- Pokémon mit Formen, schillernden Farben und Animationen, bei Z-A auch alle Mega-Entwicklungen.
+- Figuren setzt der Viewer wie das Spiel aus Körper, Gesicht, Haaren und Kleidung zusammen, mit
+  Farben und Varianten. Ihre Namen stammen aus den Spieltexten.
+- Die Spielfiguren sind vollständig enthalten, einzelne Kleidungsstücke in allen Farben und Mustern.
+- Gebäude, Pflanzen, Felsen, Gegenstände und die Stadtteile von Illumina City sind Einzelmodelle.
+  Eine Weltansicht gibt es für beide Spiele noch nicht.
+- Rufe, Attacken und Musik tragen den Namen dessen, was sie abspielt, soweit er bekannt ist. Alle
+  Umgebungsgeräusche von Z-A und viele Schrittgeräusche haben nur eine Nummer.
+- Partikeleffekte werden nicht gelesen. Kleidungsfarben in Z-A heißen „Farbe 1“, „Farbe 2“ und so
+  weiter, weil sich dafür kein Text fand.
 
 ## Strahlender Diamant
 
@@ -498,7 +527,7 @@ aus dem Arbeitsspeicher.
 - Einige 3DS-Effekte haben in Ruhe die Größe null und erscheinen erst, wenn ihre
   Animation läuft.
 - 3DS-Bewegungen ohne Namen im Spiel heißen `motion_…` oder „Bewegung …“.
-- Wwise speichert keine Namen, deshalb tragen Switch-Sounds nur Nummern.
+- Wwise speichert keine Namen, deshalb tragen viele Switch-Sounds nur Nummern.
 - NDS-Animationen enthalten keinen Verweis auf ihr Modell. Der Viewer ordnet sie
   über Aufbau und Namen zu, dabei können unpassende Einträge auftauchen.
 - DS-Musik wird durch einen eigenen Synthesizer erzeugt und weicht leicht vom
@@ -521,6 +550,7 @@ git push origin 0.6.0
 ## Aufbau
 
 - `src/gb`: Game Boy mit Prozessor, Soundchip, Bildern und Karten
+- `src/gba`: Game Boy Advance mit Grafiktabellen, Karten, Texten und Klangtechnik
 - `src/nds`: ROM-Dateisystem, Nitro-Formate, SDAT, Namen und Kategorien je Generation
 - `src/n3ds`: CIA und RomFS, GARC, BCH, Texture Combiner, Bewegungen, Sound
 - `src/cast.rs`: Namen der Charaktere

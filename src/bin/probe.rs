@@ -69,6 +69,52 @@ fn main() -> Result<()> {
                 println!("{i} {:016x} {:016x} {:016x} {:8} {head}", e.folder, e.name, e.path, d.len());
             }
         }
+        // flat <file> [items]: structure of a FlatBuffers file
+        "flat" => println!("{}", flat::dump(&std::fs::read(arg(1)?)?, 8, args.get(2).and_then(|s| s.parse().ok()).unwrap_or(3))),
+        // gfpak-folders <folder>: folders inside all archives below, by hash
+        "gfpak-folders" => {
+            let mut stack = vec![std::path::PathBuf::from(arg(1)?)];
+            while let Some(d) = stack.pop() {
+                for p in std::fs::read_dir(d)?.flatten().map(|e| e.path()) {
+                    if p.is_dir() { stack.push(p); continue; }
+                    let Ok(g) = pkm_rom_viewer::gfpak::archive::Gfpak::open(&p) else { continue };
+                    let mut folders = std::collections::BTreeMap::<u64, usize>::new();
+                    g.entries.iter().for_each(|e| *folders.entry(e.folder).or_default() += 1);
+                    println!("{} {}", p.display(), folders.iter().map(|(f, n)| format!("{f:016x}:{n}")).collect::<Vec<_>>().join(" "));
+                }
+            }
+        }
+        // gfpak-grep <archive> <text>: files that contain the text
+        "gfpak-grep" => {
+            let g = pkm_rom_viewer::gfpak::archive::Gfpak::open(Path::new(arg(1)?))?;
+            for i in 0..g.entries.len() {
+                let d = g.read(i)?;
+                let Some(at) = memchr(&d, arg(2)?.as_bytes()) else { continue };
+                println!("{i} {} {}", d.len(), String::from_utf8_lossy(&d[at.saturating_sub(40)..(at + 80).min(d.len())]).replace(|c: char| c.is_control(), "."));
+            }
+        }
+        // gfpak-split <archive> <folder> [size limit]: writes the files, named by number and path hash
+        "gfpak-split" => {
+            let g = pkm_rom_viewer::gfpak::archive::Gfpak::open(Path::new(arg(1)?))?;
+            std::fs::create_dir_all(arg(2)?)?;
+            for (i, e) in g.entries.iter().enumerate() {
+                let d = g.read(i)?;
+                if args.get(3).and_then(|n| n.parse().ok()).is_none_or(|n: usize| d.len() < n) { std::fs::write(Path::new(arg(2)?).join(format!("{i}_{:016x}", e.path)), d)?; }
+            }
+        }
+        // gfpak-strings <archive>...: file names and other words with a dot or slash in the files
+        "gfpak-strings" => {
+            let mut found = std::collections::BTreeSet::new();
+            for a in &args[1..] {
+                let g = pkm_rom_viewer::gfpak::archive::Gfpak::open(Path::new(a))?;
+                for d in (0..g.entries.len()).filter_map(|i| g.read(i).ok()).filter(|d| !d.starts_with(b"BNTX")) {
+                    for w in d.split(|b| !b.is_ascii_alphanumeric() && !b"._-/".contains(b)).filter(|w| w.len() > 7 && w.iter().any(|b| b"._".contains(b))) {
+                        found.insert(String::from_utf8_lossy(w).into_owned());
+                    }
+                }
+            }
+            found.iter().for_each(|w| println!("{w}"));
+        }
         // unity <bundle or folder> [object id | class number | -] [longest list]: objects of Unity
         // bundles as lines of JSON
         "unity" => {
@@ -1087,10 +1133,66 @@ fn main() -> Result<()> {
             }
             println!("listed {listed}\nother picture {}: {:?}\nlisted but blank {}: {:?}", other.len(), &other[..other.len().min(80)], bad.len(), &bad[..bad.len().min(120)]);
         }
+        // tr-missed <game> [extension]: models (or textures) in the packs that the catalog does not list
+        "tr-missed" => {
+            use rayon::prelude::*;
+            let dir = Path::new(arg(1)?);
+            let lib = library::open(dir)?;
+            let fs = Trpfs::open(&pkm_rom_viewer::switch::source::SwitchSource::find_arc(dir).context("arc")?)?;
+            let known: std::collections::HashSet<u64> = lib.assets().iter().map(|a| fs.hash_of(&a.path)).collect();
+            let textures = args.get(2).is_some_and(|e| e == "bntx");
+            let skip = |n: &str| ["messagedat", "param_", "navmesh"].iter().any(|e| n.contains(e));
+            let mut hits: Vec<String> = (0..fs.packs.len() as u32).into_par_iter().filter(|&p| !skip(&fs.packs[p as usize].name)).flat_map_iter(|p| {
+                let files = fs.unpack(p).unwrap_or_default();
+                let mut out = Vec::new();
+                for (h, d) in files.iter().filter(|(h, _)| !known.contains(h)) {
+                    let name = if textures { pkm_rom_viewer::switch::bntx::name(d).ok() } else {
+                        memchr(&d[..d.len().min(3000)], b".trmsh").map(|at| {
+                            let start = d[..at].iter().rposition(|b| !b.is_ascii_graphic()).map_or(0, |i| i + 1);
+                            String::from_utf8_lossy(&d[start..at]).into_owned()
+                        })
+                    };
+                    if let Some(n) = name { out.push(format!("{} {h:016x} {n}", fs.packs[p as usize].name)); }
+                }
+                out
+            }).collect();
+            hits.sort();
+            println!("{} missed", hits.len());
+            hits.iter().for_each(|h| println!("{h}"));
+        }
+        // tr-words <arc> <start of a word>: all words of the packs that start so, with a pack
+        "tr-words" => {
+            use rayon::prelude::*;
+            let fs = Trpfs::open(Path::new(arg(1)?))?;
+            let start = arg(2)?.as_bytes();
+            let found = (0..fs.packs.len() as u32).into_par_iter().map(|p| {
+                let mut out = std::collections::BTreeMap::new();
+                for d in fs.unpack(p).iter().flat_map(|f| f.values()).filter(|d| !d.starts_with(b"BNTX")) {
+                    for w in d.split(|b| !b.is_ascii_alphanumeric() && *b != b'_').filter(|w| w.len() > start.len() && w[..start.len()].eq_ignore_ascii_case(start)) {
+                        out.insert(String::from_utf8_lossy(w).into_owned(), p);
+                    }
+                }
+                out
+            }).reduce(std::collections::BTreeMap::new, |mut a, b| { a.extend(b); a });
+            found.iter().for_each(|(w, p)| println!("{w} {}", fs.packs[*p as usize].name));
+        }
         // tr-packs <arc>: names and sizes of all packs
         "tr-packs" => {
             let fs = Trpfs::open(Path::new(arg(1)?))?;
             for (p, h) in fs.packs.iter().zip(&fs.pack_files) { println!("{}\t{}", p.name, h.len()); }
+        }
+        // events <bank folder> <file with words>: how many streams the words name
+        "events" => {
+            let banks = pkm_rom_viewer::switch::wwise::Banks::open(Path::new(arg(1)?));
+            let words: Vec<String> = std::fs::read_to_string(arg(2)?)?.lines().map(str::to_owned).collect();
+            let names = pkm_rom_viewer::switch::events::names(&banks, &words);
+            let mut stats = std::collections::BTreeMap::<String, (usize, usize, Vec<&str>)>::new();
+            for e in &banks.entries {
+                let s = stats.entry(e.file_name().to_owned()).or_default();
+                s.0 += 1;
+                if let Some(n) = names.get(&e.id) { s.1 += 1; if s.1 % 40 == 1 { s.2.push(n); } }
+            }
+            for (bank, (all, named, some)) in stats { println!("{bank}: {named} of {all} {:?}", &some[..some.len().min(6)]); }
         }
         // sounds <game> <every nth>: decodes sounds and prints statistics
         "sounds" => {
