@@ -357,7 +357,7 @@ Pokémon-Center, lässt sich in der Leiste wählen, wessen Personen und Warps er
 X, Y, Omega Rubin und Alpha Saphir haben dieselben Einblendungen, auch auf der zusammengesetzten Overworld. Personen erscheinen
 dort als Punkt, ihr Modell steht unter „Charaktere“.
 
-Sonne und Mond zeigen die Inseln Mele-Mele, Akala, Ula-Ula und Poni und 219 Räume, Höhlen und Sonderkarten. Dort gibt es kein Raster
+Sonne und Mond zeigen die Inseln Mele-Mele, Akala, Ula-Ula und Poni und 208 Räume, Höhlen und Sonderkarten. Dort gibt es kein Raster
 mehr, alles steht frei in Metern. Die Kollision färbt grün, worauf man stehen kann.
 
 Die Spiele für die Switch haben dieselbe Reihe. Dazu kommen Items, wilde Pokémon mit festem Platz,
@@ -750,7 +750,7 @@ Beide Spiele haben denselben Aufbau. Auch hier heißen die Archive nur `a/<Nr>/<
   Den Kampf um den Champtitel gegen Professor Kukui gibt es dreimal, je nach dem eigenen Starter.
 - Händler: `trials` ist die Zahl der bestandenen Prüfungen, ab der der Pokémon-Supermarkt ein Item führt.
 - Chinesisch: Die Zeichen der Pokémon-Namen haben im Spiel eigene Nummern. Der Viewer übersetzt sie über eine Tabelle in übliche Zeichen.
-- Geschenke: Bei 137 der 164 Einträge fehlt `place`. Viele davon sind Begleiter im Kampf oder Ultrabestien, die das Programm auswählt.
+- Geschenke: Bei 132 der 164 Einträge fehlt `place`. Viele davon sind Begleiter im Kampf oder Ultrabestien, die das Programm auswählt.
 - Skripte: 5 weitere Funktionen haben einen Namen (`show_message`, `start_trainer_battle`, `start_fixed_battle`, `give_pokemon`,
   `open_shop`), alle anderen heißen `native_<Prüfsumme>`.
 - Nicht enthalten: Kampfstätten außer dem Kampfbaum, PokéPelago, Festival-Plaza, die Wirkung der Herrscher-Aura, die Erträge der Beeren und die
