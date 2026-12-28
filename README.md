@@ -523,6 +523,10 @@ aus dem Arbeitsspeicher.
   Event-Flags (`sets_events`, `clears_events`, `checks_events`). Den Ablauf dazwischen nennt der
   Viewer nicht.
 
+**Wilde Pokémon in Gold, Silber und Kristall:** `headbutt` und `headbutt_rare` sind die beiden Listen
+für Kopfnuss, die zweite gilt für seltene Bäume. Angeln steht bei jeder Karte mit Wasser. Es fehlen
+das Käferturnier, die umherziehenden Pokémon und das vermehrte Auftreten beim Angeln.
+
 **Zusätzlich auf dem Game Boy Advance**
 
 - Pokémon: `abilities`, `tutor_moves`, `effort` (Fleißpunkte), `friendship`, `color`, `icon`,

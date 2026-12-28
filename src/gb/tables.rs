@@ -459,6 +459,10 @@ fn trainers_first(rom: &Rom, index: &Index, out: &mut Dataset) {
             if team.is_empty() {
                 continue;
             }
+            // Behind the last class other data begin.
+            if team.iter().any(|p| p["pokemon"].is_null() || !p["level"].as_u64().is_some_and(|l| (1..=100).contains(&l))) {
+                break;
+            }
             if let Some((place, m)) = special.zip(leader(class, party)).and_then(|(s, l)| Some((rom.byte(s + 2 * l)? as usize, rom.byte(s + 2 * l + 1)?)))
                 && let Some(moves) = team.get_mut(place).and_then(|t| t["moves"].as_array_mut())
             {
@@ -558,7 +562,7 @@ fn wild_first(rom: &Rom, index: &Index, out: &mut Dataset) {
     // Shares of 256 of the ten places
     const CHANCES: [f64; 10] = [19.9, 19.9, 15.2, 9.8, 9.8, 9.8, 5.1, 5.1, 4.3, 1.2];
     // Super rod: groups by map
-    let rods = super_rod(rom);
+    let rods = super_rod(rom, index);
     for map in 0..248usize {
         let Some(mut at) = rom.follow(table, map) else { continue };
         let mut areas = Vec::new();
@@ -586,35 +590,138 @@ fn wild_first(rom: &Rom, index: &Index, out: &mut Dataset) {
 }
 
 /// Level and Pokémon for the super rod by map
-fn super_rod(rom: &Rom) -> HashMap<usize, Vec<(u8, u8)>> {
+fn super_rod(rom: &Rom, index: &Index) -> HashMap<usize, Vec<(u8, u8)>> {
     let d = &rom.data;
-    let mut out = HashMap::new();
-    // Yellow lists four for each map behind its number.
-    for code in rom.find_all(&[0x21, ANY, ANY, 0x11, 3, 0]) {
-        let Some(table) = rom.pointer(code + 1).map(|p| rom.at(code / BANK, p)) else { continue };
+    let good = |level: u8, pokemon: u8| (1..=100).contains(&level) && index.number(pokemon) > 0;
+    // ld de, 3 / ld hl, table: maps with the address of a list, which starts
+    // with its length
+    for code in rom.find_all(&[0x11, 3, 0, 0x21, ANY, ANY]) {
+        let Some(mut at) = rom.pointer(code + 4).map(|p| rom.at(code / BANK, p)) else { continue };
         let mut found = HashMap::new();
-        let mut at = table;
-        while let Some(&[map, _, _]) = d.get(at..at + 3).and_then(|e| <&[u8; 3]>::try_from(e).ok()) {
-            if map == 0xFF {
-                break;
-            }
-            let Some(group) = rom.pointer(at + 1).map(|p| rom.at(code / BANK, p)) else { break };
-            let count = d[group] as usize;
-            if !(1..=6).contains(&count) || d[group + 1..].chunks_exact(2).take(count).any(|e| !(1..=100).contains(&e[0]) || e[1] == 0 || e[1] > 190) {
-                break;
-            }
-            found.insert(map as usize, d[group + 1..].chunks_exact(2).take(count).map(|e| (e[0], e[1])).collect());
+        while let Some(&map) = d.get(at).filter(|m| **m != 0xFF) {
+            let list = rom.pointer(at + 1).map(|p| rom.at(code / BANK, p)).and_then(|l| {
+                let list = d.get(l + 1..l + 1 + 2 * *d.get(l)? as usize)?;
+                Some(list.chunks_exact(2).map(|e| (e[0], e[1])).collect::<Vec<_>>())
+            });
+            let Some(list) = list.filter(|l| (1..=6).contains(&l.len()) && l.iter().all(|e| good(e.0, e.1))) else { break };
+            found.insert(map as usize, list);
             at += 3;
         }
         if found.len() > 15 && d.get(at) == Some(&0xFF) {
             return found;
         }
     }
-    // Map, then four times Pokémon and level: Alabastia comes first.
-    let valid = |e: &[u8]| (1..190).contains(&e[1]) && e[1..].chunks_exact(2).all(|p| (1..=190).contains(&p[0]) && (5..=60).contains(&p[1]));
-    if let Some((start, count)) = rom.table(9, 25, valid) {
-        for e in d[start..].chunks_exact(9).take(count) {
-            out.insert(e[0] as usize, e[1..].chunks_exact(2).map(|p| (p[1], p[0])).collect());
+    // Yellow: map, then four times Pokémon and level. The first town comes first.
+    let read = |start: usize| {
+        let mut found = HashMap::new();
+        for e in d[start..].chunks_exact(9).take(60) {
+            if e[0] == 0xFF {
+                return Some(found).filter(|f| f.len() > 15);
+            }
+            let list: Vec<(u8, u8)> = e[1..].chunks_exact(2).map(|p| (p[1], p[0])).collect();
+            if !list.iter().all(|e| good(e.0, e.1)) || found.insert(e[0] as usize, list).is_some() {
+                return None;
+            }
+        }
+        None
+    };
+    (BANK..d.len()).filter(|a| d[*a] == 0).find_map(read).unwrap_or_default()
+}
+
+/// Rate and lists for each of the three rods: share, Pokémon and level. Lists
+/// that depend on the time have one for the day and one for the night.
+type Rods = Vec<(&'static str, f64, [Vec<Value>; 2], bool)>;
+
+/// Groups of fishing places; maps name theirs by number, from 1.
+pub fn fishing_groups(rom: &Rom) -> Vec<Rods> {
+    const GROUPS: usize = 13;
+    let d = &rom.data;
+    // Shares add up to 255. Pokémon 0 stands for an entry in the list of those
+    // that depend on the time.
+    let list = |at: usize| -> Option<&[u8]> {
+        let count = (0..8).find(|k| d.get(at + 3 * k) == Some(&0xFF))? + 1;
+        let l = d.get(at..at + 3 * count)?;
+        let rising = l.chunks_exact(3).zip(l.chunks_exact(3).skip(1)).all(|(a, b)| a[0] < b[0]);
+        (rising && l.chunks_exact(3).all(|e| e[1] <= 251 && e[2] <= 100)).then_some(l)
+    };
+    let places = |t: usize, i: usize, rod: usize| rom.pointer(t + 7 * i + 1 + 2 * rod).map(|p| rom.at(t / BANK, p));
+    // The lists follow right behind the table.
+    let table = (BANK..d.len() - 7 * GROUPS).find(|&t| {
+        places(t, 0, 0) == Some(t + 7 * GROUPS) && (0..3 * GROUPS).all(|k| places(t, k / 3, k % 3).and_then(list).is_some())
+    });
+    let Some(t) = table else { return Vec::new() };
+    let last = (0..3 * GROUPS).filter_map(|k| places(t, k / 3, k % 3)).max().unwrap_or(t);
+    let times = last + list(last).map_or(0, <[u8]>::len);
+    let rods = |i: usize| -> Rods {
+        let rod = |(k, name): (usize, &'static str)| {
+            let l = places(t, i, k).and_then(list).unwrap_or(&[]);
+            let slots = |night: usize| {
+                let mut before = 0.0;
+                l.chunks_exact(3)
+                    .map(|e| {
+                        let share = (e[0] as f64 + 1.0) / 2.56;
+                        let chance = ((share - before) * 10.0).round() / 10.0;
+                        before = share;
+                        let entry = times + 4 * e[2] as usize + 2 * night;
+                        let (pokemon, level) = if e[1] == 0 { (d[entry], d[entry + 1]) } else { (e[1], e[2]) };
+                        slot(pokemon as usize, level, chance)
+                    })
+                    .collect()
+            };
+            (name, percent(d[t + 7 * i]), [slots(0), slots(1)], l.chunks_exact(3).any(|e| e[1] == 0))
+        };
+        ["old_rod", "good_rod", "super_rod"].into_iter().enumerate().map(rod).collect()
+    };
+    (0..GROUPS).map(rods).collect()
+}
+
+/// Areas of encounters of a fishing group
+pub fn fishing(group: &Rods) -> Vec<Value> {
+    let mut out = Vec::new();
+    for (method, rate, [day, night], timed) in group {
+        if *timed {
+            for (time, slots) in [("morning", day), ("day", day), ("night", night)] {
+                out.push(json!({"method": method, "time": time, "rate": rate, "swarm": false, "slots": slots}));
+            }
+        } else {
+            out.push(json!({"method": method, "time": null, "rate": rate, "swarm": false, "slots": day}));
+        }
+    }
+    out
+}
+
+/// Pokémon in trees and rocks, by map
+pub fn trees(rom: &Rom) -> Vec<(String, Vec<Value>)> {
+    let d = &rom.data;
+    // cp number of sets / jr nc / and a / jr z / ld e, a / ld d, 0 / ld hl, sets
+    // / add hl, de (2 x) / ld a, (hl+)
+    let code = rom.find(0..d.len(), &[0xFE, ANY, 0x30, ANY, 0xA7, 0x28, ANY, 0x5F, 0x16, 0, 0x21, ANY, ANY, 0x19, 0x19, 0x2A]);
+    let Some((code, sets)) = code.and_then(|c| Some((c, rom.at(c / BANK, rom.pointer(c + 11)?)))) else { return Vec::new() };
+    let count = d[code + 1];
+    let slots = |at: usize| -> Option<(Vec<Value>, usize)> {
+        let length = (0..12).find(|k| d.get(at + 3 * k) == Some(&0xFF))?;
+        let l = d.get(at..at + 3 * length)?;
+        let good = l.iter().step_by(3).map(|s| *s as u32).sum::<u32>() == 100;
+        good.then(|| (l.chunks_exact(3).map(|e| slot(e[1] as usize, e[2], e[0] as f64)).collect(), at + 3 * length + 1))
+    };
+    // Two lists of maps end in front of the program: trees, then rocks.
+    let back = |end: usize| {
+        let start = (0..80).map(|k| end - 3 * k).take_while(|s| *s >= 3).find(|s| d[s - 1] == 0xFF || d[s - 1] >= 0xC0);
+        start.map_or(&[][..], |s| &d[s..end])
+    };
+    let rocks = back(code - 1);
+    let woods = back(code - 1 - rocks.len() - 1);
+    let mut out: Vec<(String, Vec<Value>)> = Vec::new();
+    for (maps, rock) in [(woods, false), (rocks, true)] {
+        for e in maps.chunks_exact(3).filter(|e| e[2] > 0 && e[2] < count) {
+            let Some((first, next)) = rom.follow(sets, e[2] as usize).and_then(slots) else { continue };
+            let area = |method: &str, slots: Vec<Value>| json!({"method": method, "time": null, "rate": null, "swarm": false, "slots": slots});
+            let areas = if rock {
+                vec![area("rock_smash", first)]
+            } else {
+                [Some(area("headbutt", first)), slots(next).map(|s| area("headbutt_rare", s.0))].into_iter().flatten().collect()
+            };
+            out.push((format!("{}.{}", e[0], e[1]), areas));
         }
     }
     out
@@ -653,5 +760,49 @@ fn wild_second(rom: &Rom, out: &mut Dataset) {
     }
     for ((group, map), list) in areas {
         out.add("encounters", format!("encounters/{group}.{map}"), format!("Karte {group}.{map}"), json!({"map": format!("map/{group}.{map}"), "areas": list}));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rom(parts: &[(usize, &[u8])]) -> Rom {
+        let mut d = vec![0; 4 * BANK];
+        for (at, p) in parts {
+            d[*at..at + p.len()].copy_from_slice(p);
+        }
+        Rom::new(d).unwrap()
+    }
+
+    #[test]
+    fn fishing_depends_on_the_time() {
+        // 13 groups that share their lists: one Pokémon, or one per time
+        let lists = BANK + 7 * 13;
+        let group = [128, 0x5B, 0x40, 0x5E, 0x40, 0x5B, 0x40];
+        let r = rom(&[(BANK, &group.repeat(13)), (lists, &[0xFF, 129, 10, 127, 129, 20, 0xFF, 0, 1]), (lists + 9, &[1, 1, 2, 2, 222, 20, 120, 21])]);
+        let groups = fishing_groups(&r);
+        assert_eq!(groups.len(), 13);
+        let areas = fishing(&groups[0]);
+        let kinds: Vec<_> = areas.iter().map(|a| (a["method"].as_str().unwrap(), a["time"].as_str())).collect();
+        assert_eq!(kinds, [("old_rod", None), ("good_rod", Some("morning")), ("good_rod", Some("day")), ("good_rod", Some("night")), ("super_rod", None)]);
+        assert_eq!(areas[1]["slots"][1], json!({"pokemon": "pokemon/222", "min_level": 20, "max_level": 20, "chance": 50.0}));
+        assert_eq!((&areas[3]["slots"][1]["pokemon"], &areas[3]["slots"][1]["min_level"]), (&json!("pokemon/120"), &json!(21)));
+    }
+
+    #[test]
+    fn trees_and_rocks_have_lists() {
+        // The program in front of the lists ends with "ret".
+        let maps = [0xC9, 24, 1, 1, 24, 2, 0, 0xFF, 3, 78, 2, 0xFF];
+        let code = [0xFE, 3, 0x30, 9, 0xA7, 0x28, 9, 0x5F, 0x16, 0, 0x21, 0, 0x50, 0x19, 0x19, 0x2A];
+        let r = rom(&[
+            (BANK + 0x100, &maps), (BANK + 0x100 + maps.len(), &code), (0x5000, &[0, 0, 0x10, 0x50, 0x20, 0x50]),
+            (0x5010, &[60, 16, 5, 40, 17, 6, 0xFF, 100, 18, 7, 0xFF]), (0x5020, &[100, 213, 15, 0xFF]),
+        ]);
+        let found = trees(&r);
+        let short: Vec<_> = found.iter().map(|(m, a)| (m.as_str(), a.iter().map(|a| a["method"].as_str().unwrap()).collect::<Vec<_>>())).collect();
+        assert_eq!(short, [("24.1", vec!["headbutt", "headbutt_rare"]), ("3.78", vec!["rock_smash"])]);
+        assert_eq!(found[1].1[0]["slots"][0]["pokemon"], "pokemon/213");
+        assert!(trees(&rom(&[])).is_empty() && fishing_groups(&rom(&[])).is_empty());
     }
 }
