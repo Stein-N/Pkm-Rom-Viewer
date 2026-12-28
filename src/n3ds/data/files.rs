@@ -71,6 +71,8 @@ pub struct Files {
     pub parties: Members,
     /// The program and its parts by name
     pub code: Vec<(String, Vec<u8>)>,
+    /// Which file a script with a number is in, for the seventh generation
+    pub ranges: Vec<super::scripts::Range>,
     pub missing: Vec<&'static str>,
 }
 
@@ -140,9 +142,13 @@ impl Files {
         let near = |step: isize| at.checked_add_signed(step).map(|i| archives.iter().find(|a| a.0 == i));
         let (_, classes) = find("Trainerklassen", classes, &|g| is_class(g) && [near(1), near(-1)].into_iter().flatten().flatten().any(|a| std::ptr::eq(&a.1, g)));
         let (_, parties) = find("Teams der Trainer", parties, &|g| g.members.len() == trainers.len() && [near(2), near(1)].into_iter().flatten().flatten().any(|a| std::ptr::eq(&a.1, g)));
+        // Numbers from 1000 on, in the first of two such files
+        let is_ranges = |g: &Garc| g.members.len() == 1 && g.members[0].1.is_multiple_of(10) && g.get(0).starts_with(&[0xE8, 0x03, 0xB7, 0x0B, 1, 0]);
+        let ranges = if pair.seventh() { find("Nummern der gemeinsamen Skripte", "a/1/3/9", &is_ranges).1 } else { Members::new() };
+        let ranges = ranges.first().map(|d| super::scripts::listed(d)).unwrap_or_default();
         let mut code = vec![("code".to_owned(), rom.program().unwrap_or_default())];
         code.extend(rom.files.iter().enumerate().filter_map(|(i, f)| Some((f.path.strip_suffix(".cro")?.to_owned(), rom.data(i).to_vec()))));
-        Self { game: rom.code.clone(), pair, personal, learned, evolutions, megas, eggs, moves, items, trainers, classes, parties, code, missing }
+        Self { game: rom.code.clone(), pair, personal, learned, evolutions, megas, eggs, moves, items, trainers, classes, parties, code, ranges, missing }
     }
 
     /// What follows a sequence of bytes in the program, starting with it

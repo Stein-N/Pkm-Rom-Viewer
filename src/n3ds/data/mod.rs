@@ -1,5 +1,6 @@
 //! Values, maps, texts and scripts of the games for the Nintendo 3DS.
 
+mod alola;
 mod events;
 mod files;
 pub(in crate::n3ds) mod islands;
@@ -28,7 +29,7 @@ use texts::{STORY, Texts};
 
 /// Whether `read` knows the game
 pub fn known(rom: &Rom) -> bool {
-    matches!(Pair::of(&rom.code), Some(Pair::Oras | Pair::XY))
+    Pair::of(&rom.code).is_some_and(|p| p != Pair::Ultra)
 }
 
 /// Archives with only a few hundred small members, in which tables are looked for
@@ -117,11 +118,62 @@ pub fn read(rom: &Arc<Rom>, assets: &[Asset], plan: &Plan) -> Dataset {
     let ids = trainers::read(&files, &pairs, &mut texts, &index, &mut out);
     trainers::guests(&files, &small(rom, 40, 400), &small(rom, 999, 999), &texts, &mut out);
     events::read(&files, &texts, &index, &mut out);
-    let mut scripts = Scripts::new(sources(rom, &files, plan), scripts::ranges(&files), ids, songs(rom, &files, &paths));
+    let mut scripts = Scripts::new(false, sources(rom, &files, plan), scripts::ranges(&files), ids, songs(rom, &files, &paths));
     if !scripts.has_ranges() {
         out.notes.push("Die Nummern der gemeinsamen Skripte wurden nicht gefunden.".into());
     }
     maps::write(rom, &files, plan, &index, &mut scripts, &mut texts, &paths, &mut out);
+    scripts.finish(&mut texts, &mut out);
+    events::places(&mut out);
+    attach(assets, &files, &mut out);
+    texts.finish(&mut out);
+    out
+}
+
+/// The same for Sun and Moon, whose maps measure in meters
+pub(in crate::n3ds) fn read_alola(rom: &Arc<Rom>, assets: &[Asset], islands: &islands::Islands) -> Dataset {
+    let mut out = Dataset::default();
+    let Some(pair) = Pair::of(&rom.code) else { return out };
+    let files = Files::find(rom, pair);
+    if !files.missing.is_empty() {
+        out.notes.push(format!("Nicht gefunden: {}", files.missing.join(", ")));
+    }
+    let paths: HashSet<&str> = assets.iter().map(|a| a.path.as_str()).collect();
+    let mut texts = Texts::read(rom.clone());
+    let few = small(rom, 2, 12);
+    let index = tables::read(&files, &few, &texts, &mut out);
+    let lines = small(rom, files.trainers.len(), 4000);
+    let ids = trainers::read(&files, &lines, &mut texts, &index, &mut out);
+    trainers::guests(&files, &small(rom, 40, 400), &small(rom, 999, 999), &texts, &mut out);
+    alola::gifts(&few, &texts, &index, &mut out);
+    alola::shops(&files, &mut out);
+
+    let mut all: Vec<Source> = Vec::new();
+    for (z, setup, data) in alola::scripts_of(rom, islands) {
+        let title = &islands.names[z];
+        let (name, title) = if setup { (format!("{z}.start"), format!("{title} · Aufbau")) } else { (z.to_string(), title.clone()) };
+        all.push(Source { name, title, data, texts: (STORY, islands.zones[z].texts), first: None, number: None });
+    }
+    all.extend(shared(rom, &files));
+    let mut scripts = Scripts::new(true, all, files.ranges.clone(), ids, Vec::new());
+    if !scripts.has_ranges() {
+        out.notes.push("Die Nummern der gemeinsamen Skripte wurden nicht gefunden.".into());
+    }
+    let archive = rom.files.iter().position(|f| f.path.ends_with(".bcsar"));
+    let known = archive.and_then(|a| sound::songs(rom.data(a)).ok()).unwrap_or_default();
+    let song = |n: u32| {
+        // The upper half says that it is a stream.
+        let file = known.get((n & 0xFFFF) as usize).and_then(|s| s.1.as_ref()).and_then(|f| rom.files.iter().map(|r| r.path.as_str()).find(|p| p.ends_with(f.as_str())));
+        json!(file.filter(|p| paths.contains(p)))
+    };
+    // People are the archive with the most of them.
+    let mut count: HashMap<&str, usize> = HashMap::new();
+    for a in assets.iter().filter(|a| a.group == "Charaktere") {
+        *count.entry(a.path.split('#').next().unwrap_or_default()).or_default() += 1;
+    }
+    let models = count.into_iter().max_by_key(|c| (c.1, c.0)).map(|c| c.0.to_owned());
+    let context = alola::Context { rom, islands, index: &index, paths: &paths, models, songs: &song };
+    alola::write(&context, &mut scripts, &mut texts, &mut out);
     scripts.finish(&mut texts, &mut out);
     events::places(&mut out);
     attach(assets, &files, &mut out);
@@ -138,6 +190,13 @@ fn sources(rom: &Rom, files: &Files, plan: &Plan) -> Vec<Source> {
             out.push(Source { name, title, data: data.to_vec(), texts: (STORY, zone.texts), first: None, number: None });
         }
     }
+    out.extend(shared(rom, files));
+    out
+}
+
+/// Scripts that no map owns
+fn shared(rom: &Rom, files: &Files) -> Vec<Source> {
+    let mut out: Vec<Source> = Vec::new();
     let ranges = scripts::ranges(files);
     let highest = ranges.iter().map(|r| r.file).max().unwrap_or(0);
     // An archive with nothing but scripts, as many as the ranges need

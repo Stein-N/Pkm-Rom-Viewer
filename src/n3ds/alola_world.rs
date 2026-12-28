@@ -193,6 +193,13 @@ fn objects(rom: &Rom, stock: &Stock, a: &Area, place_of: (usize, usize), to_mete
     out
 }
 
+/// Corners of a world in meters, as its record has them
+pub fn extent(islands: &Islands, world: usize) -> Option<serde_json::Value> {
+    let points = islands.worlds.get(world)?.zones.iter().flat_map(|z| z.2.iter().flatten());
+    let (lo, hi) = points.fold((Vec2::MAX, Vec2::MIN), |b, p| (b.0.min(*p), b.1.max(*p)));
+    (lo.x < hi.x).then(|| serde_json::json!({"min": [lo.x * METER, 0.0, lo.y * METER], "max": [hi.x * METER, 0.0, hi.y * METER]}))
+}
+
 /// What one stands on, of all cells and areas of a world
 pub fn collision(rom: &Rom, islands: &Islands, world: usize) -> Result<Collision> {
     let mut out = Collision::default();

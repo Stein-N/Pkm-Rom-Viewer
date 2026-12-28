@@ -36,6 +36,7 @@ impl Head {
         // Omega Ruby and Alpha Sapphire have words where the others have bytes.
         let (class, from) = match pair {
             Pair::Oras => (d.u16_at(2).ok()? as usize, 6),
+            Pair::SunMoon | Pair::Ultra => return Self::seventh(d),
             _ => (*d.get(1)? as usize, 2),
         };
         let flags = d.u8_at(0).ok()?;
@@ -50,6 +51,57 @@ impl Head {
             has: [flags & 1 != 0, flags & 2 != 0],
         })
     }
+}
+
+impl Head {
+    /// Class, kind of battle, size of the team, items, behavior and money, always with a full team
+    fn seventh(d: &[u8]) -> Option<Self> {
+        Some(Self {
+            class: d.u16_at(0).ok()? as usize, battle: *d.get(2)?, count: *d.get(3)? as usize, items: std::array::from_fn(|i| d.u16_at(4 + 2 * i).unwrap_or(0)),
+            behavior: d.u32_at(12).ok()?, money: *d.get(17)?, prize: 0, has: [true; 2],
+        })
+    }
+}
+
+/// A team of the seventh generation, with effort values and the values of each Pokémon
+fn full_party(d: &[u8], count: usize, index: &Index) -> Vec<Value> {
+    const STATS: [&str; 6] = ["hp", "attack", "defense", "special_attack", "special_defense", "speed"];
+    const VALUES: [&str; 6] = ["hp", "attack", "defense", "speed", "special_attack", "special_defense"];
+    let read = |e: &[u8; 32]| {
+        let word = |k: usize| u16::from_le_bytes([e[k], e[k + 1]]);
+        let (pokemon, form, level) = (word(16) as usize, word(18) as usize, e[14] as u16);
+        let packed = u32::from_le_bytes([e[8], e[9], e[10], e[11]]);
+        let own: Vec<u32> = (0..6).map(|k| packed >> (5 * k) & 31).collect();
+        let mut v = json!({
+            "pokemon": pokemon_id(pokemon), "level": level,
+            // One number if all are the same, as in the other games
+            "iv": if own.iter().all(|x| *x == own[0]) { json!(own[0]) } else { VALUES.iter().zip(&own).map(|(s, x)| ((*s).to_owned(), json!(x))).collect::<serde_json::Map<_, _>>().into() },
+            "ability": index.ability(pokemon, form, e[0] >> 4),
+        });
+        let ev: serde_json::Map<String, Value> = STATS.iter().zip(&e[2..8]).filter(|(_, x)| **x > 0).map(|(s, x)| ((*s).to_owned(), json!(x))).collect();
+        if !ev.is_empty() {
+            v["ev"] = ev.into();
+        }
+        if e[1] < 25 {
+            v["nature"] = json!(format!("nature/{}", e[1]));
+        }
+        if form != 0 {
+            v["form"] = json!(form);
+        }
+        if word(20) != 0 {
+            v["item"] = item_id(word(20));
+        }
+        let moves: Vec<Value> = (0..4).map(|k| word(24 + 2 * k)).filter(|m| *m != 0).map(move_id).collect();
+        v["moves"] = if moves.is_empty() { index.moves_at(pokemon, form, level).into() } else { moves.into() };
+        if let Some(g) = gender(e[0] & 3) {
+            v["gender"] = json!(g);
+        }
+        if packed >> 30 & 1 != 0 {
+            v["shiny"] = json!(true);
+        }
+        v
+    };
+    d.as_chunks::<32>().0.iter().take(count).map(read).collect()
 }
 
 fn gender(v: u8) -> Option<&'static str> {
@@ -107,6 +159,18 @@ fn lines(tables: &[Vec<u8>], count: usize, pair: Pair) -> BTreeMap<usize, Vec<(u
     out
 }
 
+/// The same for the seventh generation: for each trainer how many lines and the first
+/// one, then what every line is for and its number in the texts
+fn numbered_lines(small: &[Members], trainers: usize) -> BTreeMap<usize, Vec<(u16, usize)>> {
+    let pairs = |m: &Members| -> Option<Vec<(usize, usize)>> { m.iter().map(|d| (d.len() == 4).then(|| (d.u16_at(0).unwrap_or(0) as usize, d.u16_at(2).unwrap_or(0) as usize))).collect() };
+    let lists: Vec<Vec<(usize, usize)>> = small.iter().filter(|m| m.len() >= trainers).filter_map(pairs).collect();
+    // The first ones follow each other without a gap.
+    let follows = |a: &Vec<(usize, usize)>, b: &Vec<(usize, usize)>| b.len() > a.len() && a[1..].windows(2).take(200).all(|w| w[0].1 + w[0].0 == w[1].1) && a[1].1 == 0 && a[1].0 > 0;
+    let found = lists.iter().find_map(|a| Some((a, lists.iter().find(|b| follows(a, b))?)));
+    let Some((heads, all)) = found else { return BTreeMap::new() };
+    heads.iter().enumerate().take(trainers).skip(1).map(|(i, (n, first))| (i, all.iter().skip(*first).take(*n).map(|(kind, line)| (*kind as u16, *line)).collect())).collect()
+}
+
 /// The two tables of the lines: together they have as many entries as the text
 fn line_tables(all: &[Members], pair: Pair, trainers: usize, lines: usize) -> Members {
     let size = if pair == Pair::Oras { 2 } else { 4 };
@@ -132,12 +196,14 @@ pub fn read(files: &Files, small: &[Members], texts: &mut Texts, index: &Index, 
     if names.is_empty() || classes.is_empty() {
         out.notes.push("Namen oder Klassen der Trainer wurden nicht gefunden.".into());
     }
-    let spoken = name_file.map(|f| f + 1).filter(|f| texts.file(SYSTEM, *f).len() > 800);
+    let seventh = files.pair.seventh();
+    let spoken = name_file.map(|f| if seventh { f - 1 } else { f + 1 }).filter(|f| texts.file(SYSTEM, *f).len() > 800);
     let tables = spoken.map(|f| line_tables(small, files.pair, count, texts.file(SYSTEM, f).len())).unwrap_or_default();
-    if tables.is_empty() {
+    let numbered = if seventh { numbered_lines(small, count) } else { BTreeMap::new() };
+    if tables.is_empty() && numbered.is_empty() {
         out.notes.push("Die Zuordnung der Texte im Kampf zu den Trainern wurde nicht gefunden.".into());
     }
-    let said = lines(&tables, count, files.pair);
+    let said = if seventh { numbered } else { lines(&tables, count, files.pair) };
     let mut unused = 0;
     for i in 1..count {
         let Some(head) = Head::parse(&files.trainers[i], files.pair).filter(|h| h.count > 0) else { continue };
@@ -147,7 +213,7 @@ pub fn read(files: &Files, small: &[Members], texts: &mut Texts, index: &Index, 
             continue;
         };
         let class = classes.get(head.class).filter(|c| readable(c)).cloned().unwrap_or_default();
-        let team = party(&files.parties[i], &head, index);
+        let team = if seventh { full_party(&files.parties[i], head.count, index) } else { party(&files.parties[i], &head, index) };
         let last = team.last().and_then(|p| p["level"].as_u64()).unwrap_or(0);
         let mut v = json!({
             "class": class, "class_number": head.class, "number": i, "battle": BATTLES.get(head.battle as usize), "party": team,
@@ -206,7 +272,7 @@ pub fn guests(files: &Files, small: &[Members], all: &[Members], texts: &Texts, 
     };
     let lists: Vec<&Members> = small.iter().filter(is_list).collect();
     let pools: Vec<&Members> = all.iter().filter(|m| m.len() == 999 && m.iter().all(|d| d.len() == 16)).collect();
-    for ((list, pool), key) in lists.iter().zip(&pools).zip(["maison", "maison_super"]) {
+    for ((list, pool), key) in lists.iter().zip(&pools).zip(if files.pair.seventh() { ["tree", "tree_super"] } else { ["maison", "maison_super"] }) {
         let names = texts.find(|l| l.len() == list.len() && l.iter().all(|t| readable(t) && t.chars().count() < 14)).map_or(&[][..], |f| texts.file(SYSTEM, f));
         for (i, d) in list.iter().enumerate() {
             let class = d.u16_at(0).unwrap_or(0) as usize;
@@ -240,6 +306,28 @@ mod tests {
         }
         let team = party(&bytes(&[0x11FF, 12, 666, 6, 200, 33, 0, 0, 0]), &old, &Index::default());
         assert_eq!(team[0], json!({"pokemon": "pokemon/666", "level": 12, "iv": 31, "form": 6, "item": "item/200", "moves": ["move/33"], "gender": "male", "ability": null}));
+    }
+
+    #[test]
+    fn teams_of_alola_have_values() {
+        let head = Head::parse(&[&bytes(&[109, 0x0500, 23, 0, 0, 0, 391, 0])[..], &[0, 50, 0, 0]].concat(), Pair::SunMoon).unwrap();
+        assert_eq!((head.class, head.count, head.items[0], head.money), (109, 5, 23, 50));
+        let mut e = vec![0x21, 3, 0, 252, 0, 0, 0, 4];
+        e.extend((30u32 | 31 << 5 | 31 << 10 | 31 << 15 | 31 << 20 | 31 << 25).to_le_bytes());
+        e.extend([0, 0, 54, 0]);
+        e.extend(bytes(&[297, 0, 0, 0, 252, 370, 0, 0]));
+        let t = full_party(&e, 1, &Index::default());
+        assert_eq!((&t[0]["pokemon"], &t[0]["level"], &t[0]["nature"], &t[0]["gender"]), (&json!("pokemon/297"), &json!(54), &json!("nature/3"), &json!("male")));
+        assert_eq!((&t[0]["ev"], &t[0]["iv"]["hp"], &t[0]["moves"]), (&json!({"attack": 252, "speed": 4}), &json!(30), &json!(["move/252", "move/370"])));
+    }
+
+    #[test]
+    fn heads_name_the_lines_of_a_trainer() {
+        let list = |l: &[[u16; 2]]| -> Members { l.iter().map(|e| bytes(e)).collect() };
+        let heads = list(&[[0, 0], [2, 0], [1, 2], [0, 3]]);
+        let all = list(&[[0, 5], [1, 6], [1, 9], [0, 0], [0, 0]]);
+        let l = numbered_lines(&[all, heads], 3);
+        assert_eq!((&l[&1], &l[&2]), (&vec![(0, 5), (1, 6)], &vec![(1, 9)]));
     }
 
     #[test]

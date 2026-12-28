@@ -17,7 +17,6 @@ pub const PER_AREA: usize = 11;
 pub const THINGS: usize = 0;
 pub const GROUND: usize = 1;
 pub const CELLS: usize = 2;
-pub const PEOPLE: usize = 3;
 pub const OBJECTS: usize = 4;
 pub const SCRIPTS: usize = 7;
 pub const SETUPS: usize = 8;
@@ -205,13 +204,13 @@ impl Islands {
 
     /// Name of a world, from the places in it
     pub fn title(&self, world: usize) -> String {
-        /// The islands, told by the names of the sea and the meadows around them
-        const ISLANDS: [(&str, &str); 4] = [("Meer von Mele-Mele", "Mele-Mele"), ("Akala-Küstenstreifen", "Akala"), ("Ula-Ula", "Ula-Ula"), ("Wildnis von Poni", "Poni")];
+        /// The islands, told by a place on them
+        const ISLANDS: [(&str, &str); 4] = [("Route 1", "Mele-Mele"), ("Route 8", "Akala"), ("Route 13", "Ula-Ula"), ("Wildnis von Poni", "Poni")];
         let mut list: Vec<&str> = Vec::new();
         for z in self.zones.iter().filter(|z| z.world == world) {
             list.extend(self.places.get(z.name).map(String::as_str).filter(|n| readable(n) && !list.contains(n)));
         }
-        if let Some(i) = ISLANDS.iter().find(|i| list.len() > 4 && list.iter().any(|n| n.contains(i.0))) {
+        if let Some(i) = ISLANDS.iter().find(|i| list.len() > 4 && list.contains(&i.0)) {
             return i.1.into();
         }
         list.truncate(4);

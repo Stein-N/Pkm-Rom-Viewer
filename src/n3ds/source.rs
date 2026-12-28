@@ -41,8 +41,9 @@ enum Loc {
     TopView(usize),
     /// Model or textures of the seventh generation
     Alola(alola::Place),
-    /// World of the seventh generation
+    /// World of the seventh generation, and the same seen from above
     Island(usize),
+    IslandView(usize),
 }
 
 pub struct N3dsSource {
@@ -130,16 +131,22 @@ impl N3dsSource {
     fn alola(rom: Arc<Rom>, pair: data::Pair) -> Result<Self> {
         let names = Names::read(&rom, pair);
         let (sounds, models): (Vec<Found>, Vec<alola::Found>) = (0..rom.files.len()).into_par_iter().map(|i| (scan(&rom, i, Some(pair), &names), alola::scan(&rom, i, &names))).unzip();
-        let (models, stock) = alola::join(models);
+        let islands = text_archives(pair).iter().find_map(|t| Islands::read(&rom, Some(t)).filter(|i| !i.places.is_empty()));
+        let (models, stock) = alola::join(models, islands.as_ref().map(|i| i.at.areas));
         let (mut assets, mut locs) = (Vec::new(), Vec::new());
         for (a, l) in models.into_iter().map(|(a, p)| (a, Loc::Alola(p))).chain(sounds.into_iter().flat_map(|f| f.assets)) {
             assets.push(a);
             locs.push(l);
         }
-        let islands = text_archives(pair).iter().find_map(|t| Islands::read(&rom, Some(t)).filter(|i| !i.places.is_empty()));
         for e in islands.iter().flat_map(alola_world::entries_of) {
             assets.push(Asset { kind: Kind::World, group: e.group.into(), name: e.name, path: format!("world/{}", e.world) });
             locs.push(Loc::Island(e.world));
+        }
+        for i in islands.iter() {
+            for w in (0..i.worlds.len()).filter(|w| i.zones.iter().any(|z| z.world == *w)) {
+                assets.push(Asset { kind: Kind::Texture, group: TOP_VIEWS.into(), name: format!("{w:03} {}", i.title(w)).trim_end().to_owned(), path: i.map(w) });
+                locs.push(Loc::IslandView(w));
+            }
         }
         Ok(Self { rom, assets, locs, textures: HashMap::new(), stock, islands, atlas: None, plan: None, data: OnceLock::new() })
     }
@@ -655,6 +662,9 @@ impl Source for N3dsSource {
         data::known(&self.rom)
     }
     fn data(&self) -> Option<Arc<Dataset>> {
+        if let Some(i) = self.islands.as_ref().filter(|_| self.has_data()) {
+            return Some(self.data.get_or_init(|| Arc::new(data::read_alola(&self.rom, &self.assets, i))).clone());
+        }
         let plan = self.plan.as_ref().filter(|_| self.has_data())?;
         Some(self.data.get_or_init(|| Arc::new(data::read(&self.rom, &self.assets, plan))).clone())
     }
@@ -691,6 +701,13 @@ impl Source for N3dsSource {
             }),
             Loc::Alola(alola::Place::Textures(file, member)) => self.stock.textures(&self.rom, file, member),
             Loc::TopView(zone) => Ok(vec![self.top_view(zone)?]),
+            Loc::IslandView(world) => {
+                let i = self.islands.as_ref().context("maps")?;
+                let bounds = alola_world::extent(i, world).context("size of the map")?;
+                let mut picture = topview::of_world(&alola_world::load(&self.rom, &self.stock, i, world)?, &bounds)?;
+                picture.name = self.assets[asset].path.trim_start_matches("map/").to_owned();
+                Ok(vec![picture])
+            }
             Loc::Picture(file, member) => Ok(vec![clim::image(&unpacked(file, member)?, &self.assets[asset].name)?]),
             Loc::Pictures(file, member, set) => {
                 let d = unpacked(file, member)?;

@@ -123,8 +123,10 @@ pub fn scan(rom: &Rom, file: usize, names: &Names) -> Found {
     out
 }
 
-/// Puts the parts of all archives together and leaves out copies.
-pub fn join(found: Vec<Found>) -> (Vec<(Asset, Place)>, Stock) {
+/// Puts the parts of all archives together and leaves out copies. The archive with the
+/// areas of the maps has many of them, so it comes last.
+pub fn join(mut found: Vec<Found>, areas: Option<usize>) -> (Vec<(Asset, Place)>, Stock) {
+    found.sort_by_key(|f| Some(f.file) == areas);
     let (mut assets, mut stock, mut seen) = (Vec::new(), Stock::default(), HashSet::new());
     for f in found {
         assets.extend(f.assets.into_iter().zip(f.marks).filter(|(_, mark)| mark.is_none_or(|m| seen.insert(m))).map(|a| a.0));
