@@ -219,7 +219,7 @@ impl Scripts {
         }
     }
 
-    fn commands(&self, steps: &[Step], file: &str, texts: &Texts, texts_used: &mut BTreeSet<(usize, usize)>) -> (Vec<Value>, usize) {
+    pub(super) fn commands(&self, steps: &[Step], file: &str, texts: &Texts, texts_used: &mut BTreeSet<(usize, usize)>) -> (Vec<Value>, usize) {
         let results = flow::results(steps);
         let mut unknown = 0;
         let show = |e: &E| e.show(&|w| self.show(w), &results);

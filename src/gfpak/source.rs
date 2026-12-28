@@ -15,7 +15,8 @@ use anyhow::{Context, Result, ensure};
 use rayon::prelude::*;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
+use crate::gamedata::Dataset;
 
 /// Archives without models or pictures: effects, shaders and animations. The
 /// second set of people is the same with fewer details.
@@ -71,6 +72,9 @@ pub struct GfpakSource {
     /// Details of the models, by path
     items: HashMap<String, Item>,
     audio: wwise::Banks,
+    /// The first folder `romfs`, without extensions
+    root: PathBuf,
+    data: OnceLock<Arc<Dataset>>,
 }
 
 fn file_stem(path: &str) -> &str {
@@ -114,7 +118,7 @@ impl GfpakSource {
             (audio, events)
         });
         let (audio, events) = audio;
-        let mut out = Self { title, files, assets: Vec::new(), items: HashMap::new(), audio };
+        let mut out = Self { title, files, assets: Vec::new(), items: HashMap::new(), audio, root: romfs, data: OnceLock::new() };
         out.add_models(&names, &pokemon, &found);
         out.add_textures(&names, &found);
         out.add_sounds(&names, &events);
@@ -503,6 +507,14 @@ impl Source for GfpakSource {
             true => Vec::new(),
         };
         Ok(LoadedModel { model, clips, variants })
+    }
+
+    fn has_data(&self) -> bool {
+        self.files.contains("bin/pml/personal/personal_total.bin")
+    }
+
+    fn data(&self) -> Option<Arc<Dataset>> {
+        self.has_data().then(|| self.data.get_or_init(|| Arc::new(crate::switch::data::read_galar(&self.files, &self.root, &self.assets))).clone())
     }
 
     fn load_textures(&self, asset: usize) -> Result<Vec<Texture>> {

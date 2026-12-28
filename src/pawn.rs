@@ -139,6 +139,41 @@ impl Script {
         Ok(out)
     }
 
+    /// Code of a function without the distances to others, to compare it
+    pub fn shape(&self, start: usize, end: usize) -> Vec<i64> {
+        let mut out = Vec::with_capacity(end - start);
+        let mut i = start;
+        while i < end {
+            let Ok(c) = self.at(i) else { break };
+            out.push(c.op);
+            match c.op {
+                49 => {}
+                // The number in the list of the script, which differs from file to file
+                123 | 135 | 158 | 159 => {
+                    out.push(usize::try_from(c.given[0]).ok().and_then(|n| self.natives.get(n)).copied().unwrap_or(0).into());
+                    out.extend(c.given.iter().skip(1));
+                }
+                _ => out.extend(&c.given),
+            }
+            i += c.len;
+        }
+        out
+    }
+
+    /// Functions that a function calls, in the order of its code
+    pub fn calls(&self, start: usize, end: usize) -> Vec<usize> {
+        let mut out = Vec::new();
+        let mut i = start;
+        while i < end {
+            let Ok(c) = self.at(i) else { break };
+            if c.op == 49 {
+                out.extend(self.target(i, c.given[0]).ok());
+            }
+            i += c.len;
+        }
+        out
+    }
+
     /// Number of a function by the place of a call or jump and its distance
     fn target(&self, at: usize, by: i64) -> Result<usize> {
         usize::try_from(at as i64 + by / CELL).ok().filter(|t| *t < self.code.len()).context("jump out of the code")

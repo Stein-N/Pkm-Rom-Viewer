@@ -481,16 +481,20 @@ fn places(r: &Reader, worlds: &dyn Fn(&str) -> bool, texts: &mut Texts, out: &mu
     }
     doors(r, &mut maps);
     for (id, (name, mut v)) in maps {
-        // The files do not say how large an area is. Its contents do.
-        let lists = ["people", "warps", "triggers", "items", "hidden_items", "pokemon", "locations"];
-        let points = lists.iter().flat_map(|l| v[*l].as_array().into_iter().flatten()).filter_map(|e| Some([0, 1, 2].map(|k| e["position"][k].as_f64().unwrap_or(f64::NAN)))).filter(|p| p.iter().all(|x| x.is_finite()));
-        let ends = points.fold(None::<([f64; 3], [f64; 3])>, |e, p| Some(e.map_or((p, p), |(a, b)| ([0, 1, 2].map(|k| p[k].min(a[k])), [0, 1, 2].map(|k| p[k].max(b[k]))))));
-        if let Some((lo, hi)) = ends {
-            v["bounds"] = json!({"min": lo.map(|x| x - 5.0), "max": hi.map(|x| x + 5.0)});
-        }
+        bounds(&mut v);
         out.add("maps", format!("map/{id}"), name, v);
     }
     users
+}
+
+/// Files that do not say how large a map is leave it to its contents.
+pub(super) fn bounds(v: &mut Value) {
+    let lists = ["people", "warps", "signs", "triggers", "items", "hidden_items", "pokemon", "locations", "raid_dens", "fly_points"];
+    let points = lists.iter().flat_map(|l| v[*l].as_array().into_iter().flatten()).filter_map(|e| Some([0, 1, 2].map(|k| e["position"][k].as_f64().unwrap_or(f64::NAN)))).filter(|p| p.iter().all(|x| x.is_finite()));
+    let ends = points.fold(None::<([f64; 3], [f64; 3])>, |e, p| Some(e.map_or((p, p), |(a, b)| ([0, 1, 2].map(|k| p[k].min(a[k])), [0, 1, 2].map(|k| p[k].max(b[k]))))));
+    if let Some((lo, hi)) = ends {
+        v["bounds"] = json!({"min": lo.map(|x| x - 5.0), "max": hi.map(|x| x + 5.0)});
+    }
 }
 
 /// Doors name the one they lead to.

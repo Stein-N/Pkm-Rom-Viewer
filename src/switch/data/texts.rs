@@ -167,8 +167,15 @@ impl Texts {
 
     /// The same, if the file is known. Labels may occur in several files.
     pub fn place_in(&self, file: &str, label: &str) -> Option<Place> {
-        let f = FOLDERS.iter().find_map(|d| self.names.get(&format!("{d}/{file}"))).or_else(|| self.names.get(file));
-        f.and_then(|f| Some((*f, self.files[*f].labels.iter().position(|l| l == label)?))).or_else(|| self.place(label))
+        // Folders may have a file of the same name without the label.
+        let files = FOLDERS.iter().filter_map(|d| self.names.get(&format!("{d}/{file}"))).chain(self.names.get(file));
+        let mut found = files.filter_map(|f| Some((*f, self.files[*f].labels.iter().position(|l| l == label).filter(|i| self.files[*f].lines.get(*i).is_some_and(|t| !t.text.trim().is_empty()))?)));
+        found.next().or_else(|| self.place(label))
+    }
+
+    /// All labels by their checksums
+    pub fn labels(&self) -> HashMap<u64, String> {
+        self.labels.keys().map(|l| (hash_path(l), l.clone())).collect()
     }
 
     pub fn by_hash(&self, hash: u64) -> Option<Place> {

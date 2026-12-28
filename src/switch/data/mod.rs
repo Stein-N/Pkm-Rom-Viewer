@@ -1,12 +1,14 @@
 //! Values, maps, texts and scripts of the games for the Switch.
 
+pub mod galar;
 pub mod hisui;
 pub mod lumiose;
 pub mod paldea;
 pub mod places;
 pub mod scripts;
 pub mod tables;
-pub mod texts;
+pub mod pawn_scripts;
+mod texts;
 mod triggers;
 
 use super::program;
@@ -114,6 +116,21 @@ fn without_items(texts: &Texts, out: &mut Dataset) {
             }
         }
     }
+}
+
+/// Reads everything about Sword or Shield. `root` is the folder `romfs`.
+pub fn read_galar(files: &crate::gfpak::files::Files, root: &Path, assets: &[Asset]) -> Dataset {
+    let mut out = Dataset::default();
+    let mut texts = Texts::read(Arc::new(texts::Loose(root.join("bin/message"))));
+    let pictures = Pictures::read(assets);
+    let icon = |number: usize, form: usize| pictures.icon(number, form, texts.name(&format!("ZKN_FORM_{number:03}_{form:03}")).map(str::to_owned).as_deref());
+    let icons: HashMap<(usize, usize), Option<String>> = (1..1000).flat_map(|n| (0..30).map(move |f| (n, f))).map(|k| (k, icon(k.0, k.1))).collect();
+    let icon = |number: usize, form: usize| icons.get(&(number, form)).cloned().flatten();
+    let game = root.parent().unwrap_or(root).to_owned();
+    galar::read(files, &game, &|p| assets.iter().any(|a| a.path == p), &pictures, &icon, &mut texts, &mut out);
+    without_items(&texts, &mut out);
+    texts.finish(|_| None, &mut out);
+    out
 }
 
 /// Reads everything about Legends: Arceus.

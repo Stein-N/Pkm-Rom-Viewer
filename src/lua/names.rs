@@ -50,6 +50,10 @@ pub fn is_hash(word: &str) -> bool {
 }
 
 pub fn is_native(word: &str) -> bool {
+    // Pawn scripts only have the checksums of what the program does.
+    if word.strip_prefix("native_").is_some_and(|h| h.len() == 8) {
+        return true;
+    }
     word.len() == 9 && word.starts_with(['c', 'e', 'f']) && word[1..].bytes().all(|b| b.is_ascii_digit() || (b'A'..=b'F').contains(&b))
 }
 
