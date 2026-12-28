@@ -543,7 +543,7 @@ fn pokemon(rom: &Rom, files: &Files, texts: &mut Texts, code: &Code, index: &Ind
         });
         if fifth {
             v["hidden_ability"] = ability_id(at(26));
-            (v["height_m"], v["weight_kg"]) = (json!(word(36) as f64 / 10.0), json!(word(38) as f64 / 10.0));
+            v["dex"] = json!({"height_m": word(36) as f64 / 10.0, "weight_kg": word(38) as f64 / 10.0});
         }
         if !tutors.is_empty() {
             v["tutor_moves"] = taught.into();
@@ -575,7 +575,8 @@ fn pokemon(rom: &Rom, files: &Files, texts: &mut Texts, code: &Code, index: &Ind
             v.insert("form_count".into(), json!(count));
         }
         let line = |f: Option<usize>| f.and_then(|f| texts.get((0, f, n))).map(str::trim).filter(|t| !t.is_empty());
-        let mut page = json!({"category": line(dex.category), "text": line(entry)});
+        let mut page = v.remove("dex").unwrap_or_else(|| json!({}));
+        (page["category"], page["text"]) = (json!(line(dex.category)), json!(line(entry)));
         if let Some(t) = line(dex.height) {
             page["height"] = json!(t);
             page["height_m"] = json!(metric(t, "m"));

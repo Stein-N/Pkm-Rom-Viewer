@@ -15,8 +15,8 @@ compare_local_to_address bw value,value2
 compare_address_to_local wb value,value2
 compare_address_to_value wb value,value2
 compare_address_to_address ww value,value2
-compare_var_to_value rh var,value
-compare_var_to_var rr var,with
+compare_var_to_value rh variable,value
+compare_var_to_var rr variable,with
 start_script h script
 call_common_script h script
 return_common_script
@@ -31,16 +31,16 @@ call_if bw condition,call
 set_flag h flag
 clear_flag h flag
 check_flag h flag
-check_flag_from_var rr var,result
-set_flag_from_var r var
+check_flag_from_var rr variable,result
+set_flag_from_var r variable
 set_trainer_flag v trainer
 clear_trainer_flag v trainer
 check_trainer_flag v trainer
-add_var rv var,value
-sub_var rv var,value
-set_var_from_value rh var,value
-set_var_from_var rr var,from
-set_var rv var,value
+add_var rv variable,value
+sub_var rv variable,value
+set_var_from_value rh variable,value
+set_var_from_var rr variable,from
+set_var rv variable,value
 message_instant b text
 message b text
 message_var v text

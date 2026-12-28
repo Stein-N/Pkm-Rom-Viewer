@@ -12,13 +12,13 @@ pub struct Picture {
     pub handle: egui::TextureHandle,
     pub width: u32,
     pub height: u32,
-    /// Part that is not transparent, in pixels
+    /// Part that is neither transparent nor black, in pixels
     pub filled: Rect,
 }
 
 fn filled(t: &Texture) -> Rect {
     let mut r = Rect::NOTHING;
-    for (i, _) in t.rgba.as_chunks::<4>().0.iter().enumerate().filter(|(_, p)| p[3] > 0) {
+    for (i, _) in t.rgba.as_chunks::<4>().0.iter().enumerate().filter(|(_, p)| p[3] > 0 && p[..3] != [0; 3]) {
         let at = pos2((i as u32 % t.width) as f32, (i as u32 / t.width) as f32);
         r = r.union(Rect::from_min_size(at, vec2(1.0, 1.0)));
     }
@@ -106,7 +106,7 @@ mod tests {
         assert_eq!(t.rgba.chunks(4).map(|p| p[0]).collect::<Vec<_>>(), [4, 1, 7, 4, 1, 7]);
         assert!(figure(&list[..5]).is_none());
         let mut spot = Texture { width: 3, height: 4, rgba: vec![0; 48], ..t };
-        spot.rgba[4 * (2 * 3 + 1) + 3] = 255;
+        spot.rgba[4 * (2 * 3 + 1)..][..4].fill(255);
         assert_eq!(filled(&spot), Rect::from_min_size(pos2(1.0, 2.0), vec2(1.0, 1.0)));
     }
 }

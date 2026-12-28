@@ -474,7 +474,7 @@ impl<'a> Scripts<'a> {
             },
             "ability" if raw > 0 && raw < 200 => json!(format!("ability/{raw}")),
             "type" => json!(format!("type/{raw}")),
-            "var" | "with" if short >= VARIABLES => variable(short),
+            "variable" | "with" if short >= VARIABLES => variable(short),
             _ => json!(raw),
         }
     }

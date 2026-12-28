@@ -141,8 +141,6 @@ fn fifth_sign(t: Tile) -> (char, &'static [&'static str]) {
         _ if t.flags & 0x24 == 0x24 => field::GRASS,
         0x18 => field::ICE,
         0x0C | 0x0D => field::DEEP_SAND,
-        0x10 | 0x11 | 0x12 => field::MARSH,
-        0x16 | 0x17 => field::DEEP_SNOW,
         _ => field::FREE,
     };
     (sign, sides)
@@ -454,11 +452,29 @@ fn tidy(v: f64) -> f64 {
     (v * 100.0).round() / 100.0
 }
 
-/// Names of the kinds of weather in the fourth generation
-const WEATHER: [&str; 17] = [
-    "clear", "cloudy", "rain", "heavy_rain", "thunderstorm", "snow", "heavy_snow", "blizzard", "weather_8", "ash", "sandstorm", "hail",
-    "rising_rocks", "weather_13", "fog", "deep_fog", "dark",
-];
+/// The weather of a map. Numbers without a known meaning stay numbers.
+fn weather(pair: Pair, number: u8) -> Value {
+    const SINNOH: [&str; 17] = [
+        "clear", "cloudy", "rain", "heavy_rain", "thunderstorm", "snow", "heavy_snow", "blizzard", "", "ash", "sandstorm", "hail",
+        "rising_rocks", "", "fog", "deep_fog", "dark",
+    ];
+    // The other numbers are not used by any map with known weather.
+    let name = match (pair, number) {
+        (Pair::HeartGoldSoulSilver, 0) => "clear",
+        (Pair::HeartGoldSoulSilver, 1) => "rain",
+        (Pair::HeartGoldSoulSilver, 5) => "snow",
+        (Pair::HeartGoldSoulSilver, 11) => "dark",
+        (Pair::HeartGoldSoulSilver, _) => "",
+        // The next bit marks maps outside of buildings.
+        (Pair::BlackWhite | Pair::Black2White2, _) => match number & 63 {
+            0 => "clear",
+            3 => "sandstorm",
+            n => return json!(n),
+        },
+        _ => SINNOH.get(number as usize).copied().unwrap_or_default(),
+    };
+    if name.is_empty() { json!(number) } else { json!(name) }
+}
 
 /// Writes the records of all maps and their wild Pokémon.
 #[allow(clippy::too_many_arguments)]
@@ -516,7 +532,7 @@ pub fn write(world: &World, code: &Code, index: &Index, scripts: &mut Scripts, t
             let names: &[&str] = if pair.fifth() { &["spring", "summer", "autumn", "winter"] } else { &["day", "night"] };
             v["music_by_time"] = names.iter().zip(&songs).map(|(n, s)| (n.to_string(), s.clone())).collect::<serde_json::Map<_, _>>().into();
         }
-        v["weather"] = if pair.fifth() { json!(zone.weather) } else { WEATHER.get(zone.weather as usize).map_or_else(|| json!(zone.weather), |w| json!(w)) };
+        v["weather"] = weather(pair, zone.weather);
         v["connections"] = connections(world, z, &frames).into();
         v["fields"] = grid(ways.rows);
         v["barriers"] = ways.barriers.into();

@@ -7,8 +7,8 @@ vm_return
 debug_print v value
 debug_stack v value
 stack_push_const h value
-stack_push v var
-stack_pop r var
+stack_push v variable
+stack_pop r variable
 stack_discard
 stack_add
 stack_sub
@@ -16,15 +16,15 @@ stack_mul
 stack_div
 stack_push_flag v flag
 stack_cmp h comparison
-work_and rv var,value
-work_or rv var,value
+work_and rv variable,value
+work_or rv variable,value
 vm_reg_set8 bb value,value2
 vm_reg_set32 bw value,value2
 vm_reg_mov bb value,value2
 vm_reg_cmp8
 vm_reg_cmp_const8 bb value,value2
-work_cmp_const rh var,value
-work_cmp_work rr var,with
+work_cmp_const rh variable,value
+work_cmp_work rr variable,with
 rt_call_global_async h script
 rt_call_global h script
 rt_end_global
@@ -36,14 +36,14 @@ field_get_continue_flag r result
 flag_set v flag
 flag_reset v flag
 flag_get vr flag,result
-work_add rv var,value
-work_sub rv var,value
-work_set_const rh var,value
-work_get rr var,from
-work_set rv var,value
-work_mul rv var,value
-work_div rv var,value
-work_mod rv var,value
+work_add rv variable,value
+work_sub rv variable,value
+work_set_const rh variable,value
+work_get rr variable,from
+work_set rv variable,value
+work_mul rv variable,value
+work_div rv variable,value
+work_mod rv variable,value
 actor_pause_all
 actor_unlock_all
 rt_finish_sub_events
