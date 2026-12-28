@@ -595,7 +595,34 @@ impl Paint {
         let main = (0..3).find(|&i| images[i].is_some() && combiner.uses_unit(i));
         let main = main.or_else(|| (0..3).find(|&i| images[i].is_some()));
         let mut baked = None;
-        if let Some(i) = main {
+        let has = [0, 1, 2].map(|i| images[i].is_some());
+        let share = self.exact.then_some(look.share).flatten();
+        let main = if self.exact {
+            // A picture of one color comes last, as it has no room for others.
+            let plain = |i: usize| images[i].as_ref().is_some_and(|t| t.width <= 8 && t.height <= 8);
+            let seen = || (0..3).filter(|&i| has[i] && combiner.shows_unit(i, has, share));
+            seen().find(|i| !plain(*i)).or_else(|| seen().next()).or(main)
+        } else {
+            main
+        };
+        if let Some(i) = main.filter(|_| self.exact) {
+            (m.unit, m.wrap) = (i, self.units[i].wrap);
+            let unit = |i: usize| images[i].as_ref().map(|image| Unit { image, wrap: self.units[i].wrap, uv: uvs[i] });
+            // Other pictures may be smaller or larger than this one.
+            let others: Vec<usize> = (0..3).filter(|&o| o != i && has[o] && combiner.shows_unit(o, has, share)).collect();
+            let straight = |o: usize| [uvs[o].x[1], uvs[o].y[0]].iter().all(|v| v.abs() < 1e-4);
+            let mut repeat = [1; 2];
+            if straight(i) && others.iter().all(|o| straight(*o)) {
+                let size = images[i].as_ref().map_or([0; 2], |t| [t.width, t.height]);
+                for (k, r) in repeat.iter_mut().enumerate().filter(|(k, _)| m.wrap[*k] == Wrap::Repeat) {
+                    let part = |u: usize| if k == 0 { uvs[u].x[0] } else { uvs[u].y[1] };
+                    let ratios: Vec<f32> = others.iter().filter(|o| self.units[**o].wrap[k] != Wrap::Clamp).map(|o| part(*o) / part(i)).collect();
+                    *r = combiner::repeats(&ratios, size[k]);
+                }
+            }
+            m.uv = squeeze(uvs[i], repeat.map(|n| n as f32));
+            baked = combiner.bake_layer(&[unit(0), unit(1), unit(2)], i, look.tile, share, repeat);
+        } else if let Some(i) = main {
             (m.unit, m.uv, m.wrap) = (i, uvs[i], self.units[i].wrap);
             let unit = |i: usize| images[i].as_ref().map(|image| Unit { image, wrap: self.units[i].wrap, uv: uvs[i] });
             baked = combiner.bake(&[unit(0), unit(1), unit(2)], i, look.tile);
@@ -646,6 +673,8 @@ pub struct Layout {
     attributes: Vec<Attribute>,
     constant: Vec<(u64, [f32; 4])>,
     shift: [f32; 4],
+    /// Whether values are bytes and words with a fixed range
+    bytes: bool,
 }
 
 /// How vertices follow bones: not at all, several of them given in the rest
@@ -703,7 +732,7 @@ impl Layout {
             };
             attributes.push(Attribute { name, format: f & 3, n: (f >> 2) as usize + 1, scale });
         }
-        Self { address, stride, attributes, constant, shift: if scales.is_some() { [0.0; 4] } else { shift } }
+        Self { address, stride, attributes, constant, shift: if scales.is_some() { [0.0; 4] } else { shift }, bytes: scales.is_some() }
     }
 
     /// Adds triangles to a model. `data` holds the vertices, `table` the bones
@@ -744,7 +773,12 @@ impl Layout {
                 }
             }
             for (name, e) in &self.constant {
-                set(&mut v, &mut skin, *name, *e, 3);
+                // Game Freak's own format gives colors in bytes here.
+                let color = self.bytes && *name == 3;
+                set(&mut v, &mut skin, *name, if color { e.map(|c| c / 255.0) } else { *e }, 3);
+            }
+            if self.bytes {
+                v.color = v.color.map(|c| c.clamp(0.0, 1.0));
             }
             v.pos = std::array::from_fn(|k| v.pos[k] + self.shift[k]);
             v.uv[1] = 1.0 - v.uv[1];
@@ -893,7 +927,7 @@ fn shade(p: &mut [u8; 4]) {
 }
 
 /// Texture coordinate transform of a DCC tool, adapted to V pointing down.
-fn texture_matrix(p: &Placement) -> UvTransform {
+pub fn texture_matrix(p: &Placement) -> UvTransform {
     let (sin, cos) = p.rotation.sin_cos();
     let ([sx, sy], t) = (p.scale, p.translation);
     let (m11, m12, m21, m22) = (sx * cos, sy * sin, sx * -sin, sy * cos);
@@ -906,6 +940,21 @@ fn texture_matrix(p: &Placement) -> UvTransform {
         ),
     };
     UvTransform { x: [m11, -m21, m21 + m41], y: [-m12, m22, 1.0 - m22 - m42] }
+}
+
+/// Fits a transform to a picture that holds the original one several times.
+fn squeeze(uv: UvTransform, repeat: [f32; 2]) -> UvTransform {
+    let [a, b] = repeat;
+    UvTransform { x: uv.x.map(|v| v / a), y: [uv.y[0] / b, uv.y[1] / b, 1.0 - (1.0 - uv.y[2]) / b] }
+}
+
+/// The `repeat` of the above that led from one transform to another
+fn squeezed(from: &UvTransform, to: &UvTransform) -> [f32; 2] {
+    let ratio = |a: [f32; 3], b: [f32; 3]| {
+        let k = usize::from(a[1].abs() > a[0].abs());
+        if b[k].abs() > 1e-6 && a[k] != b[k] { (a[k] / b[k]).round().max(1.0) } else { 1.0 }
+    };
+    [ratio(from.x, to.x), ratio(from.y, to.y)]
 }
 
 /// Decodes a texture in one of the formats of the GPU.
@@ -1071,6 +1120,8 @@ pub struct Dense {
     pub trans: Option<Vec3>,
 }
 
+/// Ending of the names of materials that lie on top of another
+pub const UPPER: &str = "_upper";
 /// Texture unit with the eyelids in iris materials.
 const IRIS_MASK: usize = 2;
 
@@ -1078,7 +1129,7 @@ const IRIS_MASK: usize = 2;
 #[derive(Clone, Copy)]
 pub struct Colors {
     whole: bool,
-    alpha: bool,
+    pub alpha: bool,
     /// The material is light that is added to what lies behind.
     added: bool,
     /// Without blending, everything with more opacity than this is solid.
@@ -1192,7 +1243,7 @@ fn expressions(k: usize, make: &mut dyn FnMut(usize, Look) -> Result<Option<Text
     let mut textures = [0; 8];
     for (i, slot) in textures.iter_mut().enumerate() {
         let cell = [(i % 2) as f32, (i / 2) as f32];
-        let look = Look { tile, mask: [0, 1].map(|a| cell[a] * Expressions::STEP[a]) };
+        let look = Look { tile, mask: [0, 1].map(|a| cell[a] * Expressions::STEP[a]), share: None };
         let Some(t) = make(k, look)? else { return Ok(None) };
         *slot = out.textures.iter().position(|x| x.name == t.name && x.rgba == t.rgba).unwrap_or_else(|| {
             out.textures.push(t);
@@ -1206,9 +1257,11 @@ fn expressions(k: usize, make: &mut dyn FnMut(usize, Look) -> Result<Option<Text
 /// Which part of its textures a material shows.
 #[derive(Clone, Copy, Default)]
 pub struct Look {
-    tile: [i32; 2],
+    pub tile: [i32; 2],
     /// Offset of the eyelids
-    mask: [f32; 2],
+    pub mask: [f32; 2],
+    /// Opacity of the vertices, where it fades from one picture to another
+    pub share: Option<f32>,
 }
 
 #[derive(Default)]
@@ -1273,20 +1326,24 @@ impl Clip for BchClip {
         }
         let material = |n: &str| model.materials.iter().position(|m| m.name == n);
         for (name, unit, c) in &self.uv {
-            let Some(m) = material(name) else { continue };
-            let v = |k: usize, d: f32| c[k].at(frame).unwrap_or(d);
-            let p = &model.materials[m].placements[*unit];
-            let uv = texture_matrix(&Placement {
-                tool: p.tool,
-                scale: [v(0, p.scale[0]), v(1, p.scale[1])],
-                rotation: v(2, p.rotation),
-                translation: [v(3, p.translation[0]), v(4, p.translation[1])],
-            });
-            if model.materials[m].unit == *unit {
-                pose.uv[m] = uv;
-            }
-            if let Some(e) = model.materials[m].expressions.as_ref().filter(|e| e.unit == *unit) {
-                pose.texture[m] = Some(e.at([uv.x[2], uv.y[2]]));
+            // A material may have a second layer.
+            let upper = model.materials.iter().position(|m| m.name.strip_suffix(UPPER) == Some(name));
+            for m in material(name).into_iter().chain(upper) {
+                let v = |k: usize, d: f32| c[k].at(frame).unwrap_or(d);
+                let p = &model.materials[m].placements[*unit];
+                let uv = texture_matrix(&Placement {
+                    tool: p.tool,
+                    scale: [v(0, p.scale[0]), v(1, p.scale[1])],
+                    rotation: v(2, p.rotation),
+                    translation: [v(3, p.translation[0]), v(4, p.translation[1])],
+                });
+                if model.materials[m].unit == *unit {
+                    let repeat = squeezed(&texture_matrix(p), &model.materials[m].uv);
+                    pose.uv[m] = if repeat == [1.0; 2] { uv } else { squeeze(uv, repeat) };
+                }
+                if let Some(e) = model.materials[m].expressions.as_ref().filter(|e| e.unit == *unit) {
+                    pose.texture[m] = Some(e.at([uv.x[2], uv.y[2]]));
+                }
             }
         }
         for (name, c) in &self.pattern {
@@ -1360,6 +1417,16 @@ mod tests {
         let w = [one << 8 | one >> 16, one << 16 | one >> 8, one << 24 | one];
         assert_eq!(float24(w), [1.0; 4]);
         assert_eq!(float24([0; 3]), [0.0; 4]);
+    }
+
+    #[test]
+    fn pictures_can_hold_others_several_times() {
+        let uv = texture_matrix(&Placement { tool: 1, scale: [2.0, 1.0], translation: [0.25, 0.5], ..Default::default() });
+        let small = squeeze(uv, [5.0, 3.0]);
+        assert_eq!(squeezed(&uv, &small), [5.0, 3.0]);
+        assert_eq!((squeezed(&uv, &uv), squeeze(uv, [1.0; 2])), ([1.0; 2], uv));
+        // The lower edge stays where it is.
+        assert!((small.y[2] - (1.0 - (1.0 - uv.y[2]) / 3.0)).abs() < 1e-6);
     }
 
     #[test]

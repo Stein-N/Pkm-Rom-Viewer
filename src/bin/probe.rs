@@ -928,7 +928,12 @@ fn main() -> Result<()> {
             let i = lib.assets().iter().position(|a| a.kind == Kind::Model && (a.name.contains(arg(2).unwrap()) || a.path == args[2])).context("no such model")?;
             let m = lib.load_model(i, 0)?.model;
             for x in &m.materials { println!("{:18} {:?} {:?} {:?} tex {:?} uv {:?}", x.name, x.alpha, x.cull, x.wrap, x.texture.map(|t| &m.textures[t].name), x.uv); }
-            for x in &m.meshes { println!("mesh {} -> {}", x.name, m.materials[x.material].name); }
+            for x in &m.meshes {
+                let used = || m.indices[x.indices.start as usize..x.indices.end as usize].iter().map(|i| &m.vertices[*i as usize]);
+                let range = |f: &dyn Fn(&pkm_rom_viewer::scene::Vertex) -> f32| used().map(f).fold((f32::MAX, f32::MIN), |a, v| (a.0.min(v), a.1.max(v)));
+                let show = |l: Vec<(f32, f32)>| l.iter().map(|(a, b)| format!("{a:.2}..{b:.2}")).collect::<Vec<_>>().join(" ");
+                println!("mesh {} -> {} color {} uv {}", x.name, m.materials[x.material].name, show((0..4).map(|k| range(&|v| v.color[k])).collect()), show((0..2).map(|k| range(&|v| v.uv[k])).collect()));
+            }
             std::fs::create_dir_all(arg(3)?)?;
             for t in &m.textures { image::RgbaImage::from_raw(t.width, t.height, t.rgba.clone()).context("size")?.save(Path::new(arg(3)?).join(format!("{}.png", t.name.replace('/', "_"))))?; println!("{} {}x{} {}", t.name, t.width, t.height, t.format); }
         }

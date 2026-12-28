@@ -2,7 +2,7 @@
 //! Ultra Moon. Shaders lie next to the models and say how a material mixes its
 //! textures. The layout follows the documentation of the public domain SPICA project.
 
-use super::bch::{Layout, Look, Paint, Skin, Slot, commands, decode_texture, finish, wrap};
+use super::bch::{Colors, Layout, Look, Paint, Skin, Slot, UPPER, commands, decode_texture, finish, wrap};
 use super::combiner::rgba;
 use super::gfmotion;
 use super::rom::package;
@@ -171,7 +171,8 @@ fn pack<'a>(d: &'a [u8], out: &mut Parts<'a>) -> Result<()> {
             match kind {
                 0 if d.u32_at(0)? == MODEL => out.models.push(GfModel { d, name }),
                 1 => out.textures.extend(GfTexture::parse(d)),
-                2 => out.shaders.extend(Shader::parse(d)),
+                // Three lists: whole ones, those for vertices and those that mix colors
+                2..=4 => out.shaders.extend(Shader::parse(d)),
                 _ => {}
             }
         }
@@ -298,7 +299,7 @@ impl GfModel<'_> {
         rig.skin.extend((0..n).map(|j| (j, Mat4::IDENTITY)));
 
         let mut known: HashMap<String, Option<Texture>> = HashMap::new();
-        let mut get = |name: &str| known.entry(name.to_owned()).or_insert_with(|| find(name)).clone();
+        let mut get = |name: &str| known.entry(name.to_owned()).or_insert_with(|| find(name).map(noon)).clone();
         let mut r = Reader { d: self.d, at: head.end };
         // Tables of light may come first.
         r.align();
@@ -313,19 +314,28 @@ impl GfModel<'_> {
         }
         let mut out = Model { name: self.name(), vertices: Vec::new(), indices: Vec::new(), meshes: Vec::new(), materials: Vec::new(), textures: Vec::new(), joint_names, rest, rig: Rig::Tree(rig) };
         let (mut colored, mut paints) = (Vec::new(), Vec::new());
+        // Material with a second picture where vertices are opaque, and the one for it
+        let mut layers: Vec<(usize, usize)> = Vec::new();
         for at in &starts {
             let paint = self.paint(*at, shaders)?;
-            let (mut m, image, colors) = paint.clone().bake(&mut get, Look::default());
-            if let Some(t) = image {
-                let same = |x: &Texture| x.name == t.name && x.rgba == t.rgba;
-                m.texture = Some(out.textures.iter().position(same).unwrap_or_else(|| {
-                    out.textures.push(t);
-                    out.textures.len() - 1
-                }));
+            let shares = if paint.combiner.has_layers() { vec![Some(0.0), Some(1.0)] } else { vec![None] };
+            for share in shares {
+                let (mut m, image, colors) = paint.clone().bake(&mut get, Look { share, ..Look::default() });
+                if let Some(t) = image {
+                    let same = |x: &Texture| x.name == t.name && x.rgba == t.rgba;
+                    m.texture = Some(out.textures.iter().position(same).unwrap_or_else(|| {
+                        out.textures.push(t);
+                        out.textures.len() - 1
+                    }));
+                }
+                if share == Some(1.0) {
+                    m.name += UPPER;
+                    layers.push((out.materials.len() - 1, out.materials.len()));
+                }
+                out.materials.push(m);
+                colored.push(colors);
+                paints.push((paint.clone(), share));
             }
-            out.materials.push(m);
-            colored.push(colors);
-            paints.push(paint);
         }
         if out.materials.is_empty() {
             out.materials.push(Material::default());
@@ -335,7 +345,8 @@ impl GfModel<'_> {
             mesh(&mut r, n, &mut out)?;
             r.at = end;
         }
-        finish(&mut out, &colored, &mut |k, look| Ok(paints[k].clone().bake(&mut get, look).1))?;
+        split(&mut out, &layers, &mut colored);
+        finish(&mut out, &colored, &mut |k, look| Ok(paints[k].0.clone().bake(&mut get, Look { share: paints[k].1, ..look }).1))?;
         Ok(out)
     }
 
@@ -387,6 +398,61 @@ impl GfModel<'_> {
         }
         out.diffuse = colors[11].to_le_bytes();
         Ok(out)
+    }
+}
+
+/// The color of the sea is a picture of a whole day, from noon to noon, and from deep
+/// water to the shore. The program moves it; here it is always noon.
+fn noon(t: Texture) -> Texture {
+    if !t.name.starts_with("com_seacolor") {
+        return t;
+    }
+    let at = 4 * (t.height * 3 / 4 * t.width) as usize;
+    let color = t.rgba.get(at..at + 4).unwrap_or(&[0; 4]).repeat(64);
+    Texture { width: 8, height: 8, rgba: color, ..t }
+}
+
+/// Puts what the opacity of the vertices fades to on top as a layer of its own.
+fn split(out: &mut Model, layers: &[(usize, usize)], colored: &mut [Colors]) {
+    for &(lower, upper) in layers {
+        let mut more = Vec::new();
+        for i in (0..out.meshes.len()).filter(|i| out.meshes[*i].material == lower).collect::<Vec<_>>() {
+            let list = out.indices[out.meshes[i].indices.start as usize..out.meshes[i].indices.end as usize].to_vec();
+            let alpha = |t: &[u32; 3]| t.map(|i| out.vertices[i as usize].color[3]);
+            let all = list.as_chunks::<3>().0;
+            let below: Vec<u32> = all.iter().filter(|t| alpha(t).iter().any(|a| *a < 0.99)).flatten().copied().collect();
+            let above: Vec<u32> = all.iter().filter(|t| alpha(t).iter().any(|a| *a > 0.01)).flatten().copied().collect();
+            // The upper one has vertices of its own, as only they fade out.
+            let mut copies: HashMap<u32, u32> = HashMap::new();
+            let above: Vec<u32> = above.into_iter().map(|v| *copies.entry(v).or_insert_with(|| {
+                out.vertices.push(out.vertices[v as usize]);
+                out.vertices.len() as u32 - 1
+            })).collect();
+            let name = out.meshes[i].name.clone();
+            let mut add = |l: Vec<u32>| {
+                let start = out.indices.len() as u32;
+                out.indices.extend(l);
+                start..out.indices.len() as u32
+            };
+            out.meshes[i].indices = add(below);
+            more.push(Mesh { name, material: upper, indices: add(above) });
+        }
+        out.meshes.extend(more.into_iter().filter(|m| !m.indices.is_empty()));
+        if out.materials[upper].alpha == Alpha::Opaque {
+            out.materials[upper].alpha = Alpha::Blend;
+        }
+        // The lower one is as solid as its material says.
+        if out.materials[lower].alpha == Alpha::Opaque {
+            colored[lower].alpha = false;
+        }
+        colored[upper].alpha = true;
+    }
+    out.meshes.retain(|m| !m.indices.is_empty());
+    let old = std::mem::take(&mut out.indices);
+    for m in &mut out.meshes {
+        let start = out.indices.len() as u32;
+        out.indices.extend(&old[m.indices.start as usize..m.indices.end as usize]);
+        m.indices = start..out.indices.len() as u32;
     }
 }
 

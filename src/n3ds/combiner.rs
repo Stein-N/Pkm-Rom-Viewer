@@ -41,7 +41,31 @@ pub fn rgba(v: u32) -> [f32; 4] {
     v.to_le_bytes().map(|b| b as f32 / 255.0)
 }
 
+impl Stage {
+    /// Whether the opacity of the vertices fades from one picture to another
+    fn mixes(&self) -> bool {
+        let picture = |k: u32| matches!(self.source >> (4 * k) & 15, 3..=5 | 15);
+        self.mode & 15 == 4 && self.source >> 8 & 15 == 0 && self.operand >> 9 & 7 == 1 && picture(0) && picture(1)
+    }
+}
+
 impl Combiner {
+    /// Whether the opacity of the vertices fades from one picture to another, so that it
+    /// takes two layers to show the material
+    pub fn has_layers(&self) -> bool {
+        self.stages.iter().any(Stage::mixes)
+    }
+
+    /// Whether what a unit shows can be seen
+    pub fn shows_unit(&self, unit: usize, has: [bool; 3], share: Option<f32>) -> bool {
+        // Two different surroundings, as one of them may hide it.
+        [0.3, 0.7].iter().any(|other| {
+            let with = |v: f32| self.eval_at(std::array::from_fn(|i| has[i].then_some([if i == unit { v } else { *other }; 4])), share);
+            let (a, b) = (with(0.1), with(0.9));
+            (0..4).any(|k| (a[k] - b[k]).abs() > 1e-3)
+        })
+    }
+
     /// Takes over a GPU register if it belongs to the combiners.
     pub fn register(&mut self, reg: u32, v: u32) {
         match reg {
@@ -104,6 +128,11 @@ impl Combiner {
     /// Reflections and projections depend on the view. They have no effect where
     /// they add light, and their mean color where they are what one sees or shade it.
     fn eval(&self, textures: [Option<[f32; 4]>; 3]) -> [f32; 4] {
+        self.eval_at(textures, None)
+    }
+
+    /// `share` is the opacity of the vertices where it mixes two pictures.
+    fn eval_at(&self, textures: [Option<[f32; 4]>; 3], share: Option<f32>) -> [f32; 4] {
         let (mut previous, mut buffer, mut next) = ([0.0; 4], self.buffer, self.buffer);
         // Nothing but reflections
         let crystal = textures.iter().all(Option::is_none);
@@ -138,6 +167,7 @@ impl Combiner {
                 let c = input(4 * k, s.mode & 15, k);
                 let op = s.operand >> (4 * k) & 15;
                 let v = match op >> 1 {
+                    1 if k == 2 && share.is_some() && s.mixes() => [share.unwrap_or(1.0); 3],
                     1..=7 if s.source >> (4 * k) & 15 == 0 => [vertex(s.mode & 15, k); 3],
                     // As a color, the secondary light is a highlight.
                     0 if s.source >> (4 * k) & 15 == 2 => [0.0; 3],
@@ -209,6 +239,12 @@ impl Combiner {
     /// ordinary texture coordinates are given as `None` and have no effect.
     /// `tile` is the repetition of the main image that the model shows.
     pub fn bake(&self, units: &[Option<Unit>; 3], main: usize, tile: [i32; 2]) -> Option<Texture> {
+        self.bake_layer(units, main, tile, None, [1; 2])
+    }
+
+    /// `share` is the opacity of the vertices where it mixes pictures. The result holds
+    /// the main picture `repeat` times.
+    pub fn bake_layer(&self, units: &[Option<Unit>; 3], main: usize, tile: [i32; 2], share: Option<f32>, repeat: [u32; 2]) -> Option<Texture> {
         let base = units[main].as_ref()?;
         let (w, h) = (base.image.width, base.image.height);
         // Maps coordinates of the main unit to those of another one.
@@ -226,10 +262,12 @@ impl Combiner {
         };
         let maps: [Option<(&Unit, [[f32; 3]; 2])>; 3] =
             std::array::from_fn(|i| units[i].as_ref().map(|u| (u, relative(u))));
-        let mut rgba = Vec::with_capacity((w * h * 4) as usize);
-        for y in 0..h {
-            for x in 0..w {
-                let at = [(x as f32 + 0.5) / w as f32, (y as f32 + 0.5) / h as f32];
+        let (wide, high) = (w * repeat[0], h * repeat[1]);
+        let mut rgba = Vec::with_capacity((wide * high * 4) as usize);
+        for y in 0..high {
+            for x in 0..wide {
+                // Pictures count from their lower edge.
+                let at = [(x as f32 + 0.5) / w as f32, (y as f32 + 0.5) / h as f32 - (repeat[1] - 1) as f32];
                 let [u, v] = std::array::from_fn(|k| {
                     let mirrored = base.wrap[k] == Wrap::Mirror && tile[k] & 1 != 0;
                     tile[k] as f32 + if mirrored { 1.0 - at[k] } else { at[k] }
@@ -238,11 +276,19 @@ impl Combiner {
                     Some((unit, m)) => Some(fetch(unit, [0, 1].map(|r| m[r][0] * u + m[r][1] * v + m[r][2]))),
                     None => None,
                 });
-                rgba.extend(self.eval(texels).map(|v| (v * 255.0 + 0.5) as u8));
+                rgba.extend(self.eval_at(texels, share).map(|v| (v * 255.0 + 0.5) as u8));
             }
         }
-        Some(Texture { rgba, ..base.image.clone() })
+        Some(Texture { name: base.image.name.clone(), width: wide, height: high, rgba, format: base.image.format.clone() })
     }
+}
+
+/// How often a picture has to be repeated until others fit in a whole number of times.
+/// `ratios` tells how many of them there are for each one of it.
+pub fn repeats(ratios: &[f32], size: u32) -> u32 {
+    const LONGEST: u32 = 512;
+    let fits = |n: &u32| ratios.iter().all(|r| (r * *n as f32 - (r * *n as f32).round()).abs() < 0.02 * *n as f32 * r.abs().max(0.1));
+    (1..=(LONGEST / size.max(1)).clamp(1, 16)).find(fits).unwrap_or(1)
 }
 
 fn fetch(u: &Unit, uv: [f32; 2]) -> [f32; 4] {
@@ -315,6 +361,23 @@ mod tests {
         c.register(0xC0, 0x0303_0F03);
         c.register(0xC2, 0x0001_0000);
         assert!(c.uses_vertex_alpha());
+    }
+
+    #[test]
+    fn vertices_fade_between_pictures() {
+        // Stage 0: texture 1 where vertices are opaque, texture 0 elsewhere
+        let mut c = Combiner::default();
+        c.register(0xC0, 0x0000_0034);
+        c.register(0xC1, 0x200);
+        c.register(0xC2, 4);
+        assert!(c.has_layers());
+        let has = [true, true, false];
+        assert_eq!([0, 1].map(|u| c.shows_unit(u, has, Some(1.0))), [false, true]);
+        assert_eq!([0, 1].map(|u| c.shows_unit(u, has, Some(0.0))), [true, false]);
+        // With the constant color it would be light at the edge.
+        c.register(0xC0, 0x0000_00E4);
+        assert!(!c.has_layers());
+        assert_eq!((repeats(&[0.6], 64), repeats(&[1.0, 2.0], 64), repeats(&[0.6], 512)), (5, 1, 1));
     }
 
     #[test]
