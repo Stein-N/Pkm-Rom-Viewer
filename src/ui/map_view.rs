@@ -428,6 +428,12 @@ pub fn hint(d: &Dataset, kind: &str, e: &Value) -> String {
         return format!("Warp {}: {to}", e["number"]);
     }
     let what = name("trainer").map(|t| format!("Trainer {t}")).or_else(|| Some(format!("Item {}", name("item")?))).or_else(|| Some(format!("{} Lv. {}", name("pokemon")?, e["level"]))).or_else(|| e["place"].as_str().map(str::to_owned));
+    // One of several items lies there by chance.
+    let what = what.or_else(|| {
+        let mut names: Vec<String> = e["one_of"].as_array()?.iter().filter_map(|i| Some(d.label(i.as_str()?))).collect();
+        names.dedup();
+        Some(format!("Eines von: {}", names.join(", ")))
+    });
     let text = spoken(d, e).first().and_then(|t| d.get(t)).map(|t| t.name.clone());
     let parts: Vec<String> = [what, text].into_iter().flatten().collect();
     if !parts.is_empty() {

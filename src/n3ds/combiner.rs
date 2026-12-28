@@ -21,10 +21,12 @@ pub struct Combiner {
     stages: [Stage; 6],
     buffer: [f32; 4],
     update: u32,
+    /// Mean color of the surroundings that a unit reflects
+    pub around: [Option<[f32; 4]>; 3],
 }
 impl Default for Combiner {
     fn default() -> Self {
-        Self { stages: [PASS; 6], buffer: [0.0; 4], update: 0 }
+        Self { stages: [PASS; 6], buffer: [0.0; 4], update: 0, around: [None; 3] }
     }
 }
 
@@ -83,7 +85,8 @@ impl Combiner {
         self.uses(3 + unit as u32)
     }
 
-    /// Missing textures (reflections, projections) have no effect.
+    /// Reflections and projections depend on the view. They have no effect where
+    /// they only add light or shade, and their mean color where they are what one sees.
     fn eval(&self, textures: [Option<[f32; 4]>; 3]) -> [f32; 4] {
         let (mut previous, mut buffer, mut next) = ([0.0; 4], self.buffer, self.buffer);
         for (i, s) in self.stages.iter().enumerate() {
@@ -102,7 +105,11 @@ impl Combiner {
                 match s.source >> shift & 15 {
                     0 | 1 => [1.0; 4],
                     2 => [1.0, 0.0, 0.0, 0.0],
-                    t @ 3..=5 => textures[t as usize - 3].unwrap_or([neutral(mode, k); 4]),
+                    t @ 3..=5 => {
+                        let t = t as usize - 3;
+                        let seen = matches!((mode, k), (4 | 9, 0 | 1));
+                        textures[t].or(self.around[t].filter(|_| seen)).unwrap_or([neutral(mode, k); 4])
+                    }
                     13 => buffer,
                     14 => s.color,
                     15 => previous,
@@ -230,9 +237,42 @@ fn fetch(u: &Unit, uv: [f32; 2]) -> [f32; 4] {
     std::array::from_fn(|c| u.image.rgba[at + c] as f32 / 255.0)
 }
 
+/// Mean color of a picture of the surroundings. It shows them in a circle.
+pub fn mean(t: &Texture) -> [f32; 4] {
+    let (mut sum, mut count) = ([0.0f32; 4], 0.0f32);
+    for (i, p) in t.rgba.as_chunks::<4>().0.iter().enumerate() {
+        let part = |v: u32, size: u32| (v as f32 + 0.5) / size as f32 - 0.5;
+        let (x, y) = (part(i as u32 % t.width, t.width), part(i as u32 / t.width, t.height));
+        if x * x + y * y < 0.25 {
+            (0..4).for_each(|k| sum[k] += p[k] as f32 / 255.0);
+            count += 1.0;
+        }
+    }
+    sum.map(|s| s / count.max(1.0))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reflections_show_their_mean_color() {
+        // Stage 0: a reflection fully in place of the constant color
+        let mut c = Combiner::default();
+        c.register(0xC0, 0x0E3E_0EE3);
+        c.register(0xC1, 0x200);
+        c.register(0xC2, 0x0000_0004);
+        c.register(0xC3, 0xFF00_00FF);
+        let color = |c: &Combiner| c.eval([None; 3])[..3].to_vec();
+        assert_eq!(color(&c), [0.0; 3]);
+        c.around[0] = Some([0.5, 0.25, 0.75, 1.0]);
+        assert_eq!(color(&c), [0.5, 0.25, 0.75]);
+        // Where it only adds light, it is left out.
+        c.register(0xC2, 0x0000_0002);
+        assert_eq!(color(&c), [1.0, 0.0, 0.0]);
+        let image = Texture { width: 2, height: 1, rgba: vec![0, 100, 0, 255, 0, 200, 0, 255], ..Default::default() };
+        assert!((mean(&image)[1] - 150.0 / 255.0).abs() < 1e-3);
+    }
 
     #[test]
     fn texture_times_constant() {

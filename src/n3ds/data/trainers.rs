@@ -25,7 +25,6 @@ struct Head {
     count: usize,
     items: [u16; 4],
     behavior: u32,
-    heals: bool,
     money: u8,
     prize: u16,
     /// Whether the team has own attacks and items
@@ -46,7 +45,6 @@ impl Head {
             count: *d.get(from + 1)? as usize,
             items: std::array::from_fn(|i| d.u16_at(from + 2 + 2 * i).unwrap_or(0)),
             behavior: d.u32_at(from + 10).ok()?,
-            heals: *d.get(from + 14)? != 0,
             money: *d.get(from + 15)?,
             prize: d.u16_at(from + 16).unwrap_or(0),
             has: [flags & 1 != 0, flags & 2 != 0],
@@ -150,7 +148,7 @@ pub fn read(files: &Files, small: &[Members], texts: &mut Texts, index: &Index, 
         let mut v = json!({
             "class": class, "class_number": head.class, "number": i, "battle": BATTLES.get(head.battle as usize), "party": team,
             "items": head.items.iter().filter(|i| **i != 0).map(|i| item_id(*i)).collect::<Vec<_>>(),
-            "behavior": head.behavior, "reward": head.money as u64 * last * 4, "heals": head.heals,
+            "behavior": head.behavior, "reward": head.money as u64 * last * 4,
         });
         if head.prize != 0 {
             v["prize"] = item_id(head.prize);

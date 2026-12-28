@@ -89,6 +89,46 @@ impl Plan {
     }
 }
 
+/// Items hidden in the ground: map, position in its grid with the height in
+/// between, and the items. If there are several, one of them lies there by chance.
+struct Hidden {
+    zone: usize,
+    at: [i16; 3],
+    items: Vec<u16>,
+}
+
+/// Two lists in the program whose rows are numbered on from 1: things that lie
+/// there once, and right after them things that come back.
+fn hidden_items(code: &[(String, Vec<u8>)], zones: usize, items: usize) -> Vec<Hidden> {
+    let word = |d: &[u8], at: usize| d.u16_at(at).unwrap_or(0);
+    let place = |d: &[u8]| std::array::from_fn(|k| d.i16_at(4 + 2 * k).unwrap_or(0));
+    let is_item = |v: u16| (1..items).contains(&(v as usize));
+    let once = |d: &[u8], number: usize| -> Option<Hidden> {
+        let fits = is_item(word(d, 0)) && word(d, 2) as usize == number && (word(d, 10) as usize) < zones;
+        fits.then(|| Hidden { zone: word(d, 10) as usize, at: place(d), items: vec![word(d, 0)] })
+    };
+    let again = |d: &[u8], number: usize| -> Option<Hidden> {
+        let list: Vec<u16> = (0..6).map(|k| word(d, 10 + 2 * k)).collect();
+        let fits = (word(d, 0) as usize) < zones && (word(d, 2) & 0x7FFF) as usize == number && list.iter().all(|i| is_item(*i));
+        fits.then(|| Hidden { zone: word(d, 0) as usize, at: place(d), items: list })
+    };
+    for (_, d) in code {
+        for from in (0..d.len().saturating_sub(14)).step_by(2) {
+            if once(&d[from..], 1).is_none() {
+                continue;
+            }
+            let mut out: Vec<Hidden> = d[from..].chunks_exact(14).zip(1..).map_while(|(r, n)| once(r, n)).collect();
+            if out.len() < 20 {
+                continue;
+            }
+            let (rest, first) = (&d[from + 14 * out.len()..], out.len() + 1);
+            out.extend(rest.chunks_exact(22).zip(first..).map_while(|(r, n)| again(r, n)));
+            return out;
+        }
+    }
+    Vec::new()
+}
+
 /// Two digits are enough, and more would show how numbers are stored.
 fn tidy(v: f32) -> Value {
     json!((v as f64 * 100.0).round() / 100.0)
@@ -210,6 +250,10 @@ pub fn write(rom: &Rom, files: &Files, plan: &Plan, index: &Index, scripts: &mut
     // Number of a person's look -> member with the model
     let models: HashMap<u16, u16> = all(rom, p.people).iter().filter_map(|d| Some((d.u16_at(0).ok()?, d.u16_at(20).ok()?))).collect();
     let ways: Vec<Vec<Way>> = plan.zones.iter().enumerate().map(|(z, zone)| zone.lists()[2].iter().filter_map(|e| Some(Way::parse(e, frames[z])?.0)).collect()).collect();
+    let hidden = hidden_items(&files.code, plan.zones.len(), index.items.len());
+    if hidden.is_empty() {
+        out.notes.push("Die Liste der versteckten Items wurde nicht gefunden.".into());
+    }
     let empty = Grid::default();
     for (z, zone) in plan.zones.iter().enumerate() {
         let f = frames[z];
@@ -270,6 +314,15 @@ pub fn write(rom: &Rom, files: &Files, plan: &Plan, index: &Index, scripts: &mut
                 "script": scripts.used(word(e, 0), z, &format!("trigger/{i}")),
             })
         }).collect();
+        let hidden: Vec<Value> = hidden.iter().filter(|h| h.zone == z).map(|h| {
+            let (x, y) = place(h.at[0].into(), h.at[2].into());
+            let mut v = json!({"x": x, "y": y, "height": tidy(h.at[1] as f32 / UNIT)});
+            match h.items[..] {
+                [item] => v["item"] = item_id(item),
+                _ => v["one_of"] = h.items.iter().map(|i| item_id(*i)).collect(),
+            }
+            v
+        }).collect();
         let ways_on = walk(grid_of, z, f, &ground);
         let mut v = json!({
             "number": z, "inner_name": plan.inner[z], "width": f.width * BLOCK, "height": f.height * BLOCK,
@@ -277,7 +330,7 @@ pub fn write(rom: &Rom, files: &Files, plan: &Plan, index: &Index, scripts: &mut
             "place": index.places.get(zone.name).filter(|n| readable(n)), "area": zone.area, "music": scripts.song(zone.song),
             // The other numbers are no weather that one knows from their maps.
             "weather": match zone.settings & 31 { 0 => json!("clear"), 5 => json!("sandstorm"), _ => Value::Null },
-            "signs": signs, "people": people, "warps": exits, "triggers": triggers, "hidden_items": [],
+            "signs": signs, "people": people, "warps": exits, "triggers": triggers, "hidden_items": hidden,
             "connections": if grid_of.width > 0 { connections(plan, z, &frames, &ways) } else { Vec::new() },
             "fields": grid(ways_on.rows), "barriers": ways_on.barriers, "heights": ways_on.heights, "setup": scripts.start(z),
         });
@@ -300,5 +353,23 @@ pub fn write(rom: &Rom, files: &Files, plan: &Plan, index: &Index, scripts: &mut
             texts.used((SYSTEM, file, zone.name), &id, "place");
         }
         out.add("maps", id, plan.names[z].clone(), v);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hidden_items_are_two_lists_in_a_row() {
+        let once = (1..=25u16).flat_map(|n| [n + 40, n, 10 + n, 2, 30, 3, 128]);
+        let again = (26..=27u16).flat_map(|n| [4, n | 0x8000, 7, 0xFFEE, 8, 1, 1, 2, 2, 3, 3]);
+        let words: Vec<u16> = [9, 9, 9].into_iter().chain(once).chain(again).chain([999; 11]).collect();
+        let code = [("code.bin".to_owned(), words.iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<u8>>())];
+        let l = hidden_items(&code, 5, 100);
+        assert_eq!((l.len(), l[0].zone, l[0].at, l[0].items.as_slice()), (27, 3, [11, 2, 30], &[41][..]));
+        assert_eq!((l[26].zone, l[26].at, l[26].items.as_slice()), (4, [7, -18, 8], &[1, 1, 2, 2, 3, 3][..]));
+        // With fewer maps than the rows name, it is another table.
+        assert!(hidden_items(&code, 3, 100).is_empty());
     }
 }

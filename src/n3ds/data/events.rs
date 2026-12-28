@@ -192,16 +192,24 @@ pub fn places(out: &mut Dataset) {
     let mut found: std::collections::BTreeMap<String, Vec<(Value, Value)>> = Default::default();
     let scripts = out.table("scripts");
     let by_id: std::collections::HashMap<&str, &Value> = scripts.iter().map(|s| (s.id.as_str(), &s.value)).collect();
-    for s in scripts.iter().filter(|s| s.value["used_by"].as_array().is_some_and(|l| !l.is_empty())) {
+    // The scripts of a map belong to it even if it is unknown what starts them.
+    let owner = |id: &str| {
+        let map = format!("map/{}", id.strip_prefix("script/")?.split_once('.')?.0);
+        out.get(&map).is_some().then_some(map)
+    };
+    let users_of = |s: &crate::gamedata::Record| -> Vec<(Value, Value)> {
+        let l: Vec<_> = s.value["used_by"].as_array().into_iter().flatten().map(|u| (u["map"].clone(), u["by"].clone())).collect();
+        if !l.is_empty() { l } else { owner(&s.id).map(|m| (json!(m), json!("script"))).into_iter().collect() }
+    };
+    for (s, users) in scripts.iter().map(|s| (s, users_of(s))).filter(|s| !s.1.is_empty()) {
         // The functions that a script calls may do it as well.
         let (mut seen, mut open) = (std::collections::BTreeSet::from([s.id.as_str()]), vec![&s.value]);
         while let Some(v) = open.pop() {
             for c in v["commands"].as_array().into_iter().flatten() {
                 for key in ["shop", "gift"] {
                     if let Some(id) = c[key].as_str() {
-                        let users = s.value["used_by"].as_array().into_iter().flatten().map(|u| (u["map"].clone(), u["by"].clone()));
                         let l = found.entry(id.to_owned()).or_default();
-                        users.for_each(|u| if !l.contains(&u) { l.push(u) });
+                        users.iter().for_each(|u| if !l.contains(u) { l.push(u.clone()) });
                     }
                 }
                 let next = c["script"].as_str().filter(|n| !n.contains("library.") && seen.insert(n)).and_then(|n| by_id.get(n));

@@ -276,9 +276,61 @@ fn natures(index: &Index, out: &mut Dataset) {
 
 const POCKETS: [&str; 6] = ["items", "medicine", "machines", "berries", "key_items", "z_crystals"];
 
+/// What the program knows of berries that grow: by item how long they take,
+/// and how many there are at least and at most
+fn berries(files: &Files) -> HashMap<u32, [u8; 3]> {
+    const ROW: usize = 12;
+    let number = |d: &[u8], at: usize| d.u32_at(at).ok();
+    let is_berry = |n: u32| files.items.get(n as usize).is_some_and(|d| d.len() >= 36 && d[8] & 31 < 18);
+    let row = |d: &[u8], at: usize| Some((number(d, at).filter(|n| is_berry(*n))?, [*d.get(at + 4)?, *d.get(at + 5)?, *d.get(at + 6)?])).filter(|r| (1..=r.1[2]).contains(&r.1[1]));
+    for (_, d) in &files.code {
+        for at in (0..d.len().saturating_sub(ROW)).step_by(4) {
+            let Some(first) = row(d, at) else { continue };
+            // The first ones have numbers in a row.
+            if number(d, at + ROW) != Some(first.0 + 1) || number(d, at + 2 * ROW) != Some(first.0 + 2) {
+                continue;
+            }
+            let list: HashMap<u32, [u8; 3]> = (0..).map_while(|k| row(d, at + ROW * k)).collect();
+            if list.len() > 40 {
+                return list;
+            }
+        }
+    }
+    HashMap::new()
+}
+
+/// What a medicine or berry does to a Pokémon
+fn effects(d: &[u8], v: &mut Value) {
+    const CURES: [&str; 6] = ["sleep", "poison", "burn", "freeze", "paralysis", "confusion"];
+    const STATS: [&str; 6] = ["hp", "attack", "defense", "speed", "special_attack", "special_defense"];
+    if matches!(v["pocket"].as_str(), Some("medicine" | "berries")) && d[16] & 0x3F != 0 && d[17] == 0 && (d[16].is_power_of_two() || d[16] == 0x3F) {
+        v["cures"] = (0..6).filter(|k| d[16] >> k & 1 != 0).map(|k| CURES[k]).collect();
+    }
+    if d[29] != 0 {
+        v["restores_hp"] = match d[29] {
+            253 => json!("quarter"),
+            254 => json!("half"),
+            255 => json!("all"),
+            n => json!(n),
+        };
+    }
+    if d[30] != 0 {
+        v["restores_pp"] = if d[30] == 127 { json!("all") } else { json!(d[30]) };
+    }
+    let effort: serde_json::Map<String, Value> = STATS.iter().zip(&d[23..29]).filter(|(_, e)| **e != 0).map(|(s, e)| ((*s).to_owned(), json!(*e as i8))).collect();
+    if !effort.is_empty() {
+        v["effort"] = effort.into();
+    }
+    // Below 100, below 200 and above
+    if d[31..34].iter().any(|f| *f != 0) {
+        v["friendship_change"] = d[31..34].iter().map(|f| json!(*f as i8)).collect();
+    }
+}
+
 fn items(files: &Files, texts: &Texts, index: &Index, out: &mut Dataset) {
     let sentences = index.files.get("items").and_then(|f| described(texts, *f));
     let teaches: HashMap<u16, u16> = index.machines.iter().copied().collect();
+    let berries = berries(files);
     for (i, name) in index.items.iter().enumerate().skip(1) {
         // Unused numbers are called "???".
         if !readable(name) {
@@ -294,6 +346,14 @@ fn items(files: &Files, texts: &Texts, index: &Index, out: &mut Dataset) {
             v["fling_power"] = json!(d[6]);
             v["use_in_field"] = json!(d[10] != 0);
             v["use_in_battle"] = json!(d[11] != 0);
+            // Only berries have a type for the attack that uses them up.
+            if let Some(t) = Some(packed & 31).filter(|t| *t < 18) {
+                (v["natural_gift_type"], v["natural_gift_power"]) = (json!(format!("type/{t}")), json!(d[7]));
+            }
+            effects(d, &mut v);
+            if let Some([time, least, most]) = berries.get(&(i as u32)) {
+                v["growth"] = json!({"duration": time, "yield_min": least, "yield_max": most});
+            }
         }
         if let Some(m) = teaches.get(&(i as u16)) {
             v["teaches"] = move_id(*m);
@@ -559,6 +619,24 @@ mod tests {
         assert_eq!((list.len(), list[2]["number"].as_u64(), notes.len()), (3, Some(99), 1));
         let list = evolutions(&[30, 0, 16, 0, 675u16 as u8, 2, 255, 32], true, &mut notes);
         assert_eq!(list, [json!({"method": "level", "with_type": "type/16", "level": 32, "to": "pokemon/675"})]);
+    }
+
+    #[test]
+    fn items_do_something() {
+        let mut d = [0u8; 36];
+        (d[16], d[21], d[23], d[27], d[29], d[30]) = (0x11, 8, 10, 246, 254, 127);
+        d[31..34].copy_from_slice(&[251, 0, 2]);
+        let of = |d: &[u8], pocket| {
+            let mut v = json!({"pocket": pocket});
+            effects(d, &mut v);
+            v
+        };
+        let v = of(&d, "medicine");
+        assert_eq!((&v["effort"], &v["friendship_change"]), (&json!({"hp": 10, "special_attack": -10}), &json!([-5, 0, 2])));
+        assert_eq!((&v["restores_hp"], &v["restores_pp"], &v["cures"]), (&json!("half"), &json!("all"), &Value::Null));
+        // One ailment or all of them, other numbers mean something else.
+        d[16] = 0x10;
+        assert_eq!((&of(&d, "berries")["cures"], &of(&d, "items")["cures"]), (&json!(["paralysis"]), &Value::Null));
     }
 
     #[test]
