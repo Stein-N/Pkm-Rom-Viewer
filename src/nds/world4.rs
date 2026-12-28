@@ -10,7 +10,8 @@ use super::nitro::{self, TexSet};
 use super::rom::{Rom, narc};
 use super::world::{Entry, PIECE, named_places};
 use crate::bytes::Bytes;
-use crate::world::{Builder, Layer, Piece, World};
+use crate::scene::Model;
+use crate::world::{Builder, Layer, Motion, Piece, World};
 use anyhow::{Context, Result};
 use glam::{Mat4, Vec3};
 use rayon::prelude::*;
@@ -122,10 +123,85 @@ impl Atlas {
     }
 }
 
+/// Textures that replace each other on the ground, such as waves and flowers
+struct Pattern {
+    set: TexSet,
+    /// Name of the texture on the ground
+    name: String,
+    /// Textures of the set, one for every thirtieth of a second
+    frames: Vec<usize>,
+}
+
+/// The game changes the ground this often.
+const FPS: f32 = 30.0;
+
+/// The picture for every moment, from pairs of a picture and how long it stays
+fn frames(steps: impl Iterator<Item = (i16, i16)>, pictures: &[usize]) -> Option<Vec<usize>> {
+    let mut out = Vec::new();
+    for (picture, wait) in steps.take_while(|s| s.0 >= 0) {
+        out.extend(std::iter::repeat_n(*pictures.get(picture as usize)?, wait.clamp(0, 600) as usize));
+    }
+    Some(out)
+}
+
+impl Pattern {
+    fn new(name: Option<&[u8]>, steps: impl Iterator<Item = (i16, i16)>, textures: &[u8]) -> Option<Self> {
+        let set = TexSet::parse(textures).ok()??;
+        // The pictures count in the order of the numbers in their names.
+        let number = |n: &str| n.rsplit_once('.').and_then(|n| n.1.parse::<u32>().ok()).unwrap_or(0);
+        let mut order: Vec<usize> = (0..set.textures.len()).collect();
+        order.sort_by_key(|i| number(&set.textures[*i].0));
+        let frames = frames(steps, &order)?;
+        let first = &set.textures.get(*order.first()?)?.0;
+        let name = name.map_or_else(|| first.clone(), |n| n.iter().take_while(|c| **c != 0).map(|c| *c as char).collect());
+        Some(Self { set, name, frames }).filter(|p| p.frames.len() > 1)
+    }
+
+    fn read(rom: &Rom, pair: Pair) -> Vec<Self> {
+        if pair == Pair::DiamondPearl {
+            // Files with the path of the textures and the steps
+            let step = |c: &[u8]| (i16::from_le_bytes([c[0], c[1]]), i16::from_le_bytes([c[2], c[3]]));
+            let small = rom.files.iter().enumerate().filter(|(_, f)| f.path.ends_with(".bin")).map(|(i, _)| rom.data(i)).filter(|d| d.len() == 72);
+            return small.filter_map(|d| {
+                let path: String = d[..32].iter().take_while(|c| **c != 0).map(|c| *c as char).collect();
+                let file = rom.files.iter().position(|f| f.path == path)?;
+                Self::new(None, d[32..].chunks_exact(4).map(step), rom.data(file))
+            }).collect();
+        }
+        // A list of names and steps, then the textures in the same order
+        let members = archive(rom, &["data/fldtanime.narc", "a/1/3/9"]);
+        let Some((list, sets)) = members.split_first() else { return Vec::new() };
+        let entries = list.get(4..).unwrap_or(&[]).chunks_exact(52).zip(sets);
+        entries.filter_map(|(e, set)| Self::new(Some(&e[..16]), e[16..].chunks_exact(2).map(|c| (c[0] as i8 as i16, c[1] as i16)), set)).collect()
+    }
+
+    /// Lets the materials with the texture change.
+    fn animate(&self, model: &mut Model) -> Vec<Motion> {
+        // Without a list, the names lack the number: "sea.1" replaces "sea".
+        let own = |n: &str| n == self.name || self.name.strip_suffix(".1") == Some(n);
+        let used: Vec<usize> = (0..model.materials.len()).filter(|m| model.materials[*m].texture.and_then(|t| model.textures.get(t)).is_some_and(|t| own(&t.name))).collect();
+        if used.is_empty() {
+            return Vec::new();
+        }
+        let mut known: Vec<(usize, usize)> = Vec::new();
+        for f in &self.frames {
+            if known.iter().any(|k| k.0 == *f) {
+                continue;
+            }
+            let Ok((t, _)) = self.set.decode(*f, self.set.guess_palette(*f)) else { return Vec::new() };
+            known.push((*f, model.textures.len()));
+            model.textures.push(t);
+        }
+        let at = |f: &usize| known.iter().find(|k| k.0 == *f).map(|k| k.1);
+        used.into_iter().map(|m| Motion { material: m, fps: FPS, frames: self.frames.iter().map(|f| (model.materials[m].uv, at(f))).collect() }).collect()
+    }
+}
+
 /// Models and textures, read when first needed
 struct Assets<'a> {
     pair: Pair,
     pieces: Vec<&'a [u8]>,
+    patterns: Vec<Pattern>,
     ground: Vec<(&'a [u8], OnceLock<Option<TexSet>>)>,
     buildings: Vec<&'a [u8]>,
     rooms: Vec<&'a [u8]>,
@@ -143,6 +219,7 @@ impl<'a> Assets<'a> {
         Self {
             pair,
             pieces: archive(rom, &["fielddata/land_data/land_data.narc", "fielddata/land_data/land_data_release.narc"]),
+            patterns: Pattern::read(rom, pair),
             ground: sets("fielddata/areadata/area_map_tex/map_tex_set.narc"),
             buildings: archive(rom, &["fielddata/build_model/build_model.narc"]),
             rooms: archive(rom, &["fielddata/build_model/build_model_room.narc"]),
@@ -169,7 +246,10 @@ impl<'a> Assets<'a> {
         }
         let area = best.1;
         let place = Mat4::from_translation(origin);
-        let piece = |model, transform, layer| Piece { backdrop: Vec::new(), model, motions: Vec::new(), transform, layer };
+        let piece = |mut model: Model, transform, layer| {
+            let motions = self.patterns.iter().flat_map(|p| p.animate(&mut model)).collect();
+            Piece { backdrop: Vec::new(), model, motions, transform, layer }
+        };
         let mut out = vec![piece(nitro::load_model(ground, 0, set(&self.ground, area.ground))?.model, place, Layer::Ground)];
         let models = if area.inside && !self.rooms.is_empty() { &self.rooms } else { &self.buildings };
         for e in data.get(buildings..model).unwrap_or(&[]).chunks_exact(48) {
@@ -196,6 +276,13 @@ fn placement(e: &[u8]) -> Result<Mat4> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pictures_stay_as_long_as_they_should() {
+        let steps = [(0, 2), (1, 1), (0, 1), (-1, -1), (1, 9)];
+        assert_eq!(frames(steps.into_iter(), &[4, 7]), Some(vec![4, 4, 7, 4]));
+        assert_eq!(frames([(5, 1)].into_iter(), &[4, 7]), None);
+    }
 
     #[test]
     fn buildings_are_placed_in_the_piece() {
