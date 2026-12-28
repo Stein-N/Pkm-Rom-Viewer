@@ -9,7 +9,7 @@ Sounds aus eigenen Spiel-Dumps. Es läuft kein Browser und kein Webserver mit.
 | --- | --- | --- |
 | Game Boy | `.gb`, `.gbc` | Sprites, Trainer, Karten, Kacheln, Musik, Effekte und Rufe von Rot bis Kristall |
 | Game Boy Advance | `.gba` | Sprites, Icons, Trainer, Items, Figuren, Karten, Kacheln, Menüs, Musik, Effekte und Rufe von Rubin, Saphir, Smaragd, Feuerrot und Blattgrün |
-| Nintendo DS | `.nds` | Nitro-3D-Modelle, Texturen, 5 Animationstypen, 2D-Grafiken, SDAT-Sound |
+| Nintendo DS | `.nds` | Nitro-3D-Modelle, Texturen, 5 Animationstypen, 2D-Grafiken, SDAT-Sound, zusammengesetzte Karten von Diamant bis Weiß 2 |
 | Nintendo 3DS | entschlüsselte `.cia`, `.3ds`, `.cci`, `.cxi` | BCH-Modelle, PICA-Texturen, CLIM-Menübilder, Skelett-, Material- und Sichtbarkeitsanimationen, CSTM-, CWAV- und CSAR-Sound |
 | Switch | entpackter Spielordner mit `romfs/arc/data.trpfd` | Trinity-Modelle, BNTX-Texturen, Skelett- und Materialanimationen, Wwise-Sound |
 | Switch (Let's Go, Schwert/Schild) | entpackter Spielordner mit `romfs/bin/archive` | GFBMDL-Modelle, GFBANM-Animationen, BNTX-Texturen, Menübilder, Wwise-Sound |
@@ -331,12 +331,21 @@ speichern, Sounds als WAV.
 
 ## Weltansicht
 
-Der Reiter „Welt“ setzt bei Pokémon Schwarz/Weiß, Schwarz 2/Weiß 2 und Omega Rubin/Alpha
-Saphir die ganze Overworld aus ihren Kartenteilen zusammen, mit Gebäuden, Türen und
-bewegtem Wasser, in Schwarz/Weiß auch mit den vier Jahreszeiten. Höhlen und
+Der Reiter „Welt“ setzt bei Pokémon Diamant/Perl, Platin, HeartGold/SoulSilver, Schwarz/Weiß,
+Schwarz 2/Weiß 2 und Omega Rubin/Alpha Saphir die ganze Overworld aus ihren Kartenteilen
+zusammen, mit Gebäuden, Türen und bewegtem Wasser, in Schwarz/Weiß auch mit den vier
+Jahreszeiten. Höhlen und
 Innenräume sind eigene Karten in derselben Liste. Bei Karmesin/Purpur zeigt er die
 offenen Welten Paldea, Kitakami und Blaubeer-Terrarium. Ein Klick auf einen Ort
-fliegt dorthin. Getestet mit Schwarz, Weiß 2, Omega Rubin und Karmesin.
+fliegt dorthin. Getestet mit allen acht deutschen DS-Spielen außer Schwarz 2, mit Omega Rubin
+und mit Karmesin.
+
+Bei den DS-Spielen blendet die zweite Reihe der Leiste oben rechts ein, was auf den Karten ist:
+Auslöser, Warps, Schilder, versteckte Items, Personen und die Begehbarkeit jedes Feldes. Dafür
+muss die Kamera nah genug sein. Ein Klick auf einen Warp zeigt Name und Bild der Zielkarte mit
+einer Markierung am Ziel. „Zur Karte“ führt dorthin, auch in eine andere Karte der Liste, und
+„Zurück“ wieder an die alte Stelle. Teilen sich mehrere Karten dieselben Räume, etwa die
+Pokémon-Center, lässt sich in der Leiste wählen, wessen Personen und Warps erscheinen.
 
 | Aktion | Eingabe |
 | --- | --- |
@@ -347,7 +356,14 @@ fliegt dorthin. Getestet mit Schwarz, Weiß 2, Omega Rubin und Karmesin.
 | Tiefer, höher | Q, E |
 | Übersicht | Doppelklick |
 
-- Personen und Gegenstände, die das Spiel erst per Ereignis setzt, fehlen.
+- Personen und Gegenstände, die das Spiel erst per Ereignis setzt, fehlen in den Modellen. Bei den
+  DS-Spielen zeigen die Einblendungen alle Personen, auch die, die nie gleichzeitig da sind.
+- Einblendungen liegen immer über den Modellen. In Schwarz bis Weiß 2 stehen einige Personen, Warps
+  und Auslöser nicht im Raster, sondern auf Linien (Brücken, Stratos City). Sie erscheinen nur im
+  Reiter „Daten“.
+- Diamant bis SoulSilver: Gebäude stehen still, ihre Animationen (Türen, Windräder) spielt nur der
+  Reiter „Modelle“ ab. In Platin sind fünf Karten, in HeartGold/SoulSilver vier nicht ganz mit
+  Texturen versehen, darunter Teile der Zerrwelt. Die Texturen setzt dort vermutlich erst das Spiel.
 - Schwarz/Weiß: Städte wie Stratos City sind im Spiel eigene Karten und stehen
   deshalb nicht auf der großen Karte. Die Lücken zwischen den Teilen gibt es auch
   im Spiel.
@@ -446,7 +462,7 @@ Für die Spiele für Game Boy und Game Boy Advance gibt es neben Texturen und So
 
 ## Spieldaten im JSON-Format
 
-Aus den Spielen für Game Boy und Game Boy Advance liest der Viewer auch Werte, Karten, Texte und Skripte. Jeder
+Aus den Pokémon-Spielen für Game Boy, Game Boy Advance und Nintendo DS liest der Viewer auch Werte, Karten, Texte und Skripte. Jeder
 Datensatz ist ein JSON-Objekt mit `id` und `name`. Datensätze verweisen über diese IDs
 aufeinander, zum Beispiel `"move": "move/33"`. Die IDs bleiben gleich, solange sich die ROM nicht
 ändert. Bilder und Sounds nennen ihren Pfad im Viewer (`pokemon/25/front`, `cry/25`,
@@ -554,6 +570,58 @@ das Käferturnier, die umherziehenden Pokémon und das vermehrte Auftreten beim 
   Rubin, Saphir und Smaragd liegen einige Ankunftsfelder am Hafen ein Feld außerhalb der Karte.
   So stehen sie in der ROM.
 
+**Zusätzlich auf dem Nintendo DS**
+
+Gelesen werden Diamant, Perl, Platin, HeartGold, SoulSilver, Schwarz, Weiß und Schwarz 2/Weiß 2. Alle
+Felder von oben gelten auch hier. Pfade von Bildern und Sounds nennen das Archiv in der ROM, zum
+Beispiel `a/0/0/4#9900`. Karten heißen `map/<Nummer>` wie im Spiel.
+
+- Pokémon: ab Schwarz `hidden_ability`. `forms` nennt je Form nur, was von der üblichen abweicht.
+  `form_count` zählt auch Formen, die nur anders aussehen.
+- Attacken: `category` (`physical`, `special`, `status`). Ab Schwarz dazu `stat_changes`, `hits`,
+  `condition`, `critical_stage`, `flinch_chance`, `drain_percent` und `heal_percent`.
+- Items: `use_in_field` und `use_in_battle` nennen die Nummer der Wirkung, `fling_power` die Stärke
+  von Schleuder.
+- Trainer: `battle` kennt auch `triple` und `rotation`. `lines` sind die Texte im Kampf mit `when`
+  (`before`, `beaten`, `last_pokemon`, …). `behavior` ist der Rohwert für die Klugheit des Gegners.
+  Preisgeld (`reward`) steht nur bei Schwarz bis Weiß 2, ebenso `heals` und `prize` (ein Item).
+- Wilde Pokémon: `rate` ist `null`, weil das Programm den Rohwert `rate_value` noch verändert. Die
+  `chance` der Plätze ist die Wahrscheinlichkeit in Prozent. Felder je Gebiet:
+  - `time` (`morning`, `day`, `night`), `season` (ab Schwarz), `swarm`, `radio` (HeartGold und
+    SoulSilver) und `game_in_second_slot` (Diamant bis Platin, Modul im GBA-Schacht)
+  - `method` zusätzlich: `poke_radar`, `headbutt` mit `tree`, `dark_grass`, `rustling_grass`,
+    `rippling_water`, `super_rod_rippling_water`, `honey_tree`, `hidden_grotto`, `bug_contest`
+  - Bei Schwarm, Pokéradar, Radio und GBA-Schacht stehen nur die Plätze, die sich ändern. Der Rest
+    bleibt wie in den anderen Listen.
+  - Ohne eigene Karte: `encounters/honey_trees`, `encounters/great_marsh`,
+    `encounters/trophy_garden`, `encounters/bug_contest`, `encounters/safari.<Nr>` und
+    `encounters/grotto.<Nr>`, mit einem Hinweis in `note`
+- Karten: `matrix` (`number`, `x`, `y`, `width`, `height` in Kartenteilen von 32 × 32 Feldern),
+  `place` (Name des Ortes), `inner_name` (nur vierte Generation), `area`, `part_of` (Hauptkarte),
+  `music_by_time` nach Tages- oder Jahreszeit, `scenes` und `callbacks` (Skripte beim Betreten und
+  Laden). `environment` und `region` gibt es nur in der vierten Generation. Eine Zahl in
+  `weather` hat eine Bedeutung, die der Viewer nicht kennt.
+- `picture` einer Karte ist die Draufsicht aus der Weltansicht mit 16 Pixeln je Feld.
+- `heights` ist die Höhe des Bodens in Feldern: eine Zahl für die ganze Karte oder eine Liste je
+  Reihe. `levels` nennt Felder mit mehreren Ebenen, etwa unter Brücken, von oben nach unten.
+- Weitere Zeichen in `fields.rows`: `G` dunkles Gras, `r` Kletterwand, `m` Sumpf, `s` tiefer
+  Schnee, `a` tiefer Sand und ein Leerzeichen für Felder, die nicht zur Karte gehören.
+- Personen: `height`, `range` (Felder, die sie sich entfernen) und `sprite_number`. Ohne `sprite`
+  ist die Figur ein Modell oder wird erst im Spiel bestimmt. In Schwarz bis Weiß 2 heißen Bewegungen
+  `movement_<Nummer>`, ihre Bedeutung liest der Viewer nicht.
+- Warps und Auslöser haben `width` und `depth`. Mit `on_rail` (`line`, `along`, `beside`) liegt
+  etwas auf einer Linie statt im Raster, `x` und `y` sind dann `null`.
+- Texte: `{ITEM:1}`, `{POKEMON:0}` und andere setzt das Spiel ein, die Zahl ist der Platz im Speicher.
+  `{WAIT:20}` ist eine Pause, `{COLOR:1}` eine Farbe, `{CODE:…}` ein Befehl ohne bekannte Bedeutung.
+- Skripte: Bei `"command": "unknown"` stehen `number` und `arguments`, die Anzahl nennt
+  `unknown_commands`. Länge und Art der Argumente sind aus dem Programm der Spiele gemessen, die Namen
+  der Befehle stammen aus öffentlichen Beschreibungen. `undecodable` heißt, dass dort kein Befehl
+  steht, das Skript ist dann ab hier nicht übersetzt (`translated` ist `false`). `"condition": "stack"`
+  verwendet das Ergebnis der Vergleiche davor. Was Minispiele, Zwischensequenzen und Kampfanlagen im
+  Programm selbst tun, steht nicht in den Skripten und fehlt.
+- Nicht enthalten sind die Preisgelder von Diamant bis SoulSilver und die Schwärme von Schwarz und
+  Weiß. Nicht getestet sind Schwarz 2 und andere Sprachen als Deutsch.
+
 ## Bekannte Grenzen
 
 - Switch-Materialien sind angenähert. Spezialeffekte wie Feuer, Wasser und
@@ -593,6 +661,9 @@ git push origin 0.6.0
 - `src/gb`: Game Boy mit Prozessor, Soundchip, Bildern und Karten
 - `src/gba`: Game Boy Advance mit Grafiktabellen, Karten, Texten und Klangtechnik
 - `src/nds`: ROM-Dateisystem, Nitro-Formate, SDAT, Namen und Kategorien je Generation
+- `src/nds/world.rs`, `src/nds/world4.rs`: Karten der fünften und der vierten Generation
+- `src/nds/data`: Spieldaten der DS-Spiele, `commands` enthält die Skriptbefehle je Spielpaar
+- `src/topview.rs`: Draufsicht auf Karten ohne Grafikkarte
 - `src/n3ds`: CIA und RomFS, GARC, BCH, Texture Combiner, Bewegungen, Sound
 - `src/cast.rs`: Namen der Charaktere
 - `src/sorting.rs`: Kategorien nach Namen, für Sounds, Attacken und unbekannte Spiele
