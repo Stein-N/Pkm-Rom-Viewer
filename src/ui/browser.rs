@@ -24,6 +24,9 @@ fn offset_to(row: usize, rows: usize, view: f32) -> f32 {
 
 pub struct Browser {
     pub kind: Kind,
+    /// The game has data as well, and they are shown in place of the assets.
+    pub has_data: bool,
+    pub data: bool,
     pub search: String,
     pub selected: Option<usize>,
     open: HashSet<(Kind, String)>,
@@ -43,7 +46,7 @@ impl Browser {
     pub fn new(assets: &[Asset]) -> Self {
         let counts = KINDS.map(|k| assets.iter().filter(|a| a.kind == k).count());
         Self {
-            kind: Kind::Model, search: String::new(), selected: None, open: HashSet::new(), counts,
+            kind: KINDS.into_iter().zip(counts).find(|k| k.1 > 0).map_or(Kind::Model, |k| k.0), has_data: false, data: false, search: String::new(), selected: None, open: HashSet::new(), counts,
             rows: Vec::new(), dirty: true, reveal: false,
             marked: BTreeSet::new(), anchor: None, export: None,
         }
@@ -51,6 +54,7 @@ impl Browser {
 
     /// Selects an asset and scrolls it into view.
     pub fn select(&mut self, assets: &[Asset], i: usize) {
+        self.data = false;
         self.kind = assets[i].kind;
         self.open.insert((self.kind, assets[i].group.clone()));
         self.selected = Some(i);
@@ -60,6 +64,7 @@ impl Browser {
 
     /// Switches to the models, textures, sounds or maps.
     pub fn show_kind(&mut self, kind: Kind) {
+        self.data = false;
         self.kind = kind;
         self.dirty = true;
     }
@@ -94,16 +99,24 @@ impl Browser {
 
     /// Returns the asset the user picked in this frame.
     pub fn show(&mut self, ui: &mut Ui, assets: &[Asset]) -> Option<usize> {
-        let mut labels = vec![
-            (Kind::Model, format!("Modelle {}", self.counts[0])),
-            (Kind::Texture, format!("Texturen {}", self.counts[1])),
-            (Kind::Sound, format!("Sounds {}", self.counts[2])),
-        ];
-        if self.counts[3] > 0 {
-            labels.iter_mut().for_each(|l| l.1.truncate(l.1.find(' ').unwrap_or(0)));
-            labels.push((Kind::World, "Welt".into()));
+        let names = ["Modelle", "Texturen", "Sounds", "Welt"];
+        let present: Vec<_> = KINDS.into_iter().zip(names).zip(self.counts).filter(|(_, n)| *n > 0).collect();
+        // There is only room for numbers next to a few names.
+        let short = present.len() + usize::from(self.has_data) > 3;
+        let label = |name: &str, n: usize| if short { name.to_owned() } else { format!("{name} {n}") };
+        let mut labels: Vec<_> = present.into_iter().map(|((k, name), n)| (Some(k), label(name, n))).collect();
+        if self.has_data {
+            labels.push((None, "Daten".into()));
         }
-        self.dirty |= theme::segmented(ui, &mut self.kind, &labels);
+        let mut tab = (!self.data).then_some(self.kind);
+        if theme::segmented(ui, &mut tab, &labels) {
+            self.data = tab.is_none();
+            self.kind = tab.unwrap_or(self.kind);
+            self.dirty = true;
+        }
+        if self.data {
+            return None;
+        }
         ui.add_space(2.0);
         let edit = egui::TextEdit::singleline(&mut self.search)
             .hint_text("Suchen …")

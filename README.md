@@ -12,6 +12,7 @@ Sounds aus eigenen Spiel-Dumps. Es läuft kein Browser und kein Webserver mit.
 | Nintendo 3DS | entschlüsselte `.cia`, `.3ds`, `.cci`, `.cxi` | BCH-Modelle, PICA-Texturen, CLIM-Menübilder, Skelett-, Material- und Sichtbarkeitsanimationen, CSTM-, CWAV- und CSAR-Sound |
 | Switch | entpackter Spielordner mit `romfs/arc/data.trpfd` | Trinity-Modelle, BNTX-Texturen, Skelett- und Materialanimationen, Wwise-Sound |
 | Switch (Let's Go, Schwert/Schild) | entpackter Spielordner mit `romfs/bin/archive` | GFBMDL-Modelle, GFBANM-Animationen, BNTX-Texturen, Menübilder, Wwise-Sound |
+| Switch (Legenden: Arceus, Legenden: Z-A) | entpackter Spielordner mit `romfs` | Trinity-Modelle, Figuren aus Einzelteilen, Animationen, Texturen, Menübilder, Wwise-Sound |
 | Switch (Strahlender Diamant) | entpackter Spielordner mit `romfs/Data` | Unity-Modelle mit Animationen, Texturen, Menübilder, Wwise-Sound |
 | Switch 2 (Pokopia) | entpackter Spielordner mit `base/romfs/motor_asset_re` | G1M-Modelle mit Skelett, G1T-Texturen und Menübilder |
 
@@ -150,6 +151,19 @@ Hinter Gebäuden und Objekten steht in Klammern, was sie sind. Den internen Name
   1100 Klänge aus Schwert/Schild ohne auffindbaren Namen stehen unter „Weitere Klänge“.
 - Lange Musikstücke aus Let's Go brauchen bis zu 20 Sekunden zum Laden.
 - Weltansicht, Partikeleffekte und Animationen der Zwischensequenzen fehlen. Wasser ist einfarbig.
+
+## Legenden: Arceus und Legenden: Z-A
+
+- Pokémon mit Formen, schillernden Farben und Animationen, bei Z-A auch alle Mega-Entwicklungen.
+- Figuren setzt der Viewer wie das Spiel aus Körper, Gesicht, Haaren und Kleidung zusammen, mit
+  Farben und Varianten. Ihre Namen stammen aus den Spieltexten.
+- Die Spielfiguren sind vollständig enthalten, einzelne Kleidungsstücke in allen Farben und Mustern.
+- Gebäude, Pflanzen, Felsen, Gegenstände und die Stadtteile von Illumina City sind Einzelmodelle.
+  Eine Weltansicht gibt es für beide Spiele noch nicht.
+- Rufe, Attacken und Musik tragen den Namen dessen, was sie abspielt, soweit er bekannt ist. Alle
+  Umgebungsgeräusche von Z-A und viele Schrittgeräusche haben nur eine Nummer.
+- Partikeleffekte werden nicht gelesen. Kleidungsfarben in Z-A heißen „Farbe 1“, „Farbe 2“ und so
+  weiter, weil sich dafür kein Text fand.
 
 ## Strahlender Diamant
 
@@ -397,6 +411,20 @@ Auswahl der Variante wechselt zwischen zwei Frisuren mit passender Uniform.
 - Die Hautfarbe legt das Spiel erst zur Laufzeit fest, der Viewer nimmt einen
   festen Ton.
 
+## Reiter „Daten“
+
+Für die Spiele für Game Boy gibt es neben Texturen und Sounds den Reiter „Daten“:
+
+- Links stehen die Tabellen. Die Suche darüber gilt für alle zugleich und findet auch, was auf den
+  gesuchten Namen verweist: „Pikachu“ zeigt unter „Wilde Pokémon“ alle Fundorte.
+- Ein Klick auf eine Spalte sortiert. Rechts steht alles zur gewählten Zeile, rote Namen führen zum
+  jeweiligen Eintrag, „Zurück“ wieder dorthin, woher man kam.
+- Karten zeigen ihr Bild mit Personen, Warps, Schildern, versteckten Items und Auslösern. Jede Ebene
+  lässt sich ausblenden, „Begehbarkeit“ färbt die Felder ein. Ein Klick auf einen Warp zeigt die
+  Zielkarte mit der Zielposition, die Namen am Rand führen zu den Nachbarkarten.
+- Skripte stehen als lesbare Befehle da, mit den Texten, die sie zeigen.
+- „Alle Daten exportieren“ schreibt JSON-Dateien nach `Export/<Spielname>/Daten`.
+
 ## Spieldaten im JSON-Format
 
 Aus den Spielen für Game Boy liest der Viewer auch Werte, Karten, Texte und Skripte. Jeder
@@ -484,7 +512,7 @@ aus dem Arbeitsspeicher.
 - Einige 3DS-Effekte haben in Ruhe die Größe null und erscheinen erst, wenn ihre
   Animation läuft.
 - 3DS-Bewegungen ohne Namen im Spiel heißen `motion_…` oder „Bewegung …“.
-- Wwise speichert keine Namen, deshalb tragen Switch-Sounds nur Nummern.
+- Wwise speichert keine Namen, deshalb tragen viele Switch-Sounds nur Nummern.
 - NDS-Animationen enthalten keinen Verweis auf ihr Modell. Der Viewer ordnet sie
   über Aufbau und Namen zu, dabei können unpassende Einträge auftauchen.
 - DS-Musik wird durch einen eigenen Synthesizer erzeugt und weicht leicht vom

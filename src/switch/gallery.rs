@@ -59,7 +59,7 @@ pub fn with_siblings(fs: &Trpfs, known: &[String]) -> Vec<String> {
         } else {
             tries.insert(pattern(path));
             // Portraits have names instead of numbers.
-            if path.starts_with("appli/tex/chara_") {
+            if path.starts_with("appli/tex/chara_") || path.starts_with("ui/tex/") {
                 folders.insert((pack, split(dir).0.to_owned()));
             }
         }
@@ -224,6 +224,7 @@ impl Names {
     /// Category and name of a texture.
     pub fn describe(&self, path: &str) -> (String, String) {
         let (_, stem) = split(path);
+        let stem = stem.strip_suffix(".arc").unwrap_or(stem);
         let parts: Vec<&str> = path.split('/').collect();
         let map = map_of(stem);
         let number = || stem.split('_').find_map(|p| p.parse::<usize>().ok());
@@ -237,7 +238,9 @@ impl Names {
         };
         let (group, name) = match parts[..] {
             ["appli", "tex", "waza_thum", ..] => ("Overlay · Attacken", of_move()),
-            ["appli", "tex", folder, ..] => {
+            ["ui", "tex", "icon_item", ..] => ("Items", number().and_then(|id| Some(format!("{id:04} {}", self.items.get(id).filter(|n| readable(n))?)))),
+            ["ui", "data", ..] => ("Overlay · Menüs", None),
+            ["appli" | "ui", "tex", folder, ..] => {
                 let has = |words: &[&str]| words.iter().any(|w| folder.contains(w));
                 let group = match () {
                     _ if has(&["chara"]) => "Trainer-Porträts",
@@ -256,7 +259,7 @@ impl Names {
             ["demo", "appli", "pokedex", ..] => ("Overlay · Pokédex", photo()),
             ["demo", ..] => ("Zwischensequenzen", None),
             ["effect", ..] | ["system_resource", ..] => ("Effekte", None),
-            ["env", ..] => ("Licht & Spiegelungen", None),
+            ["env" | "light", ..] => ("Licht & Spiegelungen", None),
             ["pokemon", _, _, _, "icon", ..] => ("Pokémon-Icons", self.pokemon(stem)),
             _ => {
                 let area = match parts[..] {
@@ -265,7 +268,7 @@ impl Names {
                     ["chara", "model_ob", ..] => "Gegenstände",
                     ["chara", ..] => "Trainer & Figuren",
                     ["field_graphic", "common_model", ..] => "Feldobjekte",
-                    ["field_graphic", ..] => "Umgebung",
+                    ["field_graphic", ..] | ["field", ..] => "Umgebung",
                     _ => "Weitere",
                 };
                 let name = self.pokemon(stem).filter(|_| area == "Pokémon");
@@ -276,10 +279,29 @@ impl Names {
         (group.to_owned(), name.unwrap_or_else(|| stem.to_owned()))
     }
 
+    /// Number and name of the species with a number of the National Pokédex.
+    pub(super) fn by_number(&self, number: usize) -> Option<String> {
+        let species = self.numbers.iter().find(|(_, n)| **n == number).map_or(number, |(s, _)| *s);
+        self.label(species)
+    }
+
+    pub(super) fn of_move(&self, id: usize) -> Option<String> {
+        self.moves.get(id).filter(|n| id > 0 && readable(n)).map(|n| format!("{id:04} {n}"))
+    }
+
     /// Number and name of a species.
     fn label(&self, species: usize) -> Option<String> {
         let name = self.species.get(species).filter(|n| readable(n))?;
         Some(format!("{:04} {name}", self.numbers.get(&species).unwrap_or(&species)))
+    }
+
+    /// Name of a form. All of Unown have the same one in the texts.
+    pub(super) fn form(&self, species: usize, form: usize) -> Option<String> {
+        const UNOWN: usize = 201;
+        match species {
+            UNOWN => "ABCDEFGHIJKLMNOPQRSTUVWXYZ!?".chars().nth(form).map(|c| format!("Form {c}")),
+            _ => self.forms.get(&(species, form)).cloned(),
+        }
     }
 
     /// "pm0917_12_00…" -> "0982 Dummimisel · Dreisegmentform"
@@ -289,8 +311,8 @@ impl Names {
         let (number, form, region) = (parts.next()?, parts.next().unwrap_or(0), parts.next().unwrap_or(0));
         if let Some(&(species, form)) = self.models.get(model) {
             let mut label = self.label(species)?;
-            match self.forms.get(&(species, form)) {
-                Some(f) if *f != self.species[species] => label += &format!(" · {f}"),
+            match self.form(species, form) {
+                Some(f) if f != self.species[species] => label += &format!(" · {f}"),
                 // Females, unless the form already says so
                 _ if form == 0 && model.get(7..9) == Some("01") => label += " · Weiblich",
                 None if form > 0 => label += &format!(" · Form {form}"),
@@ -365,6 +387,7 @@ mod tests {
         assert_eq!(n.pokemon("pm0001_00_00").as_deref(), Some("0001 Bisasam"));
         // The number of a model is not that of a species.
         assert_eq!(n.pokemon("pm0720_00_00"), None);
+        assert_eq!(n.form(201, 27).as_deref(), Some("Form ?"));
     }
 
     #[test]

@@ -21,7 +21,8 @@ pub struct Entry {
 
 #[derive(Default)]
 pub struct Banks {
-    files: Vec<(String, Mmap)>,
+    /// Banks and packages by name
+    pub(super) files: Vec<(String, Mmap)>,
     pub entries: Vec<Entry>,
 }
 
@@ -50,7 +51,13 @@ impl Entry {
             "DEMO" => "Zwischensequenzen",
             "PROPS" => "Objekte",
             "VIB" => "Vibration",
-            "COMMON" => "Allgemein",
+            "COMMON" | "Common" => "Allgemein",
+            // Legends: Arceus and Z-A
+            "PC" => "Spieler",
+            "ADEMO" => "Zwischensequenzen",
+            "DIALOG" | "Dialog" => "Stimmen",
+            "SCENARIO_SCRIPT" => "Ereignisse",
+            other if other.starts_with("PM_N") => "Pokémon-Geräusche",
             other => other,
         }
         .to_owned()
