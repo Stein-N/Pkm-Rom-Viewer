@@ -1498,6 +1498,63 @@ fn main() -> Result<()> {
             different.iter().take(40).for_each(|d| println!("  {d}"));
             println!("alone {:?}", &single[..single.len().min(30)]);
         }
+        // tr-parents <arc>: single-byte fields of objects and their parents against how far apart their stored places are
+        "tr-parents" => {
+            use pkm_rom_viewer::switch::scene;
+            type Table = std::collections::BTreeMap<String, ([usize; 3], String)>;
+            // Fields without the name and the place. References are shown as such.
+            fn marks(e: &scene::Entry) -> String {
+                let short = if e.kind == "trinity_ScenePoint" { "P" } else { "O" };
+                let list: Vec<String> = (2..e.data.field_count()).filter_map(|k| e.data.field(k).map(|p| {
+                    let next = (0..e.data.field_count()).filter_map(|j| e.data.field(j)).filter(|q| *q > p).min().unwrap_or(p + 4);
+                    if next - p < 4 || e.data.buf[p] < 2 { format!("{k}:{}", e.data.buf[p]) } else { format!("{k}:ref") }
+                })).collect();
+                format!("{short}{}{{{}}}", if e.template.is_some() { "t" } else { "" }, list.join(" "))
+            }
+            fn place(e: &scene::Entry) -> glam::Vec3 { e.local().transform_point3(glam::Vec3::ZERO) }
+            fn walk(e: &scene::Entry, parent: Option<(&scene::Entry, glam::Vec3)>, name: &str, out: &mut Table) {
+                if e.is_object() && let Some((p, at)) = parent && at.length() > 500.0 {
+                    let mine = place(e);
+                    // Near its parent as it is, small as an offset, or neither
+                    let class = if mine.distance(at) < 200.0 { 0 } else if mine.length() < 200.0 { 1 } else { 2 };
+                    let t = out.entry(format!("{} > {}", marks(p), marks(e))).or_default();
+                    t.0[class] += 1;
+                    if t.1.is_empty() || class == 0 { t.1 = format!("{name}: {} {at:.0} > {} {mine:.0}", p.name(), e.name()); }
+                }
+                let own = place(e);
+                e.children().for_each(|c| walk(&c, if e.is_object() { Some((e, own)) } else { parent }, name, out));
+            }
+            let fs = Trpfs::open(Path::new(arg(1)?))?;
+            let mut out = Table::new();
+            for p in (0..fs.packs.len() as u32).filter(|p| fs.packs[*p as usize].name.starts_with("arc/worldscene")) {
+                for d in fs.unpack(p)?.values() {
+                    let Some(n) = scene::name(d) else { continue };
+                    scene::entries(d).for_each(|e| walk(&e, None, n, &mut out));
+                }
+            }
+            println!("absolute / offset / neither");
+            for (k, (c, e)) in out { println!("{c:?} {k}   {e}"); }
+        }
+        // tr-chain <arc> <part of a scene name> <part of an object name>: objects with those above them, raw fields and places
+        "tr-chain" => {
+            use pkm_rom_viewer::switch::scene;
+            fn walk(e: &scene::Entry, wanted: &str, above: &mut Vec<String>) {
+                let place = if e.kind == "trinity_ScenePoint" { e.data.floats::<3>(1) } else { e.data.table(1).and_then(|t| t.floats::<3>(2)) };
+                let raw: Vec<String> = (0..e.data.field_count()).filter(|k| *k != 1).filter_map(|k| e.data.field(k).map(|p| format!("{k}={:02x?}", &e.data.buf[p..(p + 4).min(e.data.buf.len())]))).collect();
+                above.push(format!("{} [{}] <- {:?} at {place:?} {}", e.kind, e.name(), e.template, raw.join(" ")));
+                if e.is_object() && e.name().contains(wanted) { above.iter().for_each(|a| println!("  {a}")); println!("  --"); }
+                e.children().for_each(|c| walk(&c, wanted, above));
+                above.pop();
+            }
+            let fs = Trpfs::open(Path::new(arg(1)?))?;
+            for p in (0..fs.packs.len() as u32).filter(|p| fs.packs[*p as usize].name.starts_with("arc/worldscene")) {
+                for (h, d) in fs.unpack(p)?.iter() {
+                    let Some(n) = scene::name(d).filter(|n| n.contains(args[2].as_str())) else { continue };
+                    println!("{n} {h:016x}");
+                    scene::entries(d).for_each(|e| walk(&e, arg(3).unwrap(), &mut Vec::new()));
+                }
+            }
+        }
         // tr-packs <arc>: names and sizes of all packs
         "tr-packs" => {
             let fs = Trpfs::open(Path::new(arg(1)?))?;

@@ -53,7 +53,22 @@ impl<'a> Entry<'a> {
         matches!(self.kind, "trinity_SceneObject" | "trinity_ScenePoint")
     }
 
-    /// Place below its parent
+    /// Whether its place is an offset from its parent. Otherwise it is final,
+    /// although the object lies below another one.
+    pub fn is_relative(&self) -> bool {
+        self.data.u8(if self.kind == "trinity_ScenePoint" { 2 } else { 3 }, 0) != 0
+    }
+
+    /// Final place of an object, or that of its parent for its parts
+    pub fn place(&self, parent: Mat4) -> Mat4 {
+        match self.is_object() {
+            true if self.is_relative() => parent * self.local(),
+            true => self.local(),
+            false => parent,
+        }
+    }
+
+    /// Place as it is stored
     pub fn local(&self) -> Mat4 {
         match self.kind {
             "trinity_SceneObject" => self.data.table(1).map_or(Mat4::IDENTITY, |t| transform(&t)),
@@ -90,7 +105,7 @@ pub fn name(d: &[u8]) -> Option<&str> {
 /// place and the names of the objects above.
 pub fn walk<'a>(list: impl Iterator<Item = Entry<'a>>, parent: Mat4, above: &mut Vec<&'a str>, f: &mut impl FnMut(&Entry<'a>, Mat4, &[&'a str])) {
     for e in list {
-        let here = parent * e.local();
+        let here = e.place(parent);
         if e.is_object() {
             f(&e, here, above);
         }
@@ -171,8 +186,10 @@ mod tests {
         ])])])]);
         let floats = |v: [f32; 3]| V::Struct(v.iter().flat_map(|v| v.to_le_bytes()).collect());
         let place = V::Table(vec![floats([1.0; 3]), floats([0.0, std::f32::consts::FRAC_PI_2, 0.0]), floats([5.0, 1.0, 2.0])]);
-        let point = entry("trinity_ScenePoint", V::Table(vec![V::text("point"), floats([0.0, 0.0, 3.0])]), vec![]);
-        let object = entry("trinity_SceneObject", V::Table(vec![V::text("ball"), place]), vec![entry("trinity_PropertySheet", sheet, vec![]), point]);
+        let point = entry("trinity_ScenePoint", V::Table(vec![V::text("point"), floats([0.0, 0.0, 3.0]), V::U8(1)]), vec![]);
+        // Below the same object, but at a place of its own
+        let own = entry("trinity_ScenePoint", V::Table(vec![V::text("own"), floats([6.0, 1.0, 3.0])]), vec![]);
+        let object = entry("trinity_SceneObject", V::Table(vec![V::text("ball"), place]), vec![entry("trinity_PropertySheet", sheet, vec![]), point, own]);
         let d = file(&V::Table(vec![V::text("scene"), V::None, V::None, V::None, V::List(vec![object])]));
 
         assert_eq!(name(&d), Some("scene"));
@@ -184,5 +201,6 @@ mod tests {
         assert_eq!(found[0].4, [("item", json!({"number": 24, "size": 1.5, "offset": {"tag": "a"}, "case": ["b", 2]}))]);
         // Three ahead of an object that looks along +x
         assert_eq!((found[1].0.as_str(), found[1].1, found[1].2, found[1].3), ("point", Vec3::new(8.0, 1.0, 2.0), 90.0, 1));
+        assert_eq!((found[2].0.as_str(), found[2].1, found[2].3), ("own", Vec3::new(6.0, 1.0, 3.0), 1));
     }
 }

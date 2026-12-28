@@ -419,7 +419,8 @@ fn walk(fs: &Trpfs, t: &Table, parent: Mat4, out: &mut Vec<Placement>) {
     if let Some(("trinity_SceneObject", d)) = content(t)
         && let Some(s) = d.table(1)
     {
-        here = parent * transform(&s);
+        // Without the mark the place is final and no offset from the parent.
+        here = if d.u8(3, 0) != 0 { parent * transform(&s) } else { transform(&s) };
     }
     // An object may consist of several models.
     let mut models = Vec::new();
