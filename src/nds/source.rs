@@ -5,12 +5,13 @@ use super::rom::{Rom, decompress, embedded, narc};
 use super::buildings::Buildings;
 use super::{data, roles};
 use super::gallery::{Colors, Guide};
-use super::{anim, g2d::{self, Layout}, gen4, sdat::Sdat, world::{self, Atlas}};
+use super::{anim, g2d::{self, Layout}, gen4, sdat::Sdat, world::{self, Atlas}, world4};
 use crate::audio::Sound;
 use crate::gamedata::Dataset;
 use crate::library::{Asset, Kind, LoadedModel, Source};
 use crate::scene::{NamedClip, Texture};
 use crate::sorting;
+use crate::topview;
 use crate::world::World;
 use anyhow::{Context, Result, bail};
 use rayon::prelude::*;
@@ -31,6 +32,8 @@ enum Loc {
     Stream(usize, usize),
     /// Map matrix
     World(usize),
+    /// Map seen from above, by its number in the game data
+    TopView(usize),
 }
 
 pub struct NdsSource {
@@ -41,6 +44,10 @@ pub struct NdsSource {
     /// Texture name -> texture sets containing it.
     texture_index: HashMap<String, Vec<(usize, usize, usize)>>,
     atlas: Option<Atlas>,
+    /// The same for the fourth generation
+    atlas4: Option<world4::Atlas>,
+    /// Which map is where, for the pictures of the maps
+    plan: Option<data::Plan>,
     /// Values, maps, texts and scripts, read when first needed
     data: OnceLock<Arc<Dataset>>,
 }
@@ -120,6 +127,9 @@ fn model_group(path: &str, name: &str) -> &'static str {
 const BW_BUILDINGS: [(&str, &str); 2] = [("a/2/2/9", "a/1/7/6"), ("a/2/3/0", "a/1/7/7")];
 const BW_MAPS: &str = "a/0/0/8";
 
+/// Category of the maps seen from above
+const TOP_VIEWS: &str = "Karten (Draufsicht)";
+
 impl NdsSource {
     pub fn open(path: &Path) -> Result<Self> {
         let rom = Rom::open(path)?;
@@ -160,7 +170,20 @@ impl NdsSource {
             assets.push(Asset { kind: Kind::World, group: e.group.into(), name: e.name, path });
             locs.push(Loc::World(e.matrix));
         }
-        let mut source = Self { rom, assets, locs, sounds, texture_index, atlas, data: OnceLock::new() };
+        // The path names the archive with the grids and the number in it.
+        let atlas4 = if fifth || !data::known(&rom) { None } else { world4::Atlas::read(&rom) };
+        let grids = ["fielddata/mapmatrix/map_matrix.narc", "a/0/4/1"].iter().find_map(|p| rom.files.iter().find(|f| f.path == *p));
+        for e in atlas4.iter().flat_map(world4::Atlas::entries) {
+            let path = format!("{}#{}", grids.map_or("map_matrix", |f| f.path.as_str()), e.matrix);
+            assets.push(Asset { kind: Kind::World, group: e.group.into(), name: e.name, path });
+            locs.push(Loc::World(e.matrix));
+        }
+        let plan = if fifth { data::Plan::read(&rom) } else { None };
+        for (z, name) in plan.as_ref().or(atlas4.as_ref().map(world4::Atlas::plan)).iter().flat_map(|p| p.names.iter().enumerate().filter(|(z, _)| p.is_place(*z))) {
+            assets.push(Asset { kind: Kind::Texture, group: TOP_VIEWS.into(), name: name.clone(), path: format!("map/{z}") });
+            locs.push(Loc::TopView(z));
+        }
+        let mut source = Self { rom, assets, locs, sounds, texture_index, atlas, atlas4, plan, data: OnceLock::new() };
         source.keep_unique_models();
         source.name_buildings();
         Ok(source)
@@ -251,6 +274,25 @@ impl NdsSource {
         self.atlas.as_ref()?;
         let (_, textures) = BW_BUILDINGS.iter().find(|(p, _)| *p == self.rom.files[file].role)?;
         self.rom.find_role(textures)
+    }
+
+    /// A map matrix or some of its cells
+    fn matrix(&self, matrix: usize, season: usize, only: Option<&[usize]>) -> Result<World> {
+        match (&self.atlas, &self.atlas4) {
+            (Some(a), _) => a.load(&self.rom, matrix, season, only),
+            (_, Some(a)) => a.load(&self.rom, matrix, only),
+            _ => bail!("not a map"),
+        }
+    }
+
+    /// A map from above with sixteen pixels for each field
+    fn top_view(&self, zone: usize) -> Result<Texture> {
+        let plan = self.plan.as_ref().or(self.atlas4.as_ref().map(world4::Atlas::plan)).context("maps")?;
+        let (cells, [x, y, w, h]) = plan.cells(zone);
+        let matrix = plan.zones.get(zone).context("map")?.matrix;
+        let world = self.matrix(matrix, 0, Some(&cells))?;
+        let size = |n: usize| n as f32 * world::PIECE;
+        Ok(topview::draw(&world, topview::View { corner: [size(x), size(y)], size: [size(w), size(h)], scale: 1.0 }))
     }
 
     /// What the records of the game data refer to
@@ -576,13 +618,14 @@ impl Source for NdsSource {
                 let bundle = g2d::Bundle::read(members.iter().map(|m| decompress(m)).enumerate());
                 Ok(bundle.pictures(member))
             }
+            Loc::TopView(zone) => Ok(vec![self.top_view(zone)?]),
             _ => bail!("not a texture"),
         }
     }
 
     fn load_world(&self, asset: usize, season: usize) -> Result<World> {
-        let (Some(&Loc::World(matrix)), Some(atlas)) = (self.locs.get(asset), &self.atlas) else { bail!("not a map") };
-        let mut world = atlas.load(&self.rom, matrix, season)?;
+        let Some(&Loc::World(matrix)) = self.locs.get(asset) else { bail!("not a map") };
+        let mut world = self.matrix(matrix, season, None)?;
         world.name = self.assets[asset].name.clone();
         Ok(world)
     }

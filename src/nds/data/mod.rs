@@ -2,7 +2,7 @@
 
 mod code;
 mod files;
-mod layout;
+pub(in crate::nds) mod layout;
 mod maps;
 mod ranges;
 mod scripts;
@@ -16,7 +16,8 @@ use super::rom::{Rom, narc};
 use crate::bytes::Bytes;
 use crate::gamedata::Dataset;
 use code::Code;
-use files::{Files, Pair};
+use files::Files;
+pub(in crate::nds) use files::Pair;
 use texts::Texts;
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
@@ -24,6 +25,58 @@ use std::collections::{HashMap, HashSet};
 /// Whether `read` knows the game
 pub fn known(rom: &Rom) -> bool {
     Pair::of(&rom.code).is_some()
+}
+
+/// The maps of a game without what is on them, for the world view
+pub(in crate::nds) struct Plan {
+    pub pair: Pair,
+    pub zones: Vec<layout::Zone>,
+    pub matrices: Vec<layout::Matrix>,
+    /// Names of the maps as in their records
+    pub names: Vec<String>,
+    places: Vec<String>,
+}
+
+impl Plan {
+    pub fn read(rom: &Rom) -> Option<Self> {
+        let pair = Pair::of(&rom.code)?;
+        let files = Files::find(rom, pair);
+        let code = Code::read(rom);
+        let texts = Texts::read(&files, pair.fifth());
+        let index = tables::Index::read(&files, &texts, &code, pair);
+        let world = maps::World::read(&files, &code, &index, pair);
+        Some(Self { pair, zones: world.zones, matrices: world.matrices, names: world.names, places: index.places })
+    }
+
+    /// Name of the place a zone belongs to
+    pub fn place(&self, zone: usize) -> Option<&str> {
+        self.places.get(self.zones.get(zone)?.name).map(|n| n.trim()).filter(|n| !n.is_empty())
+    }
+
+    /// Whether a map has ground. The first one of the fourth generation is
+    /// everything around the others.
+    pub fn is_place(&self, zone: usize) -> bool {
+        (zone > 0 || self.pair.fifth()) && !self.cells(zone).0.is_empty()
+    }
+
+    /// Eight bytes for each area of the fourth generation: numbers of the
+    /// textures for buildings and ground, then flags
+    pub fn areas<'a>(&self, rom: &'a Rom) -> Vec<&'a [u8]> {
+        let last = self.zones.iter().map(|z| z.area).max().unwrap_or(0);
+        let fits = |m: &Vec<&[u8]>| {
+            let count = m.len();
+            let word = |d: &[u8], k: usize| u16::from_le_bytes([d[k], d[k + 1]]) as usize;
+            count > last && count < 200 && m.iter().all(|d| d.len() == 8 && word(d, 0) < count && word(d, 2) <= count) && m.iter().any(|d| word(d, 2) > 40)
+        };
+        rom.files.iter().enumerate().filter_map(|(i, _)| narc(rom.data(i)).ok()).find(fits).unwrap_or_default()
+    }
+
+    /// Cells of a map in its matrix, and the corner and size of all of them in cells
+    pub fn cells(&self, zone: usize) -> (Vec<usize>, [usize; 4]) {
+        let f = maps::frame(&self.zones, &self.matrices, zone);
+        let width = self.zones.get(zone).and_then(|z| self.matrices.get(z.matrix)).map_or(0, |m| m.width);
+        (f.cells.iter().map(|c| c.1 * width + c.0).collect(), [f.x, f.y, f.width, f.height])
+    }
 }
 
 /// Pictures and sounds of the viewer that records refer to

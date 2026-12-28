@@ -22,7 +22,7 @@ pub fn places(rom: &Rom) -> usize {
 }
 
 /// Edge length of a map piece: 32 tiles of 16 units.
-const PIECE: f32 = 512.0;
+pub const PIECE: f32 = 512.0;
 const EMPTY: u32 = u32::MAX;
 const SEASONS: [&str; 4] = ["Frühling", "Sommer", "Herbst", "Winter"];
 
@@ -188,10 +188,11 @@ impl Atlas {
         sets.get(area.textures).cloned()
     }
 
-    pub fn load(&self, rom: &Rom, matrix: usize, season: usize) -> Result<World> {
+    /// The whole matrix, or only some of its cells
+    pub fn load(&self, rom: &Rom, matrix: usize, season: usize, only: Option<&[usize]>) -> Result<World> {
         let m = self.matrices.get(matrix).context("no such map")?;
         let assets = Assets::open(rom)?;
-        let cells: Vec<usize> = (0..m.pieces.len()).filter(|&i| m.pieces[i] != EMPTY).collect();
+        let cells: Vec<usize> = (0..m.pieces.len()).filter(|&i| m.pieces[i] != EMPTY && only.is_none_or(|o| o.contains(&i))).collect();
         let pieces: Vec<Vec<Piece>> = cells
             .par_iter()
             .map(|&i| {
@@ -205,6 +206,7 @@ impl Atlas {
         let mut b = Builder::default();
         pieces.into_iter().for_each(|p| b.cell(p));
         let mut world = b.finish();
+        world.matrix = Some(matrix);
         world.places = self.places(m);
         let used = m.zones.iter().map(|z| *z as usize).chain(self.owner(matrix));
         let varies = used.filter_map(|z| self.zones.get(z)).any(|z| self.seasonal(z.area, 1) != z.area);
@@ -254,26 +256,29 @@ impl Atlas {
     }
 
     fn places(&self, m: &Matrix) -> Vec<Place> {
-        let mut cells: BTreeMap<&str, Vec<Vec3>> = BTreeMap::new();
-        for (i, z) in m.zones.iter().enumerate().filter(|(i, _)| m.pieces[*i] != EMPTY) {
-            if let Some(n) = self.name(*z as usize) {
-                let at = Vec3::new((i % m.width) as f32 + 0.5, 0.0, (i / m.width) as f32 + 0.5) * PIECE;
-                cells.entry(n).or_default().push(at);
-            }
-        }
-        let mut out: Vec<Place> = cells
-            .into_iter()
-            .map(|(name, list)| {
-                // The middle of a bent route may lie outside of it.
-                let middle = list.iter().sum::<Vec3>() / list.len() as f32;
-                let position = *list.iter().min_by(|a, b| a.distance(middle).total_cmp(&b.distance(middle))).unwrap();
-                let radius = list.iter().map(|c| c.distance(position)).fold(0.0, f32::max) + PIECE * 0.5;
-                Place { name: name.to_owned(), position, radius }
-            })
-            .collect();
-        Place::sort(&mut out);
-        out
+        named_places(m.width, m.zones.iter().enumerate().filter(|(i, _)| m.pieces[*i] != EMPTY).filter_map(|(i, z)| Some((i, self.name(*z as usize)?))))
     }
+}
+
+/// Places from the names of the cells in a grid with this width
+pub fn named_places<'a>(width: usize, names: impl Iterator<Item = (usize, &'a str)>) -> Vec<Place> {
+    let mut cells: BTreeMap<&str, Vec<Vec3>> = BTreeMap::new();
+    for (i, n) in names {
+        let at = Vec3::new((i % width) as f32 + 0.5, 0.0, (i / width) as f32 + 0.5) * PIECE;
+        cells.entry(n).or_default().push(at);
+    }
+    let mut out: Vec<Place> = cells
+        .into_iter()
+        .filter_map(|(name, list)| {
+            // The middle of a bent route may lie outside of it.
+            let middle = list.iter().sum::<Vec3>() / list.len() as f32;
+            let position = *list.iter().min_by(|a, b| a.distance(middle).total_cmp(&b.distance(middle)))?;
+            let radius = list.iter().map(|c| c.distance(position)).fold(0.0, f32::max) + PIECE * 0.5;
+            Some(Place { name: name.to_owned(), position, radius })
+        })
+        .collect();
+    Place::sort(&mut out);
+    out
 }
 
 /// Building models of one area, by id.

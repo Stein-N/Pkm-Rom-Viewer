@@ -27,6 +27,7 @@ pub mod sorting;
 pub mod species;
 pub mod switch;
 pub mod text;
+pub mod topview;
 pub mod unity;
 pub mod update;
 pub mod world;

@@ -27,13 +27,13 @@ pub struct World<'a> {
 
 /// A map in the grid of its matrix, in cells
 #[derive(Clone, Default)]
-struct Frame {
-    x: usize,
-    y: usize,
-    width: usize,
-    height: usize,
+pub struct Frame {
+    pub x: usize,
+    pub y: usize,
+    pub width: usize,
+    pub height: usize,
     /// Column, row and piece of the cells that belong to the map
-    cells: Vec<(usize, usize, usize)>,
+    pub cells: Vec<(usize, usize, usize)>,
 }
 
 impl<'a> World<'a> {
@@ -54,21 +54,22 @@ impl<'a> World<'a> {
         Self { pair, zones, matrices, names, files, slopes: if pair.fifth() { Slopes::read(code) } else { Slopes::default() } }
     }
 
-    fn frame(&self, zone: usize) -> Frame {
-        let own = &self.zones[zone];
-        let cells = |z: usize| self.matrices.get(own.matrix).map(|m| m.cells(z)).unwrap_or_default();
-        // Variants of a map use the cells of the one they belong to.
-        let parent = own.parent.filter(|p| self.zones.get(*p).is_some_and(|p| p.matrix == own.matrix));
-        let cells = Some(cells(zone)).filter(|c| !c.is_empty()).or_else(|| Some(cells(parent?))).unwrap_or_default();
-        let (Some(x), Some(y)) = (cells.iter().map(|c| c.0).min(), cells.iter().map(|c| c.1).min()) else { return Frame::default() };
-        let (right, bottom) = cells.iter().fold((0, 0), |a, c| (a.0.max(c.0), a.1.max(c.1)));
-        Frame { x, y, width: right + 1 - x, height: bottom + 1 - y, cells }
-    }
-
     fn ground(&self, piece: usize) -> Option<Ground> {
         let d = self.files.land.get(piece)?;
         if self.pair.fifth() { Ground::fifth(d, &self.slopes) } else { Ground::fourth(d, self.pair) }
     }
+}
+
+/// Where a map is in its matrix
+pub fn frame(zones: &[Zone], matrices: &[Matrix], zone: usize) -> Frame {
+    let own = &zones[zone];
+    let cells = |z: usize| matrices.get(own.matrix).map(|m| m.cells(z)).unwrap_or_default();
+    // Variants of a map use the cells of the one they belong to.
+    let parent = own.parent.filter(|p| zones.get(*p).is_some_and(|p| p.matrix == own.matrix));
+    let cells = Some(cells(zone)).filter(|c| !c.is_empty()).or_else(|| Some(cells(parent?))).unwrap_or_default();
+    let (Some(x), Some(y)) = (cells.iter().map(|c| c.0).min(), cells.iter().map(|c| c.1).min()) else { return Frame::default() };
+    let (right, bottom) = cells.iter().fold((0, 0), |a, c| (a.0.max(c.0), a.1.max(c.1)));
+    Frame { x, y, width: right + 1 - x, height: bottom + 1 - y, cells }
 }
 
 /// "C01R0101", the name the makers gave a map
@@ -467,7 +468,7 @@ pub fn write(world: &World, code: &Code, index: &Index, scripts: &mut Scripts, t
         out.notes.push("Die Karten wurden nicht gefunden.".into());
         return;
     }
-    let frames: Vec<Frame> = (0..world.zones.len()).map(|z| world.frame(z)).collect();
+    let frames: Vec<Frame> = (0..world.zones.len()).map(|z| frame(&world.zones, &world.matrices, z)).collect();
     let used: HashSet<usize> = frames.iter().flat_map(|f| f.cells.iter().map(|c| c.2)).collect();
     let ground: HashMap<usize, Ground> = used.into_par_iter().filter_map(|p| Some((p, world.ground(p)?))).collect();
     let hidden = hidden_items(code, index.items.len());
@@ -494,6 +495,10 @@ pub fn write(world: &World, code: &Code, index: &Index, scripts: &mut Scripts, t
         }
         let ways = walk(world, zone.matrix, frame, &ground);
         v["number"] = json!(z);
+        let picture = format!("map/{z}");
+        if assets.paths.contains(&picture) {
+            v["picture"] = json!(picture);
+        }
         v["inner_name"] = json!(inner_name(files, z));
         (v["width"], v["height"]) = (json!(frame.width * PIECE), json!(frame.height * PIECE));
         v["matrix"] = json!({"number": zone.matrix, "x": frame.x, "y": frame.y, "width": frame.width, "height": frame.height});

@@ -180,6 +180,8 @@ pub struct World {
     pub variants: Vec<String>,
     /// Placed objects
     pub objects: usize,
+    /// Number of the map matrix, where the data of a DS game belong to it
+    pub matrix: Option<usize>,
 }
 
 impl World {
