@@ -70,8 +70,8 @@ fn shorts(t: &Table, i: usize) -> Vec<u16> {
     (0..v.len).map(|k| v.u16(k)).collect()
 }
 
-const GROWTH: [&str; 6] = ["medium_fast", "erratic", "fluctuating", "medium_slow", "fast", "slow"];
-const EGG_GROUPS: [&str; 16] = [
+pub(super) const GROWTH: [&str; 6] = ["medium_fast", "erratic", "fluctuating", "medium_slow", "fast", "slow"];
+pub(super) const EGG_GROUPS: [&str; 16] = [
     "", "monster", "water_1", "bug", "flying", "ground", "fairy", "plant", "humanshape", "water_3", "mineral", "indeterminate", "water_2",
     "ditto", "dragon", "none",
 ];
@@ -371,7 +371,10 @@ pub fn evolution(method: i64, parameter: i64, index: &Index) -> Value {
     }
 }
 
-const TARGETS: [&str; 14] = [
+/// Values that a move changes, by their number
+pub(super) const CHANGED: [&str; 9] = ["", "attack", "defense", "special_attack", "special_defense", "speed", "accuracy", "evasion", "all"];
+
+pub(super) const TARGETS: [&str; 14] = [
     "selected", "user_or_ally", "ally", "selected_foe", "foes_and_ally", "both_foes", "user_team", "user", "all", "random",
     "field", "foes_field", "user_field", "depends",
 ];
@@ -383,8 +386,15 @@ const FLAGS: [(usize, &str); 20] = [
     (30, "bullet"), (34, "cut"), (35, "wind"),
 ];
 
-const CONDITIONS: [(u16, &str); 7] =
+pub(super) const CONDITIONS: [(u16, &str); 7] =
     [(1, "paralysis"), (2, "sleep"), (3, "freeze"), (4, "burn"), (5, "poison"), (6, "confusion"), (7, "infatuation")];
+
+/// Three changes with the value, the stages and the chance each
+fn stat_changes(d: [u8; 9]) -> Vec<Value> {
+    d.as_chunks::<3>().0.iter().filter(|c| c[0] != 0).map(|[stat, stages, chance]| {
+        json!({"stat": CHANGED.get(*stat as usize), "stages": *stages as i8, "chance": if *chance == 0 { 100 } else { *chance }})
+    }).collect()
+}
 
 /// Reads the moves. `more` adds what only one of the games has.
 pub fn moves(data: &[u8], layout: Layout, texts: &Texts, more: impl Fn(i64, &mut Value), out: &mut Dataset) {
@@ -395,11 +405,7 @@ pub fn moves(data: &[u8], layout: Layout, texts: &Texts, more: impl Fn(i64, &mut
     for t in flat::root(data).into_iter().flat_map(|r| r.vec(0).tables()) {
         let i = short(&t, 0, 0) as usize;
         let Some(name) = names.get(i).filter(|n| i > 0 && readable(n)) else { continue };
-        let changes = bytes::<9>(&t, target + 1);
-        let stat = ["", "attack", "defense", "special_attack", "special_defense", "speed", "accuracy", "evasion", "all"];
-        let changes: Vec<Value> = (0..3).filter(|k| changes[*k] != 0)
-            .map(|k| json!({"stat": stat.get(changes[k] as usize), "stages": changes[3 + k] as i8, "chance": if changes[6 + k] == 0 { 100 } else { changes[6 + k] }}))
-            .collect();
+        let changes = stat_changes(bytes(&t, target + 1));
         let first = target + 3;
         let flags: Vec<&str> = FLAGS.iter().filter(|(k, _)| at(&t, first + k) != 0).map(|f| f.1).collect();
         let accuracy = at(&t, 6);
@@ -498,6 +504,11 @@ mod tests {
             assert_eq!(level_moves(&t, a + 22)[1], json!({"level": null, "when": "evolution", "move": "move/7"}));
             assert_eq!(stats(bytes::<6>(&t, a + 17).map(i64::from), true)["special_attack"], 100);
         }
+    }
+
+    #[test]
+    fn stat_changes_are_triples() {
+        assert_eq!(stat_changes([1, 2, 0, 5, 255, 30, 0, 0, 0]), [json!({"stat": "attack", "stages": 2, "chance": 100}), json!({"stat": "speed", "stages": -1, "chance": 30})]);
     }
 
     #[test]
