@@ -787,7 +787,8 @@ pub(super) fn finish(files: &Files, mut maps: BTreeMap<String, (String, Value)>,
     }
     for (area, (names, bounds)) in whole {
         if let Some(m) = maps.get_mut(&area) {
-            m.0 = if names.is_empty() { area } else { names.join(", ") };
+            let more = if names.len() > 3 { " …" } else { "" };
+            m.0 = if names.is_empty() { area } else { format!("{}{more} · {area}", names[..names.len().min(3)].join(", ")) };
             m.1["bounds"] = bounds;
         }
     }

@@ -72,6 +72,11 @@ impl DataView {
         *self = Self::default();
     }
 
+    /// Whether pictures are still being read
+    pub fn is_loading(&mut self, ctx: &egui::Context) -> bool {
+        self.pictures.receive(ctx)
+    }
+
     /// The data and pictures, for other views
     pub fn shared(&mut self) -> Option<(&Arc<Dataset>, &mut Pictures)> {
         Some((self.data.as_ref()?, &mut self.pictures))

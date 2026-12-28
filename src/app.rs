@@ -857,7 +857,7 @@ impl App {
     fn screenshot(&mut self, ctx: &egui::Context) {
         let Some(path) = self.args.screenshot.clone() else { return };
         ctx.request_repaint();
-        if self.busy.is_none() && !self.searching && !self.keyarts.is_loading() && !self.worlds.is_loading() && self.batch.as_ref().is_none_or(|b| b.result.is_some()) {
+        if self.busy.is_none() && !self.searching && !self.keyarts.is_loading() && !self.worlds.is_loading() && !self.data.is_loading(ctx) && self.batch.as_ref().is_none_or(|b| b.result.is_some()) {
             self.frames_idle += 1;
             if self.frames_idle == 60 {
                 let close = ctx.clone();

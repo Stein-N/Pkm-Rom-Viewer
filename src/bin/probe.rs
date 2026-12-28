@@ -679,7 +679,7 @@ fn main() -> Result<()> {
                 let name = &lib.assets()[i].name;
                 if t.elapsed().as_millis() > if name == "Paldea" { 30_000 } else { 5000 } { return Some(format!("{name}: took {:?}", t.elapsed())); }
                 match r {
-                    Ok(Ok(w)) if w.cells.is_empty() && w.terrain.tiles.is_empty() => Some(format!("{name}: empty")),
+                    Ok(Ok(w)) if w.cells.is_empty() && w.terrain.tiles.is_empty() && w.props.is_empty() => Some(format!("{name}: empty")),
                     Ok(Ok(w)) => { let n = w.materials.iter().filter(|m| m.texture.is_none()).count(); (n > 2).then(|| format!("{name}: {n} of {} materials without texture", w.materials.len())) }
                     Ok(Err(e)) => Some(format!("{name}: {e:#}")),
                     Err(_) => Some(format!("{name}: panic")),

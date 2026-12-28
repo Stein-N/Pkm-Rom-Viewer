@@ -57,11 +57,13 @@ pub struct Pictures {
     /// None while a picture is on its way, or if it is damaged
     loaded: HashMap<String, Option<Picture>>,
     channel: (Sender<Reply>, Receiver<Reply>),
+    /// Pictures on their way
+    waiting: usize,
 }
 
 impl Default for Pictures {
     fn default() -> Self {
-        Self { index: HashMap::new(), loaded: HashMap::new(), channel: channel() }
+        Self { index: HashMap::new(), loaded: HashMap::new(), channel: channel(), waiting: 0 }
     }
 }
 
@@ -70,15 +72,23 @@ impl Pictures {
         *self = Self { index: textures.collect(), ..Default::default() };
     }
 
-    /// The first texture of an asset, as soon as it is there
-    pub fn get(&mut self, ctx: &egui::Context, source: &Arc<dyn Source>, path: &str) -> Option<&Picture> {
+    /// Takes what has arrived. Returns whether more is to come.
+    pub fn receive(&mut self, ctx: &egui::Context) -> bool {
         while let Ok((path, t)) = self.channel.1.try_recv() {
             let show = |t: Texture| Picture { handle: super::texture_view::upload(ctx, &t, true), width: t.width, height: t.height, filled: filled(&t) };
             self.loaded.insert(path, t.filter(|t| t.width > 0 && t.height > 0).map(show));
+            self.waiting -= 1;
         }
+        self.waiting > 0
+    }
+
+    /// The first texture of an asset, as soon as it is there
+    pub fn get(&mut self, ctx: &egui::Context, source: &Arc<dyn Source>, path: &str) -> Option<&Picture> {
+        self.receive(ctx);
         if !self.loaded.contains_key(path) {
             let i = *self.index.get(path)?;
             self.loaded.insert(path.to_owned(), None);
+            self.waiting += 1;
             let (tx, source, path, ctx) = (self.channel.0.clone(), source.clone(), path.to_owned(), ctx.clone());
             rayon::spawn(move || {
                 let load = || source.load_textures(i).ok().and_then(|l| figure(&l).or_else(|| l.into_iter().next()));
