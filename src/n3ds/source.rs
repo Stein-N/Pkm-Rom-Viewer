@@ -674,6 +674,10 @@ impl Source for N3dsSource {
         // The games work in centimeters.
         0.01
     }
+    fn world_unit(&self) -> f32 {
+        // The islands are in meters already.
+        if self.islands.is_some() { 1.0 } else { self.unit() }
+    }
     fn title(&self) -> String {
         if self.rom.title.is_empty() { self.rom.code.clone() } else { self.rom.title.clone() }
     }

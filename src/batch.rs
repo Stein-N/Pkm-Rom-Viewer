@@ -127,7 +127,7 @@ pub fn export(source: &dyn Source, list: &[usize], variant: usize, parent: &Path
                         let look = world.variants.get(variant).filter(|_| variant > 0);
                         let look = look.map_or(String::new(), |v| format!(" – {}", file_name(v)));
                         let found = Mutex::new((0, Vec::new()));
-                        export::world::world(&world, &format!("{node}{look}"), source.unit(), &|end, out| {
+                        export::world::world(&world, &format!("{node}{look}"), source.world_unit(), &|end, out| {
                             save(path, &format!("{look}{end}"), &out.glb)?;
                             let mut f = found.lock().unwrap();
                             f.0 += 1;

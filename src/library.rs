@@ -47,6 +47,10 @@ pub struct LoadedModel {
 pub trait Source: Send + Sync {
     /// Length of one model unit in meters.
     fn unit(&self) -> f32;
+    /// The same for worlds, where the two differ
+    fn world_unit(&self) -> f32 {
+        self.unit()
+    }
     fn title(&self) -> String;
     fn platform(&self) -> &'static str;
     fn assets(&self) -> &[Asset];
