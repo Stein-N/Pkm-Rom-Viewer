@@ -311,6 +311,8 @@ impl WorldView {
         // There is no way to fly along from another world.
         if let Some((target, distance, pitch)) = flight.goal.take_if(|_| jump) {
             (flight.camera.target, flight.camera.distance, flight.camera.pitch) = (target, distance, pitch);
+            // The height of the ground at the place before says nothing here.
+            flight.ground = None;
         }
     }
 

@@ -430,7 +430,11 @@ pub fn hint(d: &Dataset, kind: &str, e: &Value) -> String {
     let what = name("trainer").map(|t| format!("Trainer {t}")).or_else(|| Some(format!("Item {}", name("item")?))).or_else(|| Some(format!("{} Lv. {}", name("pokemon")?, e["level"]))).or_else(|| e["place"].as_str().map(str::to_owned));
     let text = spoken(d, e).first().and_then(|t| d.get(t)).map(|t| t.name.clone());
     let parts: Vec<String> = [what, text].into_iter().flatten().collect();
-    if parts.is_empty() { format!("{} {}", LAYERS.iter().find(|l| l.0 == kind).map_or("", |l| l.1), e["number"]) } else { parts.join("\n") }
+    if !parts.is_empty() {
+        return parts.join("\n");
+    }
+    let (all, one) = LAYERS.iter().zip(ONE).find(|(l, _)| l.0 == kind).map_or(("", ""), |(l, one)| (l.1, one));
+    e["inner_name"].as_str().map_or_else(|| format!("{all} {}", e["number"]), |name| format!("{one} {name}"))
 }
 
 pub fn mark(p: &egui::Painter, c: Rect, key: &str, color: Color32) {
@@ -554,6 +558,7 @@ mod tests {
         assert_eq!(hint(&d, "warps", &json!({"number": 1, "to_map": "map/2"})), "Warp 1: Haus");
         assert_eq!(hint(&d, "signs", &json!({"number": 0, "text": "text/1"})), "Willkommen");
         assert_eq!(hint(&d, "people", &json!({"number": 4})), "Personen 4");
+        assert_eq!(hint(&d, "fly_points", &json!({"inner_name": "PC_14"})), "Flugpunkt PC_14");
     }
 
     #[test]
