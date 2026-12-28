@@ -78,6 +78,10 @@ impl Combiner {
             (0..inputs).any(|k| s.source >> (4 * k) & 15 == source && whole(k))
         })
     }
+    /// Whether light falls on the material
+    pub fn uses_light(&self) -> bool {
+        self.uses(1)
+    }
     pub fn uses_vertex_color(&self) -> bool {
         self.uses(0)
     }

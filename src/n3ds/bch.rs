@@ -396,7 +396,12 @@ impl Bch {
         }
         // Light that is added to what lies behind: black adds nothing.
         if blends && blend >> 20 & 15 == 1 {
-            baked.iter_mut().for_each(|t| t.rgba.as_chunks_mut::<4>().0.iter_mut().for_each(glow));
+            // Such a layer is as bright as the part of white light that it gives back.
+            let shade = if combiner.uses_light() { self.d.u32_at(params + 92)?.to_le_bytes() } else { [255; 4] };
+            baked.iter_mut().flat_map(|t| t.rgba.as_chunks_mut::<4>().0).for_each(|p| {
+                (0..3).for_each(|k| p[k] = (p[k] as u32 * shade[k] as u32 / 255) as u8);
+                glow(p);
+            });
         }
         if m.alpha == Alpha::Opaque {
             baked.iter_mut().for_each(|t| t.rgba.chunks_exact_mut(4).for_each(|p| p[3] = 255));
