@@ -1,4 +1,5 @@
-//! Pictures of menus: CLIM images and the `darc` archives they come in.
+//! Pictures of menus: CLIM images and the `darc` archives they come in. The
+//! seventh generation has FLIM images in `SARC` archives instead.
 
 use super::bch::decode_texture;
 use crate::bytes::Bytes;
@@ -10,7 +11,7 @@ use std::borrow::Cow;
 const FOOT: usize = 40;
 
 pub fn is_image(d: &[u8]) -> bool {
-    d.len() > FOOT && d[d.len() - FOOT..].starts_with(b"CLIM")
+    d.len() > FOOT && [b"CLIM", b"FLIM"].iter().any(|m| d[d.len() - FOOT..].starts_with(*m))
 }
 
 pub fn image(d: &[u8], name: &str) -> Result<Texture> {
@@ -18,12 +19,13 @@ pub fn image(d: &[u8], name: &str) -> Result<Texture> {
         bail!("not a CLIM image");
     }
     let foot = d.len() - FOOT;
+    let newer = d[foot] == b'F';
     let (w, h) = (d.u16_at(foot + 0x1C)? as usize, d.u16_at(foot + 0x1E)? as usize);
     if w * h == 0 || w.max(h) > 4096 {
         bail!("{name}: implausible size {w}x{h}");
     }
     // Numbers of the GPU formats
-    let format = match d.u32_at(foot + 0x20)? {
+    let format = match if newer { d.u8_at(foot + 0x22)? as u32 } else { d.u32_at(foot + 0x20)? } {
         0 => 7,
         1 => 8,
         2 => 9,
@@ -42,6 +44,14 @@ pub fn image(d: &[u8], name: &str) -> Result<Texture> {
     };
     let size = |v: usize| v.next_power_of_two().max(8);
     let (full, rows) = (size(w), size(h));
+    // Some of the newer ones lie on their side, turned or mirrored.
+    let way = if newer { d.u8_at(foot + 0x23)? & 12 } else { 0 };
+    if way != 0 {
+        let (rgba, label) = decode_texture(&d[..foot], rows, full, format).with_context(|| name.to_owned())?;
+        let place = |x: usize, y: usize| if way == 4 { (rows - 1 - y, x) } else { (y, x) };
+        let rgba = (0..h).flat_map(|y| (0..w).map(move |x| place(x, y))).flat_map(|(x, y)| rgba[4 * (y * rows + x)..][..4].to_vec()).collect();
+        return Ok(Texture { name: name.into(), width: w as u32, height: h as u32, rgba, format: label.into() });
+    }
     let data = unpack(&d[..foot]).map_or(Cow::Borrowed(&d[..foot]), Cow::Owned);
     let (rgba, label) = decode_texture(&data, full, rows, format).with_context(|| name.to_owned())?;
     let rgba = (0..h).flat_map(|y| rgba[4 * y * full..][..4 * w].iter().copied()).collect();
@@ -78,7 +88,23 @@ pub struct Menu<'a> {
     pub images: Vec<(String, &'a [u8])>,
 }
 
-/// All `darc` archives with pictures inside `d`.
+/// Files of a `SARC` archive with their names
+fn sarc(d: &[u8]) -> Result<Vec<(String, &[u8])>> {
+    let (head, data) = (d.u16_at(4)? as usize, d.u32_at(12)? as usize);
+    let count = d.u16_at(head + 6)? as usize;
+    let names = head + 12 + 16 * count + 8;
+    (0..count).map(|i| {
+        let e = head + 12 + 16 * i;
+        let (name, from, to) = (d.u32_at(e + 4)?, d.u32_at(e + 8)? as usize, d.u32_at(e + 12)? as usize);
+        let at = names + 4 * (name & 0xFF_FFFF) as usize;
+        let path = d.fixed_str(at, 256.min(d.len().saturating_sub(at)))?;
+        let file = path.rsplit('/').next().unwrap_or_default();
+        let stem = file.rsplit_once('.').map_or(file, |s| s.0).to_owned();
+        Ok((stem, d.sub(data + from, to.saturating_sub(from))?))
+    }).collect()
+}
+
+/// All archives with pictures inside `d`.
 pub fn menus(d: &[u8]) -> Vec<Menu<'_>> {
     let mut out = Vec::new();
     let mut at = 0;
@@ -94,6 +120,15 @@ pub fn menus(d: &[u8]) -> Vec<Menu<'_>> {
                 out.push(Menu { title, images });
             }
             at += (d.u32_at(12).unwrap_or(0) as usize).max(4) & !3;
+        } else if d.starts_with(b"SARC\x14\0\xFF\xFE") {
+            let list = sarc(d).unwrap_or_default();
+            let layouts: Vec<&str> = list.iter().filter(|f| f.1.starts_with(b"FLYT")).map(|f| f.0.as_str()).collect();
+            let title = topic(&layouts);
+            let images: Vec<_> = list.into_iter().filter(|f| is_image(f.1)).collect();
+            if !images.is_empty() {
+                out.push(Menu { title, images });
+            }
+            at += (d.u32_at(8).unwrap_or(0) as usize).max(4) & !3;
         } else {
             at += 4;
         }

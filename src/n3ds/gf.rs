@@ -2,7 +2,7 @@
 //! Ultra Moon. Shaders lie next to the models and say how a material mixes its
 //! textures. The layout follows the documentation of the public domain SPICA project.
 
-use super::bch::{BchClip, Layout, Look, Paint, Skin, Slot, commands, decode_texture, finish, wrap};
+use super::bch::{Layout, Look, Paint, Skin, Slot, commands, decode_texture, finish, wrap};
 use super::combiner::rgba;
 use super::gfmotion;
 use super::rom::package;
@@ -11,6 +11,8 @@ use crate::scene::*;
 use anyhow::{Context, Result, bail, ensure};
 use glam::{EulerRot, Mat4, Quat, Vec3};
 use std::collections::HashMap;
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::sync::Arc;
 
 const MODEL: u32 = 0x1512_2117;
 const TEXTURE: u32 = 0x1504_1213;
@@ -22,7 +24,16 @@ pub struct Parts<'a> {
     pub models: Vec<GfModel<'a>>,
     pub textures: Vec<GfTexture<'a>>,
     pub shaders: Vec<Shader>,
-    pub motions: Vec<BchClip>,
+    /// Names made of their place, and the files, which take a while to read
+    pub motions: Vec<(String, &'a [u8])>,
+}
+
+impl Parts<'_> {
+    /// Motions that fit a model
+    pub fn clips(&self, model: &Model) -> Vec<NamedClip> {
+        let read = |(name, d): &(String, &[u8])| Some((name.clone(), gfmotion::parse(d).ok().filter(|c| c.matches(model) > 0)?));
+        self.motions.iter().filter_map(read).map(|(name, c)| NamedClip { name, kind: c.kind(), clip: Arc::new(c) }).collect()
+    }
 }
 
 pub struct GfModel<'a> {
@@ -39,8 +50,9 @@ pub struct GfTexture<'a> {
 }
 
 /// Mixing of colors: writes to the registers of the GPU
+#[derive(Clone)]
 pub struct Shader {
-    name: String,
+    pub name: String,
     commands: Vec<(u32, u32)>,
 }
 
@@ -107,8 +119,24 @@ impl<'a> Reader<'a> {
     }
 }
 
+/// Motions by number: how many there may be, then the place of each, counted from
+/// behind the first word, and 0 where there is none
+pub fn motion_table(d: &[u8]) -> Option<Vec<(usize, &[u8])>> {
+    let count = d.u32_at(0).ok().filter(|n| (1..4096).contains(n))? as usize;
+    let places: Vec<usize> = (0..count).map(|i| d.u32_at(4 + 4 * i).map(|p| p as usize)).collect::<Result<_>>().ok()?;
+    let used = || places.iter().enumerate().filter(|p| *p.1 != 0);
+    let end = |from: usize| places.iter().copied().filter(|p| *p > from).min().map_or(d.len(), |p| p + 4);
+    let list = used().map(|(i, p)| Some((i, d.get(p + 4..end(*p))?))).collect::<Option<Vec<_>>>()?;
+    let fits = used().next().is_some_and(|p| *p.1 == 4 * count) && list.iter().all(|m| m.1.u32_at(0).is_ok_and(|n| n == gfmotion::MAGIC));
+    fits.then_some(list)
+}
+
 /// Collects models, textures and shaders in a file, however deeply nested.
 pub fn collect<'a>(d: &'a [u8], out: &mut Parts<'a>) {
+    gather(d, "", out);
+}
+
+fn gather<'a>(d: &'a [u8], place: &str, out: &mut Parts<'a>) {
     match d.u32_at(0) {
         Ok(MODEL) => out.models.push(GfModel { d, name: String::new() }),
         Ok(TEXTURE) => match (GfTexture::parse(d), Shader::parse(d)) {
@@ -116,11 +144,15 @@ pub fn collect<'a>(d: &'a [u8], out: &mut Parts<'a>) {
             (_, Ok(s)) => out.shaders.push(s),
             _ => {}
         },
-        Ok(gfmotion::MAGIC) => out.motions.extend(gfmotion::parse(d)),
+        Ok(gfmotion::MAGIC) => out.motions.push((format!("motion{place}"), d)),
         Ok(PACK) => _ = pack(d, out),
         _ => {
             if let Some((_, parts)) = package(d) {
-                parts.into_iter().for_each(|p| collect(p, out));
+                // What nearly every file has around it says nothing.
+                let place = if parts.len() == 1 { String::new() } else { format!("{place}_") };
+                parts.iter().enumerate().for_each(|(i, p)| gather(p, &if place.is_empty() { String::new() } else { format!("{place}{i:02}") }, out));
+            } else if let Some(list) = motion_table(d) {
+                out.motions.extend(list.into_iter().map(|(i, m)| (format!("motion_{i:03}"), m)));
             }
         }
     }
@@ -205,6 +237,27 @@ impl Shader {
 }
 
 impl GfModel<'_> {
+    /// Names of the shaders and textures it uses
+    pub fn needs(&self) -> Result<[Vec<String>; 2]> {
+        let mut r = Reader { d: self.d, at: 8 };
+        r.section("gfmodel")?;
+        let (shaders, textures) = (r.list()?, r.list()?);
+        Ok([shaders, textures.iter().map(|t| stem(t).to_owned()).collect()])
+    }
+
+    /// The same for a copy of the model somewhere else
+    pub fn mark(&self) -> u64 {
+        let mut h = DefaultHasher::new();
+        let end = self.head().map_or(0, |h| h.end) + 0x2000;
+        (self.name(), &self.d[..end.min(self.d.len())]).hash(&mut h);
+        h.finish()
+    }
+
+    /// Its bytes, and maybe those behind it
+    pub fn data(&self) -> &[u8] {
+        self.d
+    }
+
     /// Name of the model: in its pack, or the one of the first bone
     pub fn name(&self) -> String {
         if !self.name.is_empty() {

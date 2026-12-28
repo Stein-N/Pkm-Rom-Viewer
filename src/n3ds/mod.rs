@@ -1,3 +1,4 @@
+pub mod alola;
 pub mod bch;
 pub mod clim;
 pub mod combiner;

@@ -9,16 +9,22 @@ use std::collections::HashMap;
 
 /// Base values of all Pokémon, and their size; the last member holds them in one piece.
 fn personal(pair: Pair) -> (&'static str, usize) {
-    if pair == Pair::XY { ("a/2/1/8", 64) } else { ("a/1/9/5", 80) }
+    match pair {
+        Pair::XY => ("a/2/1/8", 64),
+        Pair::Oras => ("a/1/9/5", 80),
+        _ => ("a/0/1/7", 84),
+    }
 }
 
 /// Texts in German, or in English if there are none
 pub fn text_archives(pair: Pair) -> [&'static str; 2] {
-    if pair == Pair::XY { ["a/0/7/7", "a/0/7/4"] } else { ["a/0/7/6", "a/0/7/3"] }
+    match pair {
+        Pair::XY => ["a/0/7/7", "a/0/7/4"],
+        Pair::Oras => ["a/0/7/6", "a/0/7/3"],
+        _ => ["a/0/3/5", "a/0/3/2"],
+    }
 }
 
-/// Species of the sixth generation, with the egg at the start
-const SPECIES: usize = 722;
 /// Not part of the table
 const EGG_ICON: usize = 973;
 const UNOWN: usize = 201;
@@ -57,7 +63,7 @@ impl Names {
             }
         }
         // The list goes on with unused entries.
-        let count = out.species.len().min(SPECIES);
+        let count = out.species.len().min(pair.last_pokemon() + 1);
         out.forms = form_names(rom, pair, count).unwrap_or_default();
         if let Some(table) = rom.program().ok().and_then(|p| icon_table(&p, count)) {
             out.name_icons(&table);

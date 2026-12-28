@@ -5,7 +5,7 @@ use super::rom::{Garc, Rom, leaves, package};
 use super::world::Atlas;
 use super::names::{Names, text_archives};
 use super::data::layout;
-use super::{clim, data, gallery, motion, sound};
+use super::{alola, clim, data, gallery, motion, sound};
 use crate::audio::Sound;
 use crate::bytes::Bytes;
 use crate::cast::{Cast, readable};
@@ -38,6 +38,8 @@ enum Loc {
     World(usize),
     /// Map seen from above
     TopView(usize),
+    /// Model or textures of the seventh generation
+    Alola(alola::Place),
 }
 
 pub struct N3dsSource {
@@ -46,6 +48,8 @@ pub struct N3dsSource {
     locs: Vec<Loc>,
     /// Texture name -> file, member and BCH holding it
     textures: HashMap<String, Vec<(usize, usize, usize)>>,
+    /// The same for the seventh generation
+    stock: alola::Stock,
     atlas: Option<Atlas>,
     plan: Option<data::Plan>,
     data: OnceLock<Arc<Dataset>>,
@@ -79,7 +83,10 @@ struct Found {
 impl N3dsSource {
     pub fn open(path: &Path) -> Result<Self> {
         let rom = Arc::new(Rom::open(path)?);
-        let pair = data::Pair::of(&rom.code).filter(|p| !p.seventh());
+        if let Some(pair) = data::Pair::of(&rom.code).filter(|p| p.seventh()) {
+            return Self::alola(rom, pair);
+        }
+        let pair = data::Pair::of(&rom.code);
         let xy = pair == Some(data::Pair::XY);
         let mut names = pair.map(|p| Names::read(&rom, p)).unwrap_or_default();
         let cast = pair.map(|p| trainers(&rom, p, &mut names)).unwrap_or_default();
@@ -112,7 +119,20 @@ impl N3dsSource {
             assets.push(Asset { kind: Kind::Texture, group: TOP_VIEWS.into(), name: name.clone(), path: format!("map/{z}") });
             locs.push(Loc::TopView(z));
         }
-        Ok(Self { rom, assets, locs, textures, atlas, plan, data: OnceLock::new() })
+        Ok(Self { rom, assets, locs, textures, stock: alola::Stock::default(), atlas, plan, data: OnceLock::new() })
+    }
+
+    /// Sun, Moon, Ultra Sun and Ultra Moon
+    fn alola(rom: Arc<Rom>, pair: data::Pair) -> Result<Self> {
+        let names = Names::read(&rom, pair);
+        let (sounds, models): (Vec<Found>, Vec<alola::Found>) = (0..rom.files.len()).into_par_iter().map(|i| (scan(&rom, i, Some(pair), &names), alola::scan(&rom, i, &names))).unzip();
+        let (models, stock) = alola::join(models);
+        let (mut assets, mut locs) = (Vec::new(), Vec::new());
+        for (a, l) in models.into_iter().map(|(a, p)| (a, Loc::Alola(p))).chain(sounds.into_iter().flat_map(|f| f.assets)) {
+            assets.push(a);
+            locs.push(l);
+        }
+        Ok(Self { rom, assets, locs, textures: HashMap::new(), stock, atlas: None, plan: None, data: OnceLock::new() })
     }
 
     /// A map from above with sixteen pixels for each field
@@ -310,16 +330,16 @@ fn collect_clips(parts: &[&[u8]], model: &Model, prefix: &str) -> Vec<NamedClip>
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-struct Species {
+pub(super) struct Species {
     /// Number in the Pokédex
-    id: usize,
+    pub id: usize,
     /// There is a model for females.
-    female: bool,
+    pub female: bool,
 }
 
 /// Species of every model, from the table at the start of the archive: first
 /// model, number of models and flags for each species.
-fn species_of_models(table: &[u8], count: usize) -> Vec<Option<Species>> {
+pub(super) fn species_of_models(table: &[u8], count: usize) -> Vec<Option<Species>> {
     let mut out = vec![None; count];
     for (i, row) in table.chunks_exact(4).enumerate() {
         let (first, models) = (u16::from_le_bytes([row[0], row[1]]) as usize, row[2] as usize);
@@ -331,7 +351,7 @@ fn species_of_models(table: &[u8], count: usize) -> Vec<Option<Species>> {
 }
 
 /// Forms count from 11, mega evolutions from 51; 1 is the female model.
-fn form_label(s: Species, form: usize, names: &Names) -> String {
+pub(super) fn form_label(s: Species, form: usize, names: &Names) -> String {
     // Only Charizard and Mewtwo have two mega evolutions.
     let two_megas = matches!(s.id, 6 | 150);
     match form {
@@ -632,6 +652,7 @@ impl Source for N3dsSource {
 
     fn load_model(&self, asset: usize, variant: usize) -> Result<LoadedModel> {
         match *self.locs.get(asset).context("asset")? {
+            Loc::Alola(place) => self.stock.load(&self.rom, place, variant),
             Loc::Pokemon(file, first) => self.pokemon(file, first, variant),
             Loc::Model(file, member, part, index) => self.member(file, member, |parts| {
                 let own: Vec<Bch> = parts.iter().filter_map(|p| Bch::parse(p).ok()).collect();
@@ -659,6 +680,7 @@ impl Source for N3dsSource {
                 let b = Bch::parse(parts.get(part).context("texture file")?)?;
                 (0..b.count(Table::Texture)).map(|i| b.texture(i)).collect()
             }),
+            Loc::Alola(alola::Place::Textures(file, member)) => self.stock.textures(&self.rom, file, member),
             Loc::TopView(zone) => Ok(vec![self.top_view(zone)?]),
             Loc::Picture(file, member) => Ok(vec![clim::image(&unpacked(file, member)?, &self.assets[asset].name)?]),
             Loc::Pictures(file, member, set) => {

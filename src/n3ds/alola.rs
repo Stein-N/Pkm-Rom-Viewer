@@ -1,0 +1,423 @@
+//! Catalog of the models and pictures of Sun, Moon, Ultra Sun and Ultra Moon,
+//! which are in Game Freak's own format. What a file is follows from the names
+//! in it, as the numbers of the archives differ between the games.
+
+use super::gf::{self, GfModel, Parts, Shader};
+use super::names::Names;
+use super::rom::{Garc, Rom, package};
+use super::source::{Species, form_label, species_of_models};
+use crate::bytes::Bytes;
+use crate::cast::readable;
+use crate::library::{Asset, Kind, LoadedModel};
+use crate::scene::{Clip, Model, NamedClip, Pose, Texture};
+use crate::sorting::move_label;
+use anyhow::{Context, Result};
+use rayon::prelude::*;
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+
+/// Where something is in the ROM
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Place {
+    /// Archive and first of the files of a Pokémon
+    Pokemon(usize, usize),
+    /// Archive, member and model in it
+    Model(usize, usize, usize),
+    /// Archive and member with nothing but textures
+    Textures(usize, usize),
+}
+
+/// Files per Pokémon behind the table at the start: models, three sets of
+/// textures, four of motions, and a small one
+const STRIDE: usize = 9;
+
+/// Members with a texture or a shader, by its name
+type Shelf = HashMap<String, Vec<(usize, usize)>>;
+
+#[derive(Default)]
+pub struct Stock {
+    textures: Shelf,
+    shaders: Shelf,
+}
+
+#[derive(Default)]
+pub struct Found {
+    pub assets: Vec<(Asset, Place)>,
+    /// Tells copies of the same model, which many areas have
+    marks: Vec<Option<u64>>,
+    textures: Vec<(String, usize)>,
+    shaders: Vec<(String, usize)>,
+    file: usize,
+}
+
+/// Whether an archive holds the models of all Pokémon
+fn is_pokemon(g: &Garc) -> bool {
+    let table = g.get(0);
+    // Bulbasaur has the first model, Ivysaur the second.
+    g.members.len() > 700 * STRIDE && table.len() > 700 * 4 && table.starts_with(&[0, 0, 1]) && table.u16_at(4).is_ok_and(|n| n == 1)
+}
+
+fn collect(d: &[u8]) -> Parts<'_> {
+    let mut parts = Parts::default();
+    gf::collect(d, &mut parts);
+    parts
+}
+
+pub fn scan(rom: &Rom, file: usize, names: &Names) -> Found {
+    let mut out = Found { file, ..Found::default() };
+    let Ok(g) = Garc::parse(rom.data(file)) else { return out };
+    let path = &rom.files[file].path;
+    if is_pokemon(&g) {
+        let table = g.get(0);
+        let count = (g.members.len() - 1) / STRIDE;
+        let species = species_of_models(&table, count);
+        let models: Vec<Option<String>> = (0..count).into_par_iter().map(|i| collect(&g.get(1 + STRIDE * i)).models.first().map(GfModel::name)).collect();
+        for (i, internal) in models.into_iter().enumerate() {
+            let Some(internal) = internal else { continue };
+            let form = internal.split('_').nth(1).and_then(|n| n.parse().ok()).unwrap_or(0);
+            let known = species[i].and_then(|s| Some((s, names.species.get(s.id).filter(|n| readable(n))?)));
+            let name = match known {
+                Some((s, n)) => format!("{:04} {n}{}", s.id, form_label(s, form, names)),
+                None if internal.starts_with("pm0000") => format!("0000 {}", names.species.first().map_or("Ei", String::as_str)),
+                None => format!("{i:04} {internal}"),
+            };
+            let first = 1 + STRIDE * i;
+            out.assets.push((Asset { kind: Kind::Model, group: "Pokémon".into(), name, path: format!("{path}#{first}") }, Place::Pokemon(file, first)));
+            out.marks.push(None);
+        }
+        return out;
+    }
+    type Member = (Vec<(String, u64)>, Vec<String>, Vec<String>);
+    let read = |m: usize| -> Member {
+        let d = g.get(m);
+        let parts = collect(&d);
+        (
+            parts.models.iter().map(|x| (x.name(), x.mark())).collect(),
+            parts.textures.iter().map(|t| t.name.clone()).collect(),
+            parts.shaders.iter().map(|s| s.name.clone()).collect(),
+        )
+    };
+    let members: Vec<Member> = (0..g.members.len()).into_par_iter().map(read).collect();
+    let single = members.iter().filter(|m| m.0.is_empty() && m.1.len() == 1).count() * 2 > members.len();
+    for (m, (models, textures, shaders)) in members.into_iter().enumerate() {
+        for (i, (name, mark)) in models.iter().enumerate() {
+            // Shadows of characters are flat copies.
+            let (group, label) = model_label(name, names);
+            let label = if name.is_empty() { format!("{m:04} Modell {i:02}") } else { label };
+            out.assets.push((Asset { kind: Kind::Model, group: group.into(), name: label, path: format!("{path}#{m}.{i}") }, Place::Model(file, m, i)));
+            out.marks.push(Some(*mark));
+        }
+        if models.is_empty() && !textures.is_empty() {
+            let (group, name) = picture_label(&textures[0], names).filter(|_| single).unwrap_or_else(|| ("Texturen".into(), format!("{m:04} {}", textures[0])));
+            out.assets.push((Asset { kind: Kind::Texture, group, name, path: format!("{path}#{m}") }, Place::Textures(file, m)));
+            out.marks.push(None);
+        }
+        if !single {
+            out.textures.extend(textures.into_iter().map(|t| (t, m)));
+        }
+        out.shaders.extend(shaders.into_iter().map(|t| (t, m)));
+    }
+    out
+}
+
+/// Puts the parts of all archives together and leaves out copies.
+pub fn join(found: Vec<Found>) -> (Vec<(Asset, Place)>, Stock) {
+    let (mut assets, mut stock, mut seen) = (Vec::new(), Stock::default(), HashSet::new());
+    for f in found {
+        assets.extend(f.assets.into_iter().zip(f.marks).filter(|(_, mark)| mark.is_none_or(|m| seen.insert(m))).map(|a| a.0));
+        for (shelf, list) in [(&mut stock.textures, f.textures), (&mut stock.shaders, f.shaders)] {
+            for (name, m) in list {
+                let places = shelf.entry(name).or_default();
+                if places.last() != Some(&(f.file, m)) {
+                    places.push((f.file, m));
+                }
+            }
+        }
+    }
+    // Several models may have the same name.
+    let mut count: HashMap<(String, String), usize> = HashMap::new();
+    for (a, _) in assets.iter_mut().filter(|a| a.0.kind == Kind::Model) {
+        let n = count.entry((a.group.clone(), a.name.clone())).or_default();
+        *n += 1;
+        if *n > 1 {
+            a.name += &format!(" ({n})");
+        }
+    }
+    (assets, stock)
+}
+
+/// "0025 Pikachu" for a name like "pm0025_00_fi"
+fn pokemon_label(name: &str, names: &Names) -> Option<String> {
+    let mut words = name.strip_prefix("pm")?.split('_');
+    let id: usize = words.next()?.parse().ok()?;
+    let form = words.next().and_then(|f| f.parse().ok()).unwrap_or(0);
+    let known = names.species.get(id).filter(|n| readable(n))?;
+    Some(format!("{id:04} {known}{} · {name}", form_label(Species { id, female: false }, form, names)))
+}
+
+/// Category and label of a model by its name
+fn model_label(name: &str, names: &Names) -> (&'static str, String) {
+    let starts = |list: &[&str]| list.iter().any(|p| name.starts_with(p));
+    let numbered = |p: &str| name.strip_prefix(p).is_some_and(|r| r.len() > 3 && r.as_bytes()[..4].iter().all(u8::is_ascii_digit));
+    let field = name.contains("_fi") || name.ends_with("_shadow");
+    let digits = |p: &str| name.strip_prefix(p).is_some_and(|r| r.starts_with(|c: char| c.is_ascii_digit()));
+    let group = match () {
+        _ if numbered("pm") => return ("Pokémon auf der Karte", pokemon_label(name, names).unwrap_or_else(|| name.to_owned())),
+        _ if numbered("tr") || numbered("ts") => if field { "Charaktere" } else { "Trainer (Kampf)" },
+        _ if starts(&["p1_", "p2_"]) => "Spielfigur & Kleidung",
+        _ if numbered("ob") || numbered("it") || numbered("pb") => "Gegenstände",
+        _ if starts(&["btl_"]) => "Kampfhintergründe",
+        _ if starts(&["monsball"]) => "Pokébälle",
+        _ if digits("ew") => return ("Attacken", move_label(&names.moves, name).unwrap_or_else(|| name.to_owned())),
+        _ if starts(&["ee", "ek_", "em_", "ez_", "mew_", "BgFade", "into_"]) => "Kampf-Effekte",
+        _ if starts(&["ev", "ed_", "sd", "cmn_"]) => "Zwischensequenzen",
+        _ if starts(&["ef_", "encgrass", "fishing", "shadow_", "fxm", "bag_effect", "bgeffect"]) => "Feld-Effekte",
+        _ if starts(&["cloud", "moon", "sky", "sun"]) => "Himmel & Wetter",
+        _ if starts(&["jf_"]) => "Festival-Plaza",
+        _ if name.contains("_bm_") || name.contains("bgparts") => "Gebäude & Objekte",
+        _ if name.is_empty() || starts(&["map", "land"]) => "Karten",
+        _ => "Weitere Modelle",
+    };
+    (group, name.to_owned())
+}
+
+/// Category and label of a picture with nothing else in its file. Its name says
+/// which Pokémon it shows: "pokepic_003_01s_r_picfl"
+fn picture_label(name: &str, names: &Names) -> Option<(String, String)> {
+    let mut words = name.split('_');
+    let kind = words.next()?;
+    let (group, id) = match kind {
+        "pokepic" => ("Pokémon-Bilder", words.next()?),
+        "poke" if name.starts_with("poke_icon_") => ("Pokémon-Bilder (klein)", words.nth(1)?),
+        _ => return None,
+    };
+    let id: usize = id.parse().ok()?;
+    let species = names.species.get(id).filter(|n| id > 0 && readable(n));
+    let label = species.map_or_else(|| "0000 Unbekannt".to_owned(), |n| format!("{id:04} {n}"));
+    let rest: Vec<&str> = words.collect();
+    if group == "Pokémon-Bilder" {
+        // Form and sex, then normal or rare colors
+        let form = rest.first()?;
+        let (number, sex) = form.split_at(form.len().saturating_sub(1));
+        let form = number.parse().ok().filter(|n| *n > 0).map_or(String::new(), |n| format!(" · {}", names.form(id, n).unwrap_or_else(|| format!("Form {}", n + 1))));
+        let sex = if sex == "f" { " · Weiblich" } else { "" };
+        let rare = rest.get(1) == Some(&"r");
+        return Some((format!("{group}{}", if rare { " (schillernd)" } else { "" }), format!("{label}{form}{sex}")));
+    }
+    let end = rest.iter().position(|w| w.len() == 3 && w.parse::<usize>().is_ok()).unwrap_or(rest.len());
+    let extra: Vec<&str> = rest[..end].iter().filter(|w| !matches!(**w, "m" | "normal")).map(|w| match *w {
+        "f" | "fi" => "Weiblich",
+        "r" => "Gespiegelt",
+        "mega" => "Mega",
+        "megax" => "Mega X",
+        "megay" => "Mega Y",
+        "alola" => "Alola-Form",
+        "nushi" => "Herrscher",
+        w => w,
+    }).collect();
+    Some((group.into(), if extra.is_empty() { label } else { format!("{label} · {}", extra.join(" ")) }))
+}
+
+/// Motions of a Pokémon by the file they are in and their place in it. The names
+/// are those of the same motions in Omega Ruby, found by their length.
+fn motion_name(set: usize, slot: usize) -> String {
+    let known = match (set, slot) {
+        (4, 0) => "ba10_waitA01",
+        (4, 1) => "ba10_waitB01",
+        (4, 3) => "ba01_landA01",
+        (4, 4) => "ba01_landB01",
+        (4, 5) => "ba01_landC01",
+        (4, 6) => "ba01_land01",
+        (4, 7) => "ba02_megaappeal01",
+        (4, 8..=11) => return format!("ba20_buturi{:02}", slot - 7),
+        (4, 12..=15) => return format!("ba21_tokusyu{:02}", slot - 11),
+        (4, 16) => "ba30_damageS01",
+        (4, 17) => "ba41_down01",
+        _ => return format!("{}_{slot:02}", ["battle", "care", "field", "care_2"][(set - 4).min(3)]),
+    };
+    known.to_owned()
+}
+
+impl Stock {
+    /// The member with something that is nearest to a place
+    fn near(shelf: &Shelf, name: &str, (file, member): (usize, usize)) -> Option<(usize, usize)> {
+        shelf.get(name)?.iter().copied().min_by_key(|a| (a.0 != file, a.1.abs_diff(member)))
+    }
+
+    fn member<T>(rom: &Rom, (file, member): (usize, usize), f: impl FnOnce(&Parts) -> Option<T>) -> Option<T> {
+        let d = Garc::parse(rom.data(file)).ok()?.get(member);
+        f(&collect(&d))
+    }
+
+    /// A model with textures and shaders from its own file, or from others
+    pub fn build(&self, rom: &Rom, model: &GfModel, own: &Parts, at: (usize, usize)) -> Result<Model> {
+        let [shaders, textures] = model.needs()?;
+        let mut open: HashMap<(usize, usize), (Vec<&str>, Vec<&str>)> = HashMap::new();
+        for name in shaders.iter().filter(|n| !own.shaders.iter().any(|s| s.name == **n)) {
+            if let Some(p) = Self::near(&self.shaders, name, at) {
+                open.entry(p).or_default().0.push(name);
+            }
+        }
+        for name in textures.iter().filter(|n| !own.textures.iter().any(|t| t.name == **n)) {
+            if let Some(p) = Self::near(&self.textures, name, at) {
+                open.entry(p).or_default().1.push(name);
+            }
+        }
+        let (mut more, mut images): (Vec<Shader>, HashMap<String, Texture>) = Default::default();
+        for (p, (shaders, textures)) in open {
+            Self::member(rom, p, |parts| {
+                more.extend(parts.shaders.iter().filter(|s| shaders.contains(&s.name.as_str())).cloned());
+                images.extend(parts.textures.iter().filter(|t| textures.contains(&t.name.as_str())).filter_map(|t| Some((t.name.clone(), t.decode().ok()?))));
+                Some(())
+            });
+        }
+        let all: Vec<&Shader> = own.shaders.iter().chain(&more).collect();
+        model.model(&all, &mut |name| {
+            own.textures.iter().find(|t| t.name == name).and_then(|t| t.decode().ok()).or_else(|| images.get(name).cloned())
+        })
+    }
+
+    pub fn load(&self, rom: &Rom, place: Place, variant: usize) -> Result<LoadedModel> {
+        match place {
+            Place::Pokemon(file, first) => pokemon(rom, file, first, variant),
+            Place::Model(file, member, index) => {
+                let g = Garc::parse(rom.data(file))?;
+                let d = g.get(member);
+                let mut parts = collect(&d);
+                let model = parts.models.get(index).context("model")?;
+                let mut model = self.build(rom, model, &parts, (file, member))?;
+                if parts.models.len() > 1 {
+                    // Only what lies next to the model in its own package belongs to it.
+                    parts.motions = package_of(&d, parts.models[index].data()).map(|p| collect(p).motions).unwrap_or_default();
+                } else if parts.motions.is_empty() {
+                    // Effects and scenes have their motions in the files behind them.
+                    let next: Vec<_> = (member + 1..g.members.len()).map(|m| g.get(m)).take_while(|d| collect(d).models.is_empty()).take(24).collect();
+                    let mut clips = Vec::new();
+                    for (n, d) in next.iter().enumerate() {
+                        let mut own = collect(d);
+                        own.motions.iter_mut().for_each(|m| m.0 = m.0.replace("motion", &format!("motion_{n:02}")));
+                        clips.extend(own.clips(&model).into_iter().filter(|c| c.clip.matches(&model) * 2 >= model.joint_names.len()));
+                    }
+                    return Ok(LoadedModel { model, clips, variants: Vec::new() });
+                }
+                let clips = parts.clips(&model);
+                model.name = parts.models[index].name();
+                Ok(LoadedModel { model, clips, variants: Vec::new() })
+            }
+            Place::Textures(..) => anyhow::bail!("not a model"),
+        }
+    }
+
+    pub fn textures(&self, rom: &Rom, file: usize, member: usize) -> Result<Vec<Texture>> {
+        let d = Garc::parse(rom.data(file))?.get(member);
+        collect(&d).textures.iter().map(|t| t.decode()).collect()
+    }
+}
+
+/// The innermost package around a part of `d`, unless it is the whole file
+fn package_of<'a>(d: &'a [u8], part: &[u8]) -> Option<&'a [u8]> {
+    let holds = |p: &[u8]| p.as_ptr() <= part.as_ptr() && part.as_ptr() < p.as_ptr_range().end;
+    let inner = package(d)?.1.into_iter().find(|p| holds(p))?;
+    match package(inner) {
+        Some(_) => package_of(inner, part).or(Some(inner)),
+        None => None,
+    }
+}
+
+/// Several clips that play together: the body and its face
+struct Together(Vec<Box<dyn Clip>>);
+
+impl Clip for Together {
+    fn frames(&self) -> f32 {
+        self.0.first().map_or(1.0, |c| c.frames())
+    }
+    fn fps(&self) -> f32 {
+        30.0
+    }
+    fn apply(&self, model: &Model, frame: f32, pose: &mut Pose) {
+        self.0.iter().for_each(|c| c.apply(model, frame.min(c.frames()), pose));
+    }
+    fn matches(&self, model: &Model) -> usize {
+        self.0.iter().map(|c| c.matches(model)).sum()
+    }
+}
+
+fn motions(members: &[std::borrow::Cow<[u8]>], model: &Model) -> Vec<NamedClip> {
+    let mut out: Vec<NamedClip> = Vec::new();
+    for (k, d) in members.iter().enumerate().skip(4).take(4) {
+        let Some((_, parts)) = package(d) else { continue };
+        for (slot, p) in parts.iter().enumerate() {
+            let clips: Vec<Box<dyn Clip>> = collect(p).motions.iter().filter_map(|m| super::gfmotion::parse(m.1).ok()).map(|c| Box::new(c) as Box<dyn Clip>).collect();
+            let clip = Together(clips);
+            if clip.matches(model) > 0 {
+                out.push(NamedClip { name: motion_name(k, slot), kind: "Skelett", clip: Arc::new(clip) });
+            }
+        }
+    }
+    out
+}
+
+fn pokemon(rom: &Rom, file: usize, first: usize, variant: usize) -> Result<LoadedModel> {
+    let g = Garc::parse(rom.data(file))?;
+    let members: Vec<_> = (0..STRIDE).into_par_iter().map(|i| g.get(first + i)).collect();
+    let own = collect(&members[0]);
+    let sets = [collect(&members[1 + variant.min(1)]), collect(&members[3])];
+    let shaders: Vec<&Shader> = own.shaders.iter().collect();
+    // The first model is the detailed one, the second its shadow.
+    let model = own.models.first().context("no model")?;
+    let model = model.model(&shaders, &mut |name| sets.iter().find_map(|s| s.textures.iter().find(|t| t.name == name)?.decode().ok()))?;
+    let mut clips = motions(&members, &model);
+    if clips.is_empty() {
+        // Some forms and females move like another model of the same Pokémon.
+        let index = (first - 1) / STRIDE;
+        let species = species_of_models(&g.get(0), (g.members.len() - 1) / STRIDE);
+        let id = species.get(index).copied().flatten().map(|s| s.id);
+        let mut others: Vec<usize> = (0..species.len()).filter(|i| *i != index && id.is_some() && species[*i].map(|s| s.id) == id).collect();
+        others.sort_by_key(|i| (*i > index, i.abs_diff(index)));
+        for other in others {
+            let members: Vec<_> = (0..STRIDE).into_par_iter().map(|i| g.get(1 + STRIDE * other + i)).collect();
+            let found: Vec<NamedClip> = motions(&members, &model).into_iter().filter(|c| c.clip.matches(&model) * 10 > model.joint_names.len() * 5).collect();
+            if !found.is_empty() {
+                clips = found;
+                break;
+            }
+        }
+    }
+    Ok(LoadedModel { model, clips, variants: vec!["Normal".into(), "Schillernd".into()] })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn names() -> Names {
+        let mut species = vec!["Ei".to_owned()];
+        species.extend((1..=30).map(|i| format!("Name {i}")));
+        Names { species, moves: (0..60).map(|i| format!("Attacke {i}")).collect(), ..Names::default() }
+    }
+
+    #[test]
+    fn models_are_sorted_by_their_names() {
+        let n = names();
+        assert_eq!(model_label("pm0025_00_fi", &n), ("Pokémon auf der Karte", "0025 Name 25 · pm0025_00_fi".into()));
+        assert_eq!(model_label("tr0007_00_fi", &n).0, "Charaktere");
+        assert_eq!(model_label("tr0007_00", &n).0, "Trainer (Kampf)");
+        assert_eq!(model_label("ew033_hit", &n), ("Attacken", "0033 Attacke 33 · ew033_hit".into()));
+        assert_eq!((model_label("f0201_bm_door02", &n).0, model_label("", &n).0), ("Gebäude & Objekte", "Karten"));
+    }
+
+    #[test]
+    fn pictures_name_their_pokemon() {
+        let n = names();
+        let label = |s: &str| picture_label(s, &n).unwrap();
+        assert_eq!(label("pokepic_003_00f_n_picfl"), ("Pokémon-Bilder".into(), "0003 Name 3 · Weiblich".into()));
+        assert_eq!(label("pokepic_003_01s_r_picfl"), ("Pokémon-Bilder (schillernd)".into(), "0003 Name 3 · Form 2".into()));
+        assert_eq!(label("poke_icon_019_alola_m_001"), ("Pokémon-Bilder (klein)".into(), "0019 Name 19 · Alola-Form".into()));
+        assert_eq!((label("pokepic_000").1, picture_label("fxmt_3", &n)), ("0000 Unbekannt".into(), None));
+    }
+
+    #[test]
+    fn motions_have_the_names_of_older_games() {
+        assert_eq!([(4, 0), (4, 9), (4, 13), (6, 2)].map(|(a, b)| motion_name(a, b)), ["ba10_waitA01", "ba20_buturi02", "ba21_tokusyu02", "field_02"]);
+    }
+}
