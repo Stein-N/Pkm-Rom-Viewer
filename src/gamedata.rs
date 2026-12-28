@@ -6,6 +6,7 @@
 //! the fields, `check` makes sure that no reference leads nowhere.
 
 pub mod export;
+pub mod languages;
 pub mod table;
 pub mod words;
 
@@ -15,14 +16,20 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::OnceLock;
 
 /// Order and German names of all tables
-pub const TABLES: [(&str, &str); 11] = [
+pub const TABLES: [(&str, &str); 17] = [
     ("pokemon", "Pokémon"),
     ("moves", "Attacken"),
     ("abilities", "Fähigkeiten"),
+    ("natures", "Wesen"),
     ("items", "Items"),
     ("types", "Typen"),
+    ("recipes", "Rezepte"),
     ("trainers", "Trainer"),
     ("encounters", "Wilde Pokémon"),
+    ("shops", "Händler"),
+    ("gifts", "Geschenke und Tausche"),
+    ("rewards", "Belohnungen"),
+    ("quests", "Aufgaben"),
     ("maps", "Karten"),
     ("tilesets", "Tilesets"),
     ("texts", "Texte"),
@@ -43,6 +50,8 @@ pub struct Dataset {
     index: HashMap<String, (&'static str, usize)>,
     /// What could not be read, for the user
     pub notes: Vec<String>,
+    /// Languages other than the one of the records
+    pub languages: Vec<languages::Language>,
     /// Name and content of every record in lower case, as soon as somebody
     /// searches
     words: OnceLock<HashMap<&'static str, Vec<(String, String)>>>,
@@ -143,6 +152,12 @@ impl Dataset {
         self.words = OnceLock::new();
         let (table, i) = self.index.get(id)?;
         self.tables.get_mut(table)?.get_mut(*i)
+    }
+
+    /// A text in another language, or as it is in the records
+    pub fn text(&self, id: &str, language: Option<usize>) -> Option<&str> {
+        let own = self.get(id)?.value["text"].as_str();
+        language.and_then(|l| self.languages.get(l)?.texts().get(id)).map(String::as_str).or(own)
     }
 
     /// Records with all words in name, id, texts and the names of what they

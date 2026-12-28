@@ -37,6 +37,10 @@ pub fn export(d: &Dataset, game: &str, assets: &[Asset], only: Option<&[String]>
                 continue;
             }
         }
+        // Other languages have the same ids and only the texts.
+        if id == "texts" && !d.languages.is_empty() {
+            entry["languages"] = d.languages.iter().map(|l| (l.code.to_owned(), json!({"name": l.name, "file": format!("texts/{}.json", l.code)}))).collect::<Map<_, _>>().into();
+        }
         for r in list {
             references(&r.value, &mut |to| _ = paths.insert(to.to_owned()));
         }
@@ -52,7 +56,20 @@ pub fn export(d: &Dataset, game: &str, assets: &[Asset], only: Option<&[String]>
     });
     files.push((dir.join("assets.json"), Body::Value(json!({"format": FORMAT, "assets": used}))));
     files.push((dir.join("index.json"), Body::Value(index)));
-    files.into_par_iter().map(|(path, body)| write(&path, body.text().as_bytes()).map(|()| path)).collect()
+    let mut written = files.into_par_iter().map(|(path, body)| write(&path, body.text().as_bytes()).map(|()| path)).collect::<Result<Vec<_>>>()?;
+    // One after the other, because each one is large
+    for l in d.languages.iter().filter(|_| chosen("texts")) {
+        let path = dir.join(format!("texts/{}.json", l.code));
+        l.once(|texts| write(&path, translation(l.code, texts).as_bytes()))?;
+        written.push(path);
+    }
+    Ok(written)
+}
+
+fn translation(code: &str, texts: &super::languages::Texts) -> String {
+    let mut lines: Vec<String> = texts.iter().map(|(id, t)| format!("{}: {}", json!(id), json!(t))).collect();
+    lines.sort_unstable();
+    format!("{{\"format\": {FORMAT}, \"language\": \"{code}\", \"texts\": {{\n{}\n}}}}\n", lines.join(",\n"))
 }
 
 fn kind(k: Kind) -> &'static str {
@@ -111,6 +128,13 @@ mod tests {
         assert_eq!(read("maps/24.4.json")["id"], "map/24.4");
         assert_eq!(read("assets.json")["assets"]["pokemon/1/front"]["group"], "G");
         assert!(export(&d, "Spiel", &[], Some(&["nothing".into()]), &dir).is_err());
+        // The other languages lie next to the table.
+        d.add("texts", "text/1", "Hallo", json!({"text": "Hallo"}));
+        d.languages.push(super::super::languages::Language::new(("fr", "Französisch"), || [("text/1".to_owned(), "Sa\"lut".to_owned())].into()));
+        assert_eq!((d.text("text/1", None), d.text("text/1", Some(0)), d.text("text/1", Some(5))), (Some("Hallo"), Some("Sa\"lut"), Some("Hallo")));
+        assert_eq!(export(&d, "Spiel", &[], Some(&["texts".into()]), &dir).unwrap().len(), 4);
+        assert_eq!((read("texts/fr.json")["texts"]["text/1"].clone(), read("texts.json")["records"]["text/1"]["text"].clone()), (json!("Sa\"lut"), json!("Hallo")));
+        assert_eq!(read("index.json")["tables"]["texts"]["languages"]["fr"]["file"], "texts/fr.json");
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

@@ -20,7 +20,7 @@ type Columns = &'static [(&'static str, &'static str, f32)];
 
 /// Title, field and width. What starts with @ is put together from several
 /// fields.
-const COLUMNS: [(&str, Columns); 11] = [
+const COLUMNS: [(&str, Columns); 17] = [
     ("pokemon", &[
         ("Nr.", "number", 48.0), ("Name", "name", 130.0), ("Deutsch", "german", 130.0), ("Typen", "types", 150.0), ("Fähigkeiten", "abilities", 190.0),
         ("KP", "stats.hp", 46.0), ("Angriff", "stats.attack", 58.0), ("Vert.", "stats.defense", 52.0), ("Spezial", "stats.special", 60.0),
@@ -36,6 +36,23 @@ const COLUMNS: [(&str, Columns); 11] = [
     ("items", &[
         ("Nr.", "number", 48.0), ("Name", "name", 160.0), ("Preis", "price", 64.0), ("Tasche", "pocket", 100.0), ("Lehrt", "teaches", 150.0),
         ("Effekt", "held_effect", 60.0), ("Parameter", "parameter", 74.0), ("Beschreibung", "description", 420.0),
+    ]),
+    ("natures", &[
+        ("Nr.", "number", 48.0), ("Name", "name", 150.0), ("Erhöht", "raises", 110.0), ("Senkt", "lowers", 110.0), ("Beschreibung", "description", 420.0),
+    ]),
+    ("recipes", &[
+        ("Name", "name", 230.0), ("Ergibt", "result", 170.0), ("Anzahl", "quantity", 58.0), ("Zutaten", "ingredients", 420.0), ("Kosten", "cost", 70.0),
+        ("Bedingung", "condition", 200.0),
+    ]),
+    ("shops", &[("Name", "name", 230.0), ("Ort", "place", 170.0), ("Währung", "currency", 90.0), ("Angebot", "@offers", 560.0)]),
+    ("gifts", &[
+        ("Name", "name", 190.0), ("Art", "kind", 100.0), ("Pokémon", "pokemon", 150.0), ("Level", "level", 54.0), ("Item", "item", 150.0),
+        ("Verlangt", "wants", 150.0),
+    ]),
+    ("rewards", &[("Name", "name", 230.0), ("Art", "kind", 130.0), ("Items", "@prizes", 560.0)]),
+    ("quests", &[
+        ("Nr.", "number", 48.0), ("Name", "name", 230.0), ("Art", "kind", 100.0), ("Auftraggeber", "client", 150.0), ("Belohnung", "rewards", 220.0),
+        ("Beschreibung", "description", 420.0),
     ]),
     ("types", &[("Nr.", "number", 48.0), ("Angriff mit", "name", 110.0), ("Schaden", "damage", 78.0), ("", "@factors", 72.0)]),
     ("trainers", &[
@@ -121,6 +138,8 @@ impl Dataset {
         match field {
             "@id" => r["id"].as_str().and_then(|i| i.split_once('/')).map_or(String::new(), |i| i.1.to_owned()),
             "@party" => list(&r["party"]).iter().map(|p| format!("{} {}", self.plain(&p["pokemon"]), self.plain(&p["level"]))).collect::<Vec<_>>().join(", "),
+            "@offers" => unique(list(&r["offers"]).iter().map(|o| self.plain(&o["item"])).collect()),
+            "@prizes" => unique(list(&r["items"]).iter().map(|o| self.plain(&o["item"])).collect()),
             "@wild" => unique(slots().iter().map(|s| self.plain(&s["pokemon"])).collect()),
             "@methods" => unique(list(&r["areas"]).iter().map(|a| words::value(a["method"].as_str().unwrap_or_default())).collect()),
             "@levels" => {
@@ -135,7 +154,7 @@ impl Dataset {
             f if f.starts_with('@') => list(&r[&f[1..]]).len().to_string(),
             f => match at(r, f) {
                 // Words of the format, as opposed to texts of the game
-                Value::String(s) if ["pocket", "damage", "environment", "language", "battle"].contains(&f) || f == "category" => words::value(s),
+                Value::String(s) if ["pocket", "damage", "environment", "language", "battle", "kind", "currency", "raises", "lowers"].contains(&f) || f == "category" => words::value(s),
                 v => self.plain(v),
             },
         }
