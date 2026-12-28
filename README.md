@@ -679,7 +679,7 @@ Die Archive in der ROM heißen nur `a/<Nr>/<Nr>/<Nr>`. Der Viewer sieht zuerst a
   Kontakt eines hat. Level und Wahrscheinlichkeit stehen nicht dabei.
 - Illumina City, zwei Arenen und wenige andere Karten in X und Y haben gebogene Wege. Dort steht zusätzlich `on_rail` mit der
   Nummer der Linie, `along` und `beside`, `x` und `y` sind das Feld darunter. `facing`, `width` und `depth` gelten dann
-  entlang der Linie. Bei 44 Einträgen in Illumina City und den Arenen von Tempera und Fluxia City fehlt die Linie in den
+  entlang der Linie. `fields` zeigt dort, was von den Linien aus begehbar ist. Bei 44 Einträgen in Illumina City und den Arenen von Tempera und Fluxia City fehlt die Linie in den
   Kartendaten, ihre Position bleibt leer.
 - Händler: `shop/general` ist der Pokémon-Supermarkt, `badges` nennt die nötigen Orden. `currency` kann auch `battle_points`
   oder `poke_miles` sein, Attacken-Lehrer nennen `move` statt `item`. `used_by` sagt, wer verkauft oder verschenkt.
