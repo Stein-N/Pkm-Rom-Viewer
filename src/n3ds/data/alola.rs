@@ -6,7 +6,7 @@ use super::islands::{self, Islands, entries, things};
 use super::scripts::Scripts;
 use super::tables::{Index, item_id, move_id, pokemon_id};
 use super::texts::{STORY, SYSTEM, Texts};
-use super::super::alola_world::{METER, extent, ground};
+use super::super::alola_world::{METER, extent, ground, walls};
 use super::super::gf::{self, Parts};
 use super::super::rom::{Garc, Rom, package};
 use crate::bytes::Bytes;
@@ -448,7 +448,13 @@ fn cover(c: &Context, world: usize, v: &mut Value) {
         v["bounds"] = json!({"min": point(from), "max": point(to)});
     }
     if lo.x < hi.x {
-        v["collision"] = json!([{"kind": "floor", "triangles": list.len(), "bounds": {"min": point(lo), "max": point(hi)}}]);
+        let mut shapes = vec![json!({"kind": "floor", "triangles": list.len(), "bounds": {"min": point(lo), "max": point(hi)}})];
+        let walls = walls(c.rom, c.islands, world).unwrap_or_default();
+        if !walls.is_empty() {
+            let (lo, hi) = walls.iter().flatten().fold((Vec3::MAX, Vec3::MIN), |b, p| (b.0.min(*p), b.1.max(*p)));
+            shapes.push(json!({"kind": "wall", "triangles": walls.len(), "bounds": {"min": point(lo), "max": point(hi)}}));
+        }
+        v["collision"] = shapes.into();
     }
 }
 

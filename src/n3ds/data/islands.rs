@@ -21,7 +21,6 @@ pub const OBJECTS: usize = 4;
 pub const SCRIPTS: usize = 7;
 pub const SETUPS: usize = 8;
 pub const WILD: usize = 9;
-pub const SHAPES: usize = 10;
 const NONE: u16 = u16::MAX;
 const ZONE: usize = 0x54;
 

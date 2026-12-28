@@ -600,6 +600,143 @@ fn main() -> Result<()> {
             }
             println!("{missing} of {all} without ground");
         }
+        // ground <game> <world> [step in meters]: points on the ground one stands on where nothing
+        // solid is to be seen, and where solid land lies above it
+        "ground" => {
+            use pkm_rom_viewer::scene::{Alpha, Wrap};
+            use pkm_rom_viewer::world::Layer;
+            use rayon::prelude::*;
+            use glam::{Vec2, Vec3};
+            let lib = library::open(Path::new(arg(1)?))?;
+            let i = lib.assets().iter().position(|a| a.kind == Kind::World && (a.name == args[2] || a.path == args[2])).context("no such map")?;
+            let (w, floor) = (lib.load_world(i, 0)?, lib.load_collision(i)?);
+            let step: f32 = args.get(3).and_then(|s| s.parse().ok()).unwrap_or(1.0);
+            const SQUARE: f32 = 4.0;
+            let square = |v: f32| (v / SQUARE).floor() as i32;
+            // Triangles by square: corners, coordinates, opacity, material and layer
+            type Face = ([Vec3; 3], [[f32; 2]; 3], [f32; 3], usize, Layer);
+            let mut faces: std::collections::HashMap<(i32, i32), Vec<Face>> = Default::default();
+            for c in &w.cells {
+                for b in c.batches.iter().filter(|b| b.layer != Layer::Backdrop) {
+                    for t in c.indices[b.indices.start as usize..b.indices.end as usize].as_chunks::<3>().0 {
+                        let v = t.map(|i| &c.vertices[i as usize]);
+                        let p = v.map(|v| Vec3::from(v.pos));
+                        let (lo, hi) = (p[0].min(p[1]).min(p[2]), p[0].max(p[1]).max(p[2]));
+                        for x in square(lo.x)..=square(hi.x) {
+                            (square(lo.z)..=square(hi.z)).for_each(|z| faces.entry((x, z)).or_default().push((p, v.map(|v| v.uv), v.map(|v| v.color[3]), b.material, b.layer)));
+                        }
+                    }
+                }
+            }
+            let parts = |t: &[Vec3; 3], p: Vec2| -> Option<[f32; 3]> {
+                let f = t.map(|c| Vec2::new(c.x, c.z));
+                let area = (f[1] - f[0]).perp_dot(f[2] - f[0]);
+                let s = [1, 2, 0].map(|i| (f[(i + 1) % 3] - f[i]).perp_dot(p - f[i]) / area);
+                (area.abs() > 1e-6 && s.iter().all(|v| *v >= -1e-4)).then_some(s)
+            };
+            let mix = |s: [f32; 3], v: [f32; 3]| s[0] * v[0] + s[1] * v[1] + s[2] * v[2];
+            // Heights of everything solid at a place, and whether it is land
+            let solid = |p: Vec2| -> Vec<(f32, bool, usize, bool)> {
+                faces.get(&(square(p.x), square(p.y))).into_iter().flatten().filter_map(|(t, uv, alpha, m, layer)| {
+                    let s = parts(t, p)?;
+                    let material = &w.materials[*m];
+                    if let (Alpha::Mask, Some(t)) = (material.alpha, material.texture.map(|t| &w.textures[t])) {
+                        let c = [0, 1].map(|k| mix(s, uv.map(|u| u[k])));
+                        let c = [material.uv.x, material.uv.y].map(|r| r[0] * c[0] + r[1] * c[1] + r[2]);
+                        let size = [t.width as i32, t.height as i32];
+                        let q: [i32; 2] = std::array::from_fn(|k| {
+                            let v = (c[k] * size[k] as f32).floor() as i32;
+                            match material.wrap[k] { Wrap::Clamp => v.clamp(0, size[k] - 1), Wrap::Repeat => v.rem_euclid(size[k]), Wrap::Mirror => { let v = v.rem_euclid(2 * size[k]); v.min(2 * size[k] - 1 - v) } }
+                        });
+                        if f32::from(t.rgba[(4 * (q[1] * size[0] + q[0]) + 3) as usize]) / 255.0 * mix(s, *alpha) < 0.5 { return None; }
+                    }
+                    Some((mix(s, t.map(|c| c.y)), *layer == Layer::Ground, *m, material.alpha != Alpha::Blend))
+                }).collect()
+            };
+            let mut points: Vec<Vec3> = Vec::new();
+            let is_wall = |t: &&[Vec3; 3]| (t[1] - t[0]).cross(t[2] - t[0]).normalize_or_zero().y.abs() < 0.2;
+            for t in floor.near(Vec3::ZERO, 3000.0).filter(|t| !is_wall(t)) {
+                let (lo, hi) = (t[0].min(t[1]).min(t[2]), t[0].max(t[1]).max(t[2]));
+                for x in (lo.x / step).ceil() as i32..=(hi.x / step).floor() as i32 {
+                    for z in (lo.z / step).ceil() as i32..=(hi.z / step).floor() as i32 {
+                        let p = Vec2::new(x as f32 * step, z as f32 * step);
+                        if let Some(s) = parts(t, p) { points.push(Vec3::new(p.x, mix(s, t.map(|c| c.y)), p.y)); }
+                    }
+                }
+            }
+            points.sort_by(|a, b| a.to_array().map(f32::to_bits).cmp(&b.to_array().map(f32::to_bits)));
+            points.dedup_by(|a, b| a.distance(*b) < 0.1);
+            // Only where one gets to from people, doors and items without passing a wall
+            let data = lib.data().context("no data")?;
+            let base = w.map.clone().unwrap_or_default();
+            let seeds: Vec<Vec3> = data.table("maps").iter().filter(|r| r.id == base || r.value["part_of"] == *base).flat_map(|r| ["people", "warps", "items"].map(|k| r.value[k].as_array().cloned().unwrap_or_default())).flatten().filter_map(|e| Some(Vec3::from([0, 1, 2].map(|k| e["position"][k].as_f64().unwrap_or(1e9) as f32)))).collect();
+            let mut walls: std::collections::HashMap<(i32, i32), Vec<[Vec3; 3]>> = Default::default();
+            for t in floor.near(Vec3::ZERO, 3000.0).filter(is_wall) {
+                let (lo, hi) = (t[0].min(t[1]).min(t[2]), t[0].max(t[1]).max(t[2]));
+                for x in square(lo.x)..=square(hi.x) { (square(lo.z)..=square(hi.z)).for_each(|z| walls.entry((x, z)).or_default().push(*t)); }
+            }
+            let blocked = |a: Vec3, b: Vec3| {
+                let (p, q) = (Vec2::new(a.x, a.z), Vec2::new(b.x, b.z));
+                [square(p.x), square(q.x)].into_iter().any(|x| [square(p.y), square(q.y)].into_iter().any(|z| walls.get(&(x, z)).into_iter().flatten().any(|t| {
+                    let y = t.map(|c| c.y);
+                    if a.y + 0.8 < y[0].min(y[1]).min(y[2]) || a.y + 0.3 > y[0].max(y[1]).max(y[2]) { return false; }
+                    let c = t.map(|c| Vec2::new(c.x, c.z));
+                    // Seen from above a wall is the longest of its sides.
+                    let (u, v) = [(c[0], c[1]), (c[1], c[2]), (c[2], c[0])].into_iter().max_by(|a, b| a.0.distance(a.1).total_cmp(&b.0.distance(b.1))).unwrap();
+                    let side = |a: Vec2, b: Vec2, p: Vec2| (b - a).perp_dot(p - a);
+                    side(u, v, p) * side(u, v, q) <= 0.0 && side(p, q, u) * side(p, q, v) <= 0.0
+                })))
+            };
+            let key = |p: &Vec3| ((p.x / step).round() as i32, (p.z / step).round() as i32);
+            let mut at: std::collections::HashMap<(i32, i32), Vec<usize>> = Default::default();
+            points.iter().enumerate().for_each(|(i, p)| at.entry(key(p)).or_default().push(i));
+            let mut seen = vec![false; points.len()];
+            let mut open: Vec<usize> = Vec::new();
+            for s in &seeds {
+                let near = |i: &&usize| (points[**i].y - s.y).abs() < 0.5;
+                let (x, z) = key(s);
+                if let Some(i) = (-1..=1).flat_map(|a| (-1..=1).map(move |b| (x + a, z + b))).filter_map(|k| at.get(&k)).flatten().find(near) { open.push(*i); }
+            }
+            while let Some(i) = open.pop() {
+                if std::mem::replace(&mut seen[i], true) { continue; }
+                let (x, z) = key(&points[i]);
+                for k in [(x + 1, z), (x - 1, z), (x, z + 1), (x, z - 1)] {
+                    for j in at.get(&k).into_iter().flatten() {
+                        if !seen[*j] && (points[*j].y - points[i].y).abs() < 0.8 * step.max(0.5) && !blocked(points[i], points[*j]) { open.push(*j); }
+                    }
+                }
+            }
+            println!("{} of {} points on the ground can be reached", seen.iter().filter(|s| **s).count(), points.len());
+            let points: Vec<Vec3> = points.into_iter().zip(seen).filter(|p| p.1).map(|p| p.0).collect();
+            let checked: Vec<(Vec3, Option<Option<usize>>, Option<(f32, usize)>)> = points.par_iter().map(|p| {
+                let list = solid(Vec2::new(p.x, p.z));
+                let near = |h: &&(f32, bool, usize, bool)| (h.0 - p.y).abs() <= 0.6;
+                // Nothing at all, or only something see-through, the uppermost of it
+                let bare = if list.iter().filter(near).any(|h| h.3) { None } else { Some(list.iter().filter(near).max_by(|a, b| a.0.total_cmp(&b.0)).map(|h| h.2)) };
+                let above = list.iter().filter(|h| h.1 && h.3 && h.0 > p.y + 0.6 && h.0 < p.y + 40.0).map(|h| (h.0 - p.y, h.2)).min_by(|a, b| a.0.total_cmp(&b.0));
+                (*p, bare, above)
+            }).collect();
+            let (bare, thin) = (checked.iter().filter(|c| c.1 == Some(None)).count(), checked.iter().filter(|c| matches!(c.1, Some(Some(_)))).count());
+            let under = checked.iter().filter(|c| c.2.is_some()).count();
+            println!("{}: {} points, {bare} without anything ({:.2} %), {thin} with something see-through only, {under} below land ({:.2} %)", w.map.as_deref().unwrap_or("-"), points.len(), 100.0 * bare as f32 / points.len().max(1) as f32, 100.0 * under as f32 / points.len().max(1) as f32);
+            if std::env::var("HEIGHTS").is_ok() {
+                let mut by: std::collections::BTreeMap<String, usize> = Default::default();
+                for c in checked.iter().filter(|c| c.1 == Some(None)) {
+                    let d = solid(Vec2::new(c.0.x, c.0.z)).iter().map(|h| h.0 - c.0.y).min_by(|a, b| a.abs().total_cmp(&b.abs()));
+                    *by.entry(d.map_or("none".into(), |d| format!("{:+04}", d.round().clamp(-20.0, 20.0)))).or_default() += 1;
+                }
+                println!("  nearest {by:?}");
+                for c in checked.iter().filter(|c| c.1 == Some(None)).step_by(bare / 12 + 1) { println!("  {:.1} {:?}", c.0, solid(Vec2::new(c.0.x, c.0.z)).iter().map(|h| format!("{:.1}", h.0)).take(8).collect::<Vec<_>>()); }
+            }
+            // Where most of them are
+            for (what, list) in [("bare", checked.iter().filter(|c| c.1 == Some(None)).map(|c| (c.0, String::new())).collect::<Vec<_>>()), ("thin", checked.iter().filter_map(|c| c.1.flatten().map(|m| (Vec3::ZERO, w.materials[m].name.clone()))).collect()), ("below", checked.iter().filter_map(|c| c.2.map(|a| (c.0, w.materials[a.1].name.clone()))).collect())] {
+                let mut by: std::collections::BTreeMap<(i32, i32, String), usize> = Default::default();
+                for (p, m) in list { *by.entry(((p.x / 20.0).floor() as i32, (p.z / 20.0).floor() as i32, m)).or_default() += 1; }
+                let mut l: Vec<_> = by.into_iter().collect();
+                l.sort_by_key(|e| std::cmp::Reverse(e.1));
+                for ((x, z, m), n) in l.iter().take(std::env::var("TOP").ok().and_then(|t| t.parse().ok()).unwrap_or(8)) { println!("  {what} {n} around {},{} {m}", x * 20 + 10, z * 20 + 10); }
+            }
+        }
         // export-worlds <game> <part of names> <folder> [variant]: writes maps as GLB
         "export-worlds" => {
             let lib = library::open(Path::new(arg(1)?))?;

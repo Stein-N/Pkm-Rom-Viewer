@@ -285,28 +285,98 @@ pub fn extent(rom: &Rom, islands: &Islands, world: usize) -> Option<(Vec3, Vec3)
     (lo.x < hi.x && lo.z < hi.z).then_some((lo, hi))
 }
 
-/// What one stands on, of all cells and areas of a world
+/// What one stands on and what stops one, of all cells of a world. The areas have triangles
+/// of the same kind, but those only say where something applies, high above the ground.
 pub fn collision(rom: &Rom, islands: &Islands, world: usize) -> Result<Collision> {
     let mut out = Collision::default();
-    ground(rom, islands, world)?.into_iter().for_each(|t| out.add(t));
+    let (floor, walls) = (ground(rom, islands, world)?, walls(rom, islands, world)?);
+    low_walls(walls, &floor).into_iter().chain(floor).for_each(|t| out.add(t));
     Ok(out)
 }
 
-/// The triangles of the above in meters
+/// The triangles one stands on in meters
 pub fn ground(rom: &Rom, islands: &Islands, world: usize) -> Result<Vec<[Vec3; 3]>> {
+    shapes(rom, islands, world, |d| package(d).map(|p| p.1.into_iter().flat_map(triangles).collect()).unwrap_or_default())
+}
+
+/// The same for what one bumps into. Behind it in the package are walls for a few things only.
+pub fn walls(rom: &Rom, islands: &Islands, world: usize) -> Result<Vec<[Vec3; 3]>> {
+    const WALLS: usize = 7;
+    shapes(rom, islands, world, |d| package(d).and_then(|p| package(p.1.get(WALLS)?)?.1.first().map(|w| triangles(w))).unwrap_or_default())
+}
+
+fn shapes(rom: &Rom, islands: &Islands, world: usize, read: impl Fn(&[u8]) -> Vec<[Vec3; 3]> + Sync) -> Result<Vec<[Vec3; 3]>> {
     let w = islands.worlds.get(world).context("no such world")?;
     let (areas, files) = (Garc::parse(rom.data(islands.at.areas))?, Garc::parse(rom.data(islands.at.cells))?);
-    let get = |a: usize, what: usize| areas.get(a * islands::PER_AREA + what);
-    let read = |d: &[u8]| -> Vec<[Vec3; 3]> { package(d).map(|p| p.1.into_iter().flat_map(triangles).collect()).unwrap_or_default() };
-    let used: BTreeSet<usize> = w.areas.iter().flat_map(|a| cells(&get(*a, islands::CELLS))).filter_map(|c| c[0]).collect();
-    let mut list: Vec<[Vec3; 3]> = used.into_par_iter().flat_map(|c| read(&files.get(c))).collect();
-    list.extend(w.areas.iter().flat_map(|a| read(&get(*a, islands::SHAPES))));
+    let used: BTreeSet<usize> = w.areas.iter().flat_map(|a| cells(&areas.get(a * islands::PER_AREA + islands::CELLS))).filter_map(|c| c[0]).collect();
+    let list: Vec<[Vec3; 3]> = used.into_par_iter().flat_map(|c| read(&files.get(c))).collect();
     Ok(list.into_iter().map(|t| t.map(|c| c * METER)).collect())
+}
+
+/// Walls are far higher than anything. They end above the ground next to them.
+fn low_walls(walls: Vec<[Vec3; 3]>, floor: &[[Vec3; 3]]) -> Vec<[Vec3; 3]> {
+    const HIGH: f32 = 2.5;
+    const SIDE: f32 = 8.0;
+    /// How far the ground may be from a wall
+    const REACH: f32 = 0.5;
+    let square = |v: f32| (v / SIDE).floor() as i32;
+    let mut near: HashMap<(i32, i32), Vec<[Vec3; 3]>> = HashMap::new();
+    for t in floor {
+        let (lo, hi) = (t[0].min(t[1]).min(t[2]), t[0].max(t[1]).max(t[2]));
+        for x in square(lo.x)..=square(hi.x) {
+            (square(lo.z)..=square(hi.z)).for_each(|z| near.entry((x, z)).or_default().push(*t));
+        }
+    }
+    let height = |p: Vec3| -> Option<f32> {
+        near.get(&(square(p.x), square(p.z)))?.iter().filter_map(|t| {
+            let f = t.map(|c| Vec2::new(c.x, c.z));
+            let area = (f[1] - f[0]).perp_dot(f[2] - f[0]);
+            let s = [1, 2, 0].map(|i| (f[(i + 1) % 3] - f[i]).perp_dot(Vec2::new(p.x, p.z) - f[i]) / area);
+            (area.abs() > 1e-6 && s.iter().all(|v| *v >= -0.01)).then(|| s[0] * t[0].y + s[1] * t[1].y + s[2] * t[2].y)
+        }).max_by(f32::total_cmp)
+    };
+    walls.into_par_iter().flat_map_iter(|t| {
+        let middle = (t[0] + t[1] + t[2]) / 3.0;
+        let out = (t[1] - t[0]).cross(t[2] - t[0]).normalize_or_zero() * REACH;
+        let ground: Vec<f32> = t.iter().map(|c| c.lerp(middle, 0.1)).chain([middle]).flat_map(|p| [p + out, p - out]).filter_map(height).collect();
+        let (lo, hi) = ground.iter().fold((f32::MAX, f32::MIN), |b, h| (b.0.min(*h), b.1.max(*h)));
+        // What stops nobody is left out.
+        let list = if ground.is_empty() { Vec::new() } else { below(&below(&t, hi + HIGH, 1.0), -lo, -1.0) };
+        let corners: Vec<[Vec3; 3]> = (2..list.len()).map(|i| [list[0], list[i - 1], list[i]]).collect();
+        corners
+    }).collect()
+}
+
+/// The part of a shape whose height times `sign` is not above a limit
+fn below(shape: &[Vec3], limit: f32, sign: f32) -> Vec<Vec3> {
+    let mut out = Vec::new();
+    for (i, a) in shape.iter().enumerate() {
+        let b = shape[(i + 1) % shape.len()];
+        let (da, db) = (a.y * sign - limit, b.y * sign - limit);
+        if da <= 0.0 {
+            out.push(*a);
+        }
+        if (da < 0.0 && db > 0.0) || (da > 0.0 && db < 0.0) {
+            out.push(a.lerp(b, da / (da - db)));
+        }
+    }
+    out
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn walls_end_above_the_ground() {
+        let c = |x: f32, y: f32, z: f32| Vec3::new(x, y, z);
+        let floor = [[c(0.0, 1.0, 0.0), c(10.0, 1.0, 0.0), c(0.0, 1.0, 10.0)]];
+        let wall = |x: f32| [c(x, -4.0, 1.0), c(x, 12.0, 1.0), c(x, -4.0, 3.0)];
+        let l = low_walls(vec![wall(2.0), wall(50.0)], &floor);
+        let (lo, hi) = l.iter().flatten().fold((f32::MAX, f32::MIN), |b, p| (b.0.min(p.y), b.1.max(p.y)));
+        assert!(!l.is_empty() && l.iter().flatten().all(|p| p.x == 2.0));
+        assert!((lo - 1.0).abs() < 1e-4 && (hi - 3.5).abs() < 1e-4, "{lo} {hi}");
+    }
 
     #[test]
     fn land_goes_to_its_area_or_to_whoever_has_it() {
