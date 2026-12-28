@@ -384,8 +384,11 @@ impl Run<'_> {
             if targets.contains(&at) {
                 // Both ways into this place have left the registers in variables. Those
                 // who jump here have done so already and must not do it again.
+                // Scripts with 64 bits keep the former place, which leaves exports of Sword
+                // and Shield as they are although the value gets lost there.
+                let place = if self.script.cell == 8 { at } else { previous };
                 if let Some(s) = &mut state {
-                    self.settle(previous, at, s, &mut out);
+                    self.settle(place, at, s, &mut out);
                     known.entry(at).or_insert_with(|| s.clone());
                 }
                 state = known.get(&at).cloned().map(|mut s| {
@@ -712,13 +715,15 @@ mod tests {
         let code = [
             120 + 90, 46,
             // The first argument decides whether the register is 1 or 0,
-            3, 24, 53, 6 * 8, 11, 1, 51, 3 * 8, 89,
+            3, 12, 53, 6 * 4, 11, 1, 51, 3 * 4, 89,
             // and that whether the other function is called.
-            53, 6 * 8, 39, 0, 49, 4 * 8,
+            53, 6 * 4, 39, 0, 49, 4 * 4,
             89, 48,
             46, 89, 48,
         ];
-        let s = read(&file(&code, &[])).unwrap();
+        let mut d = file(&code, &[]);
+        d[4..6].copy_from_slice(&MAGIC[1].0.to_le_bytes());
+        let s = read(&d).unwrap();
         let steps = s.steps(1, 19, &|_| None, &|_| String::new()).unwrap();
         let shown: Vec<(usize, bool, String)> = steps.iter().map(|s| (s.at, s.target, match &s.action {
             Action::Set { value, .. } => format!("set {}", value.show(&|n| n.to_owned(), &HashMap::new())),
