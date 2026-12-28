@@ -252,6 +252,9 @@ struct Line {
     toward: u32,
     /// How far along the curve each unit of length is, from 0 to 1
     lengths: Vec<f32>,
+    /// Fields from side to side, and whether one can walk on them, row by row
+    width: usize,
+    free: Vec<bool>,
 }
 
 /// Where something is on a line, as it is stored
@@ -280,6 +283,36 @@ pub struct Spot {
 }
 
 impl Rails {
+    /// Whether the ways of a whole grid are lines, not only a few of them
+    pub fn covers(&self, g: &Grid) -> bool {
+        let fields = self.fields(g).iter().flatten().count();
+        fields * 20 > g.pieces.iter().flatten().count() * SIDE * SIDE
+    }
+
+    /// Fields of a grid that lines lie on, and whether one can walk there
+    pub fn fields(&self, g: &Grid) -> Vec<Option<bool>> {
+        let (width, height) = (g.width * SIDE, g.height * SIDE);
+        let mut out = vec![None; width * height];
+        for l in self.lines.values() {
+            for (i, free) in l.free.iter().enumerate() {
+                let (along, beside) = ((i / l.width.max(1)) as f32, (i % l.width.max(1)) as f32 - (l.width / 2) as f32);
+                // Fields of a curve are bent, so look at several points of each.
+                for k in 0..9 {
+                    let [a, b] = [k / 3, k % 3].map(|n| (n as f32 + 0.5) / 3.0);
+                    let Some(s) = self.at(l, along + a, beside + b - 0.5) else { continue };
+                    let (x, y) = ((s.at[0] / UNIT).floor(), (s.at[2] / UNIT).floor());
+                    if x < 0.0 || y < 0.0 || x as usize >= width || y as usize >= height {
+                        continue;
+                    }
+                    // Lines overlap where they meet. A way that goes on there is free.
+                    let field = &mut out[y as usize * width + x as usize];
+                    *field = Some(*free || *field == Some(true));
+                }
+            }
+        }
+        out
+    }
+
     pub fn is_empty(&self) -> bool {
         self.lines.is_empty()
     }
@@ -307,7 +340,10 @@ impl Rails {
             let from = d.u32_at(o + 0x48).ok()? as usize;
             let lengths = (0..count).map(|i| d.f32_at(from + 4 * i).ok()).collect::<Option<_>>()?;
             let word = |at: usize| d.u32_at(o + at).ok();
-            self.lines.insert(word(0)?, Line { ends: [word(8)?, word(12)?], toward: word(16)?, lengths });
+            let width = d.u16_at(o + 0x3E).ok()? as usize;
+            let rows = d.get(word(0x54)? as usize..).unwrap_or(&[]).as_chunks::<4>().0;
+            let free = rows.iter().take(width * (count / UNIT as usize + 1)).map(|f| f[0] & 1 == 0).collect();
+            self.lines.insert(word(0)?, Line { ends: [word(8)?, word(12)?], toward: word(16)?, lengths, width, free });
         }
         Some(())
     }
@@ -323,8 +359,13 @@ impl Rails {
             2 => (-y, x),
             _ => (y, -x),
         };
+        self.at(l, along as f32 + 0.5, beside as f32)
+    }
+
+    /// The place on a line by fields from its start and from its middle
+    fn at(&self, l: &Line, along: f32, beside: f32) -> Option<Spot> {
         let [a, b] = [self.points.get(&l.ends[0])?, self.points.get(&l.ends[1])?];
-        let unit = ((along as f32 + 0.5) * UNIT).max(0.0) as usize;
+        let unit = (along * UNIT).max(0.0) as usize;
         let t = l.lengths.get(unit).or(l.lengths.last()).copied()?;
         let mix = |p: [f32; 4]| -> [f32; 3] { std::array::from_fn(|k| p[0] * a.at[k] + p[1] * a.speed[k] + p[2] * b.at[k] + p[3] * b.speed[k]) };
         let (t2, t3) = (t * t, t * t * t);
@@ -333,7 +374,7 @@ impl Rails {
         let length = ahead[0].hypot(ahead[2]).max(1e-6);
         let ahead = [ahead[0] / length, ahead[2] / length];
         let side = [-ahead[1], ahead[0]];
-        let far = beside as f32 * UNIT;
+        let far = beside * UNIT;
         let minus = |v: [f32; 2]| [-v[0], -v[1]];
         let (right, down) = match l.toward {
             0 => (minus(ahead), minus(side)),
@@ -368,7 +409,7 @@ mod tests {
     #[test]
     fn curves_have_places_beside_them() {
         // One line of 10 fields to the east between two points, and an entry of a sign on it
-        let mut d = vec![0u8; 0x100 + 4 * 180];
+        let mut d = vec![0u8; 0x140 + 4 * 180];
         let mut put = |at: usize, v: [u8; 4]| d[at..at + 4].copy_from_slice(&v);
         let word = |v: u32| v.to_le_bytes();
         put(4, UNIT.to_le_bytes());
@@ -381,10 +422,12 @@ mod tests {
             put(at + 16, x.to_le_bytes());
             put(at + 40, 180f32.to_le_bytes());
         }
-        for (at, v) in [(0, 9), (8, 7), (12, 8), (16, 1), (0x3C, 10), (0x48, 0x100)] {
+        for (at, v) in [(0, 9), (8, 7), (12, 8), (16, 1), (0x3C, 10 | 3 << 16), (0x48, 0x140), (0x54, 0x140 + 4 * 180)] {
             put(0xB0 + at, word(v));
         }
-        (0..180).for_each(|i| put(0x100 + 4 * i, (i as f32 / 180.0).to_le_bytes()));
+        (0..180).for_each(|i| put(0x140 + 4 * i, (i as f32 / 180.0).to_le_bytes()));
+        // Three fields from side to side, one cannot walk on the first ones.
+        (0..33).for_each(|i| d.extend([u8::from(i % 3 == 0), 0, 0, 0]));
         let mut r = Rails::default();
         r.add(&pack("GR", &[vec![0; 4], vec![0; 4], vec![0; 4], vec![0; 4], d]), 360.0, 360.0);
         let sign = [&[0u8; 6][..], &[1, 0, 9, 0, 0, 0, 3, 0, 0xFE, 0xFF]].concat();
@@ -397,6 +440,10 @@ mod tests {
         assert!(near(s.right[0], 1.0) && near(s.down[1], 1.0));
         assert!(near(r.spot(OnRail { line: 8, x: 0, y: 0 }).unwrap().at[0], 450.0) && r.spot(OnRail { line: 3, x: 0, y: 0 }).is_none());
         assert!(OnRail::parse(&[0; 16], 6, 8, false).is_none());
+        let g = Grid { width: 1, height: 1, pieces: vec![Some(0)], zones: Vec::new() };
+        let fields = r.fields(&g);
+        let at = |x: usize, y: usize| fields[y * SIDE + x];
+        assert_eq!((at(20, 18), at(20, 20), at(20, 25), at(5, 20)), (Some(false), Some(true), None, None));
     }
 
     #[test]

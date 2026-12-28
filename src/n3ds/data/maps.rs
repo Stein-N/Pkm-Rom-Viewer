@@ -150,7 +150,7 @@ struct Walk {
     stacked: Vec<Value>,
 }
 
-fn walk(g: &Grid, zone: usize, f: Frame, ground: &HashMap<usize, Ground>) -> Walk {
+fn walk(g: &Grid, zone: usize, f: Frame, ground: &HashMap<usize, Ground>, curved: Option<&Vec<Option<bool>>>) -> Walk {
     let (w, h) = (f.width * BLOCK, f.height * BLOCK);
     let mut rows = vec![vec![field::OUTSIDE; w]; h];
     let mut heights: Vec<Vec<Option<f32>>> = vec![vec![None; w]; h];
@@ -163,7 +163,17 @@ fn walk(g: &Grid, zone: usize, f: Frame, ground: &HashMap<usize, Ground>) -> Wal
                 continue;
             }
             let Some(t) = p.tiles.get(gy % SIDE * SIDE + gx % SIDE) else { continue };
-            let (s, sides) = t.sign();
+            let (s, sides) = match curved {
+                // The fields of the piece itself are empty where ways are curved.
+                Some(l) => match l.get(gy * g.width * SIDE + gx).copied().flatten() {
+                    Some(true) => (field::FREE, &[][..]),
+                    Some(false) => (field::BLOCKED, &[][..]),
+                    // Beside the lines there may be ordinary ground.
+                    None if !p.heights(gx % SIDE, gy % SIDE).is_empty() => t.sign(),
+                    None => continue,
+                },
+                None => t.sign(),
+            };
             *sign = s;
             barriers.extend(sides.iter().map(|s| json!({"x": x, "y": y, "side": s})));
             let levels = p.heights(gx % SIDE, gy % SIDE);
@@ -303,6 +313,7 @@ pub fn write(rom: &Rom, files: &Files, plan: &Plan, index: &Index, scripts: &mut
     // Number of a person's look -> member with the model
     let models: HashMap<u16, u16> = all(rom, p.people).iter().filter_map(|d| Some((d.u16_at(0).ok()?, d.u16_at(20).ok()?))).collect();
     let rails = rails(rom, &plan.zones, &plan.grids, p.pieces);
+    let curved: HashMap<usize, Vec<Option<bool>>> = rails.iter().filter(|(g, r)| r.covers(&plan.grids[**g])).map(|(g, r)| (*g, r.fields(&plan.grids[*g]))).collect();
     let ways: Vec<Vec<Way>> = plan.zones.iter().enumerate().map(|(z, zone)| zone.lists()[2].iter().filter_map(|e| Some(Way::parse(e, frames[z], rails.get(&zone.grid))?.0)).collect()).collect();
     let of_script = |i: usize| scripts.hidden(i);
     let hidden = hidden_items(&files.code, plan.zones.len(), index.items.len(), if files.pair == Pair::XY { Some(&of_script) } else { None });
@@ -401,7 +412,7 @@ pub fn write(rom: &Rom, files: &Files, plan: &Plan, index: &Index, scripts: &mut
             }
             v
         }).collect();
-        let ways_on = walk(grid_of, z, f, &ground);
+        let ways_on = walk(grid_of, z, f, &ground, curved.get(&zone.grid));
         let mut v = json!({
             "number": z, "inner_name": plan.inner[z], "width": f.width * BLOCK, "height": f.height * BLOCK,
             "matrix": {"number": zone.grid, "x": f.x, "y": f.y, "width": f.width, "height": f.height, "fields": BLOCK},

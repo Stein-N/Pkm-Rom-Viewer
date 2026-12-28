@@ -223,6 +223,16 @@ pub struct FieldGrid {
     pub unit: f32,
     /// Moves a position in the grid to the one in the world
     pub place: Arc<dyn Fn(Vec3) -> Vec3 + Send + Sync>,
+    /// Whether the ground at a position in the world is the one of this grid.
+    /// Grids may lie on top of each other, of which only one is to be seen.
+    pub shown: Arc<dyn Fn(Vec3) -> bool + Send + Sync>,
+}
+
+impl FieldGrid {
+    /// A grid that is a world of its own
+    pub fn alone(matrix: usize, unit: f32) -> Self {
+        Self { matrix, unit, place: Arc::new(|p| p), shown: Arc::new(|_| true) }
+    }
 }
 
 #[derive(Default)]
