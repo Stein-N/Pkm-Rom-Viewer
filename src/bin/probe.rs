@@ -798,6 +798,17 @@ fn main() -> Result<()> {
                 println!("#{i}\n{}", n3ds::source::describe(&g.get(i.parse()?), 0));
             }
         }
+        // ctr-materials <rom> <archive#member>: settings of the materials of all models in it
+        "ctr-materials" => {
+            let rom = n3ds::rom::Rom::open(Path::new(arg(1)?))?;
+            let (path, member) = arg(2)?.split_once('#').context("archive#member")?;
+            let d = n3ds::rom::Garc::parse(rom.data(rom.find(path).context("no such file")?))?.get(member.parse()?).into_owned();
+            let mut parts = Vec::new();
+            n3ds::rom::leaves(&d, &mut parts);
+            for b in parts.iter().filter_map(|p| n3ds::bch::Bch::parse(p).ok()) {
+                for i in 0..b.model_names().len() { println!("## {}\n{}", b.model_names()[i], b.explain(i)?); }
+            }
+        }
         // materials <game> <model> <out dir>: materials and textures of a model
         "materials" => {
             let lib = library::open(Path::new(arg(1)?))?;
@@ -807,6 +818,30 @@ fn main() -> Result<()> {
             for x in &m.meshes { println!("mesh {} -> {}", x.name, m.materials[x.material].name); }
             std::fs::create_dir_all(arg(3)?)?;
             for t in &m.textures { image::RgbaImage::from_raw(t.width, t.height, t.rgba.clone()).context("size")?.save(Path::new(arg(3)?).join(format!("{}.png", t.name.replace('/', "_"))))?; println!("{} {}x{} {}", t.name, t.width, t.height, t.format); }
+        }
+        // looks <game>: mean color of the texture of every material, to compare versions; the
+        // last column marks nearly black ones
+        "looks" => {
+            use rayon::prelude::*;
+            let lib = library::open(Path::new(arg(1)?))?;
+            let list: Vec<usize> = (0..lib.assets().len()).filter(|&i| lib.assets()[i].kind == Kind::Model).collect();
+            let lines: Vec<String> = list.par_iter().map(|&i| {
+                let a = &lib.assets()[i];
+                let Ok(m) = lib.load_model(i, 0).map(|m| m.model) else { return String::new() };
+                m.materials.iter().map(|x| {
+                    let Some(t) = x.texture.map(|t| &m.textures[t]) else { return format!("{}\t{}\t{}\t{}\tnone\t\n", a.group, a.name, a.path, x.name) };
+                    // Colors count by how much one sees of them.
+                    let (mut sum, mut all) = ([0.0f64; 3], 0.0f64);
+                    for p in t.rgba.as_chunks::<4>().0 {
+                        (0..3).for_each(|k| sum[k] += p[k] as f64 * p[3] as f64);
+                        all += p[3] as f64;
+                    }
+                    let mean = sum.map(|s| s / all.max(1.0));
+                    let hash = t.rgba.iter().fold(0xCBF2_9CE4_8422_2325u64, |h, b| (h ^ *b as u64).wrapping_mul(0x100_0000_01B3));
+                    format!("{}\t{}\t{}\t{}\t{:.0},{:.0},{:.0} {hash:016x}\t{}\n", a.group, a.name, a.path, x.name, mean[0], mean[1], mean[2], if all < 255.0 { "CLEAR" } else if mean.iter().all(|c| *c < 24.0) { "DARK" } else { "" })
+                }).collect()
+            }).collect();
+            lines.iter().for_each(|l| print!("{l}"));
         }
         // frames <game> <model> <out dir> <clip[*repeats]>...: 1280x720 PNGs at 60 fps
         "frames" => {

@@ -2,7 +2,7 @@
 //! animations. Geometry and textures are described by GPU command lists.
 //! The layout follows the documentation of the public domain SPICA project.
 
-use super::combiner::{Combiner, Unit, rgba};
+use super::combiner::{self, Combiner, Unit, rgba};
 use crate::bytes::Bytes;
 use crate::scene::*;
 use anyhow::{Context, Result, bail};
@@ -263,6 +263,34 @@ impl Bch {
         Ok(Some(Expressions { unit: IRIS_MASK, rest: [rest.x[2], rest.y[2]], textures }))
     }
 
+    /// Textures, constants and combiner stages of the materials of a model, for the probe tool
+    pub fn explain(&self, i: usize) -> Result<String> {
+        let m = self.entry(Kind::Model, i)?;
+        let (list, count) = (self.ptr(m + 52)?, self.d.u32_at(m + 56)?.min(1024) as usize);
+        let mut out = String::new();
+        for p in (0..count).map(|k| list + 44 * k) {
+            let params = self.ptr(p)?;
+            out += &format!("{}\n", self.string(p + 40)?);
+            for t in 0..3 {
+                let c = params + 12 + 24 * t;
+                out += &format!("  unit {t} {:?} mapping {} scale {} {}\n", self.string(p + 28 + 4 * t)?, self.d.u8_at(c + 2)?, self.d.f32_at(c + 4)?, self.d.f32_at(c + 8)?);
+            }
+            let words: Vec<String> = (0..11).map(|k| Ok(format!("{:08x}", self.d.u32_at(params + 88 + 4 * k)?))).collect::<Result<_>>()?;
+            out += &format!("  constants {}\n", words.join(" "));
+            let state = (164..240).step_by(4).map(|o| params + o).find(|&o| {
+                let at = self.d.u32_at(o).unwrap_or(0) as usize;
+                self.commands.contains(&at) && self.d.u32_at(o + 4).is_ok_and(|n| n > 0 && n < 4096)
+            });
+            let Some(o) = state else { continue };
+            out += &format!("  assigned {:08x}\n", self.d.u32_at(o - 8)?);
+            for (reg, v) in self.commands(o)?.into_iter().filter(|c| (0xC0..=0x104).contains(&c.0) || (0x1C0..0x1E0).contains(&c.0)) {
+                out += &format!("  {reg:03x}={v:08x}");
+            }
+            out.push('\n');
+        }
+        Ok(out)
+    }
+
     fn placement(&self, c: usize) -> Result<Placement> {
         Ok(Placement {
             tool: self.d.u8_at(c + 1)?,
@@ -283,6 +311,7 @@ impl Bch {
             _ => Wrap::Mirror,
         };
         let mut images: [Option<Texture>; 3] = [None, None, None];
+        let mut around = [None; 3];
         let mut placements = [Placement::default(); 3];
         let (mut uvs, mut wraps) = ([UvTransform::default(); 3], [[Wrap::Repeat; 2]; 3]);
         for i in 0..3 {
@@ -299,10 +328,13 @@ impl Bch {
             let mapped = self.d.u8_at(c + 2)? == 0;
             if mapped && !name.is_empty() {
                 images[i] = get(&name);
+            } else if !name.is_empty() {
+                around[i] = get(&name).map(|t| combiner::mean(&t));
             }
         }
         let mut m = Material { name: self.string(p + 40)?, cull: Cull::None, placements, ..Default::default() };
         let mut combiner = Combiner::default();
+        combiner.around = around;
         // The render state is a command list whose position depends on the
         // converter version, so look for the first pointer to one.
         let state = (164..240).step_by(4).map(|o| params + o).find(|&o| {
@@ -353,6 +385,10 @@ impl Bch {
             (m.unit, m.uv, m.wrap) = (i, uvs[i], wraps[i]);
             let unit = |i: usize| images[i].as_ref().map(|image| Unit { image, wrap: wraps[i], uv: uvs[i] });
             baked = combiner.bake(&[unit(0), unit(1), unit(2)], i, look.tile);
+        }
+        // Light that is added to what lies behind: black adds nothing.
+        if blends && blend >> 20 & 15 == 1 {
+            baked.iter_mut().for_each(|t| t.rgba.as_chunks_mut::<4>().0.iter_mut().for_each(glow));
         }
         if m.alpha == Alpha::Opaque {
             baked.iter_mut().for_each(|t| t.rgba.chunks_exact_mut(4).for_each(|p| p[3] = 255));
@@ -769,6 +805,17 @@ fn float24(w: [u32; 3]) -> [f32; 4] {
 }
 
 /// Texture coordinate transform of a DCC tool, adapted to V pointing down.
+/// Turns a color that is added into one that covers: its brightness becomes opacity.
+fn glow(p: &mut [u8; 4]) {
+    let most = p[0].max(p[1]).max(p[2]);
+    if most == 0 {
+        *p = [0; 4];
+        return;
+    }
+    let full = |v: u8| (v as u32 * 255 / most as u32) as u8;
+    *p = [full(p[0]), full(p[1]), full(p[2]), (p[3] as u32 * most as u32 / 255) as u8];
+}
+
 fn texture_matrix(p: &Placement) -> UvTransform {
     let (sin, cos) = p.rotation.sin_cos();
     let ([sx, sy], t) = (p.scale, p.translation);
