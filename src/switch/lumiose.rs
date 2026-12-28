@@ -69,7 +69,7 @@ pub fn sound_words(fs: &Trpfs) -> Vec<String> {
     packs.extend((0..fs.packs.len() as u32).filter(pokemon).step_by(8));
     // The larger files with models and movements have none.
     let moving = |n: &str| n.starts_with("arc/ik_charamotion") || n.starts_with("arc/ik_pokemon");
-    let limit = |p: u32| if moving(&fs.packs[p as usize].name) { 100_000 } else { 2_000_000 };
+    let limit = |p: u32| if moving(&fs.packs[p as usize].name) { 100_000 } else { usize::MAX };
     let words = packs.into_par_iter().filter_map(|p| fs.small_files(p, limit(p)).ok()).flatten_iter();
     let words = words.filter(|(_, d)| !d.starts_with(b"BNTX")).flat_map_iter(|(_, d)| events::words(&d).collect::<Vec<_>>());
     words.collect()
