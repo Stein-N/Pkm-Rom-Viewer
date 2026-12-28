@@ -1,6 +1,7 @@
 //! Asset catalog of an extracted Switch game built on the Trinity engine.
 
 use super::anim::TrinityClip;
+use super::areas::{self, Area};
 use super::model::{dir_of, join};
 use super::trpfs::Trpfs;
 use super::gallery::{self, Names};
@@ -89,6 +90,8 @@ pub struct SwitchSource {
     people: HashMap<String, Person>,
     /// Scenes of rooms by their name
     rooms: BTreeMap<String, Vec<String>>,
+    /// Areas of Legends: Z-A
+    areas: Vec<Area>,
 }
 
 /// Groups of maps seen from above and of rooms
@@ -221,9 +224,21 @@ impl SwitchSource {
             assets.push(Asset { kind: Kind::World, group: ROOMS.into(), name: name.clone(), path: format!("room/{room}") });
             assets.push(Asset { kind: Kind::Texture, group: TOP_VIEWS.into(), name, path: format!("map/{room}") });
         }
+        let areas = if fs.is_legends() { areas::list(&fs) } else { Vec::new() };
+        let places = areas::names(&fs, &areas);
+        for a in &areas {
+            let name = places.get(&a.name).map_or_else(|| a.name.clone(), |n| if a.name == areas::CITY { n.clone() } else { format!("{n} · {}", a.name) });
+            let group = if a.is_room { ROOMS } else if a.name == areas::CITY { "Overworld" } else { "Gebiete" };
+            assets.push(Asset { kind: Kind::World, group: group.into(), name: name.clone(), path: format!("area/{}", a.name) });
+            assets.push(Asset { kind: Kind::Texture, group: TOP_VIEWS.into(), name, path: format!("map/{}", a.name) });
+        }
         let people = everyone.into_iter().map(|(_, p)| (p.path.clone(), p)).collect();
         let game = romfs.parent().unwrap_or(romfs).to_owned();
-        Ok(Self { title, fs: Arc::new(fs), game, data: OnceLock::new(), assets, audio, motions, people, rooms })
+        Ok(Self { title, fs: Arc::new(fs), game, data: OnceLock::new(), assets, audio, motions, people, rooms, areas })
+    }
+
+    fn area(&self, name: &str) -> Result<&Area> {
+        self.areas.iter().find(|a| a.name == name).context("no such area")
     }
 
     /// A map from above, as large as its record says
@@ -237,6 +252,7 @@ impl SwitchSource {
         let view = topview::View { corner, size, scale, open: true };
         let mut picture = match data::places::WORLDS.iter().position(|w| w.0 == map) {
             Some(i) => topview::terrain(&world::REGIONS[i].ground(&self.fs)?, view, 0.5),
+            None if !self.areas.is_empty() => topview::draw(&self.area(map)?.load(&self.fs)?, view),
             None => topview::draw(&world::load_room(&self.fs, self.rooms.get(map).context("no such room")?)?, view),
         };
         picture.name = map.to_owned();
@@ -521,6 +537,11 @@ impl Source for SwitchSource {
             (world.name, world.map) = (a.name.clone(), Some(format!("map/{room}")));
             return Ok(world);
         }
+        if let Some(area) = a.path.strip_prefix("area/") {
+            let mut world = self.area(area)?.load(&self.fs)?;
+            (world.name, world.map) = (a.name.clone(), Some(format!("map/{area}")));
+            return Ok(world);
+        }
         let region = a.path.strip_prefix("region#").and_then(|i| world::REGIONS.get(i.parse::<usize>().ok()?));
         let mut world = region.context("not a map")?.load(&self.fs)?;
         world.name = a.name.clone();
@@ -533,6 +554,9 @@ impl Source for SwitchSource {
         let path = &self.assets.get(asset).context("asset")?.path;
         if let Some(room) = path.strip_prefix("room/") {
             return Ok(world::collision(&self.fs, self.rooms.get(room).context("no such room")?));
+        }
+        if let Some(area) = path.strip_prefix("area/") {
+            return Ok(world::collision(&self.fs, &self.area(area)?.scenes(&self.fs)));
         }
         let region = path.strip_prefix("region#").and_then(|i| world::REGIONS.get(i.parse::<usize>().ok()?)).context("not a map")?;
         Ok(world::collision(&self.fs, &region.scenes(&self.fs)?))

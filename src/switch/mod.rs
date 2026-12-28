@@ -1,3 +1,4 @@
+pub mod areas;
 pub mod anim;
 pub mod arceus;
 pub mod bntx;

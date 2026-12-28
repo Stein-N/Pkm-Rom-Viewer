@@ -296,7 +296,7 @@ fn is_black(t: &crate::scene::Texture) -> bool {
 }
 
 /// Paths of the scenes that a scene includes, as far as they exist
-fn included(fs: &Trpfs, scene: &str) -> Vec<String> {
+pub fn included(fs: &Trpfs, scene: &str) -> Vec<String> {
     fn walk<'a>(t: &Table<'a>, out: &mut Vec<&'a str>) {
         if t.str(0) == Some("SubScene") {
             out.extend(flat::root(t.vec(1).bytes()).ok().and_then(|d| d.str(0)));
@@ -317,7 +317,7 @@ const TILE: f32 = 500.0;
 
 /// Leaves out helpers that are not part of the scenery, moving lights and a
 /// copy of the sea that belongs to the inner city.
-fn wanted(model: &str) -> bool {
+pub fn wanted(model: &str) -> bool {
     !["skybox", "fade_outside", "collision", "searchlight", "laserbeam", "bridgelight", "c01water01"].iter().any(|w| model.contains(w))
 }
 
