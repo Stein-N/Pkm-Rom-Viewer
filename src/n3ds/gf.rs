@@ -686,7 +686,8 @@ fn face_forward(out: &mut Model, first: usize) {
     }).sum();
     for v in &mut out.vertices[first..] {
         let n = Vec3::from(v.normal);
-        if n.dot(faces) < 0.0 {
+        // Many walls and floors have one that points up on purpose, for even light.
+        if n.y.abs() < 0.5 && n.dot(faces.normalize_or_zero()) < -0.7 {
             v.normal = (-n).to_array();
         }
     }
@@ -705,6 +706,13 @@ mod tests {
         m.indices = vec![1, 3, 2];
         face_forward(&mut m, 1);
         assert_eq!(m.vertices[1].normal[2], -1.0);
+        // One that points up stays, even on a ceiling.
+        for (i, z) in [1, 2, 3].into_iter().zip([0.0, 0.0, 1.0]) {
+            (m.vertices[i].pos, m.vertices[i].normal) = ([m.vertices[i].pos[0], 0.0, z], [0.0, 1.0, 0.0]);
+        }
+        m.indices = vec![1, 2, 3];
+        face_forward(&mut m, 1);
+        assert_eq!(m.vertices[1].normal, [0.0, 1.0, 0.0]);
     }
 
     #[test]
