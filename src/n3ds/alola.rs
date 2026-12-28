@@ -47,6 +47,9 @@ pub struct Found {
     marks: Vec<Option<u64>>,
     textures: Vec<(String, usize)>,
     shaders: Vec<(String, usize)>,
+    /// Numbers that the developers gave Pokémon, which differ from the Pokédex, with
+    /// those in the Pokédex
+    pub numbers: Vec<(usize, usize)>,
     file: usize,
 }
 
@@ -76,6 +79,9 @@ pub fn scan(rom: &Rom, file: usize, names: &Names) -> Found {
             let Some(internal) = internal else { continue };
             let form = internal.split('_').nth(1).and_then(|n| n.parse().ok()).unwrap_or(0);
             let known = species[i].and_then(|s| Some((s, names.species.get(s.id).filter(|n| readable(n))?)));
+            if let (Some(s), Some(n)) = (species[i], internal.get(2..6).and_then(|n| n.parse().ok())) {
+                out.numbers.push((n, s.id));
+            }
             // Models of a Pokémon are in the order of its forms, with the one for females second.
             let nth = species[i].map_or(0, |s| species[..i].iter().rev().take_while(|o| **o == Some(s)).count());
             let count = species[i].map_or(0, |s| nth + species[i..].iter().take_while(|o| **o == Some(s)).count());
@@ -149,6 +155,85 @@ pub fn join(mut found: Vec<Found>, areas: Option<usize>) -> (Vec<(Asset, Place)>
         }
     }
     (assets, stock)
+}
+
+/// Names of the cries in their order, as the sequences that play them have them:
+/// "PV003", "PV003_M01" for a mega evolution, "PVNJ_801" with a number of the developers
+fn cry_labels(labels: &[String], pikachu: usize) -> Vec<String> {
+    let mut groups: Vec<String> = Vec::new();
+    let mut same = 0;
+    let mut last = usize::MAX;
+    for (i, l) in labels.iter().enumerate().filter(|(_, l)| l.starts_with("PV") && !l.starts_with("PV_") && !l.starts_with("PV025")) {
+        // Each cry has five sequences. Either only the first one has a name, or all do.
+        let goes_on = last.wrapping_add(1) == i && same % 5 != 0 && groups.last() == Some(l);
+        same = if goes_on { same + 1 } else { 1 };
+        last = i;
+        if !goes_on {
+            groups.push(l.clone());
+        }
+    }
+    // The voices of Pikachu follow another count.
+    let at = groups.iter().position(|l| l.starts_with("PV026")).unwrap_or(groups.len());
+    groups.splice(at..at, std::iter::repeat_n("PV025".to_owned(), pikachu));
+    groups
+}
+
+/// Name in the text of a sequence
+fn sequence_label(d: &[u8]) -> String {
+    let Some(at) = d.windows(4).position(|w| w == b"LABL").filter(|_| d.starts_with(b"CSEQ")) else { return String::new() };
+    let is_name = |b: &u8| b.is_ascii_alphanumeric() || *b == b'_';
+    d[at + 4..].split(|b| !is_name(b)).find(|w| w.len() > 4 && w.starts_with(b"PV")).map(|w| String::from_utf8_lossy(w).into_owned()).unwrap_or_default()
+}
+
+/// Tells which Pokémon a cry belongs to.
+pub fn name_cries(rom: &Rom, pair: super::data::Pair, numbers: &HashMap<usize, usize>, names: &Names, assets: &mut [Asset]) {
+    // All other cries follow the sequences. This was found by their length in older games.
+    let pikachu = if pair == super::data::Pair::SunMoon { 11 } else { return };
+    let mut cries: Vec<&mut Asset> = assets.iter_mut().filter(|a| a.group == "Pokémon-Rufe").collect();
+    let Some(file) = cries.first().and_then(|a| rom.find(a.path.split('#').next()?)) else { return };
+    let Ok(g) = Garc::parse(rom.data(file)) else { return };
+    let labels: Vec<String> = (0..g.members.len()).into_par_iter().map(|i| sequence_label(&g.get(i))).collect();
+    let list = cry_labels(&labels, pikachu);
+    let mut seen: HashMap<String, usize> = HashMap::new();
+    for (i, a) in cries.iter_mut().enumerate() {
+        let Some(l) = list.get(i) else {
+            a.group = "Pokémon-Rufe · Pikachu".into();
+            a.name = format!("Stimme {:02}", i + 1 - list.len());
+            continue;
+        };
+        let digits: String = l.chars().skip_while(|c| !c.is_ascii_digit()).take_while(char::is_ascii_digit).collect();
+        let Ok(n) = digits.parse::<usize>() else { continue };
+        let id = if l.starts_with("PVNJ") || l.starts_with("PVXY") { numbers.get(&n).copied() } else { Some(n) };
+        let Some((id, name)) = id.and_then(|id| Some((id, names.species.get(id).filter(|n| readable(n))?))) else { continue };
+        let end = l.split_once(&digits).map_or("", |e| e.1).trim_start_matches('_');
+        let form = end.trim_start_matches(['M', 'F']).parse::<usize>().ok();
+        let mut label = format!("{id:04} {name}");
+        if let Some(k) = form {
+            label += &format!(" · {}", names.form(id, k).unwrap_or_else(|| format!("Form {}", k + 1)));
+        }
+        let count = seen.entry(label.clone()).or_default();
+        *count += 1;
+        a.name = if *count > 1 { format!("{label} ({count})") } else { label };
+    }
+}
+
+/// Names the icons of Pokémon, which are in the order of the small pictures, and the
+/// pieces of the town map.
+pub fn name_icons(assets: &mut [Asset]) {
+    let member = |a: &Asset| a.path.split_once('#').and_then(|p| p.1.parse::<usize>().ok());
+    let small: HashMap<usize, String> = assets.iter().filter(|a| a.group == "Pokémon-Bilder (klein)").filter_map(|a| Some((member(a)?, a.name.clone()))).collect();
+    let mut count: HashMap<String, usize> = HashMap::new();
+    let single = |a: &Asset| a.kind == Kind::Texture && a.group.starts_with("Overlay · ") && a.name.starts_with("Bild ");
+    for a in assets.iter().filter(|a| single(a)) {
+        *count.entry(a.path.split('#').next().unwrap_or_default().to_owned()).or_default() += 1;
+    }
+    let icons = count.iter().find(|c| !small.is_empty() && *c.1 == small.len()).map(|c| c.0.clone());
+    // The town map is the one with more pictures than there are items.
+    for a in assets.iter_mut().filter(|a| single(a)) {
+        if icons.as_deref() == a.path.split('#').next() && let Some(n) = member(a).and_then(|m| small.get(&m)) {
+            (a.group, a.name) = ("Pokémon-Icons".into(), n.clone());
+        }
+    }
 }
 
 /// What sets the model at a place among those of a Pokémon apart, if each form has one
@@ -436,6 +521,19 @@ mod tests {
         assert_eq!(label("pokepic_003_01s_r_picfl"), ("Pokémon-Bilder (schillernd)".into(), "0003 Name 3 · Form 2".into()));
         assert_eq!(label("poke_icon_019_alola_m_001"), ("Pokémon-Bilder (klein)".into(), "0019 Name 19 · Alola-Form".into()));
         assert_eq!((label("pokepic_000").1, picture_label("fxmt_3", &n)), ("0000 Unbekannt".into(), None));
+    }
+
+    #[test]
+    fn cries_follow_their_sequences() {
+        let mut l: Vec<String> = Vec::new();
+        for (name, more) in [("PV024", 4), ("PV025", 0), ("PV025_BT", 0), ("PV026", 4), ("PV026_M01", 1)] {
+            l.push(name.into());
+            l.extend(vec![String::new(); more]);
+        }
+        l.extend(vec!["PVNJ_864".to_owned(); 10]);
+        l.push("PV_PIKA_KW_01".into());
+        assert_eq!(cry_labels(&l, 3), ["PV024", "PV025", "PV025", "PV025", "PV026", "PV026_M01", "PVNJ_864", "PVNJ_864"]);
+        assert_eq!((sequence_label(b"CSEQ..LABL\x01\x00PV009_M01\x00"), sequence_label(b"x")), ("PV009_M01".into(), String::new()));
     }
 
     #[test]

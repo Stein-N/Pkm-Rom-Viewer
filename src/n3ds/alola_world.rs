@@ -193,11 +193,32 @@ fn objects(rom: &Rom, stock: &Stock, a: &Area, place_of: (usize, usize), to_mete
     out
 }
 
-/// Corners of a world in meters, as its record has them
-pub fn extent(islands: &Islands, world: usize) -> Option<serde_json::Value> {
-    let points = islands.worlds.get(world)?.zones.iter().flat_map(|z| z.2.iter().flatten());
-    let (lo, hi) = points.fold((Vec2::MAX, Vec2::MIN), |b, p| (b.0.min(*p), b.1.max(*p)));
-    (lo.x < hi.x).then(|| serde_json::json!({"min": [lo.x * METER, 0.0, lo.y * METER], "max": [hi.x * METER, 0.0, hi.y * METER]}))
+/// Corners of a world in meters: what its zones cover, or for a single one the ground and
+/// everything on it, as its shape reaches far beyond
+pub fn extent(rom: &Rom, islands: &Islands, world: usize) -> Option<(Vec3, Vec3)> {
+    let w = islands.worlds.get(world)?;
+    let around = |l: &mut dyn Iterator<Item = Vec3>| l.fold((Vec3::MAX, Vec3::MIN), |b, p| (b.0.min(p), b.1.max(p)));
+    let ground = ground(rom, islands, world).ok()?;
+    let mut corners = ground.iter().flatten().copied();
+    let (mut lo, mut hi) = around(&mut corners);
+    if w.zones.len() > 1 {
+        let (a, b) = around(&mut w.zones.iter().flat_map(|z| z.2.iter().flatten()).map(|p| Vec3::new(p.x, 0.0, p.y) * METER));
+        ((lo.x, lo.z), (hi.x, hi.z)) = ((a.x, a.z), (b.x, b.z));
+    } else {
+        /// Kinds of things and the size of an entry
+        const LISTS: [(usize, usize); 6] = [(0, 60), (1, 120), (2, 88), (3, 60), (7, 84), (10, 64)];
+        let areas = Garc::parse(rom.data(islands.at.areas)).ok()?;
+        let d = areas.get(w.zones.first()?.1 * islands::PER_AREA + islands::THINGS);
+        let all = things(&d);
+        let spots = LISTS.iter().flat_map(|(kind, size)| all.get(*kind).into_iter().flatten().flat_map(|l| entries(l, *size))).filter_map(|e| Some(place(e)?.0 * METER));
+        let (a, b) = around(&mut spots.collect::<Vec<_>>().into_iter());
+        (lo, hi) = (lo.min(a - 1.0), hi.max(b + 1.0));
+    }
+    // Without any ground the heights are unknown.
+    if lo.y > hi.y {
+        (lo.y, hi.y) = (0.0, 0.0);
+    }
+    (lo.x < hi.x && lo.z < hi.z).then_some((lo, hi))
 }
 
 /// What one stands on, of all cells and areas of a world

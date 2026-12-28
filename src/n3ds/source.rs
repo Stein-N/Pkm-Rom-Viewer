@@ -132,11 +132,24 @@ impl N3dsSource {
         let names = Names::read(&rom, pair);
         let (sounds, models): (Vec<Found>, Vec<alola::Found>) = (0..rom.files.len()).into_par_iter().map(|i| (scan(&rom, i, Some(pair), &names), alola::scan(&rom, i, &names))).unzip();
         let islands = text_archives(pair).iter().find_map(|t| Islands::read(&rom, Some(t)).filter(|i| !i.places.is_empty()));
+        let numbers: HashMap<usize, usize> = models.iter().flat_map(|f| f.numbers.iter().copied()).collect();
         let (models, stock) = alola::join(models, islands.as_ref().map(|i| i.at.areas));
         let (mut assets, mut locs) = (Vec::new(), Vec::new());
         for (a, l) in models.into_iter().map(|(a, p)| (a, Loc::Alola(p))).chain(sounds.into_iter().flat_map(|f| f.assets)) {
             assets.push(a);
             locs.push(l);
+        }
+        alola::name_cries(&rom, pair, &numbers, &names, &mut assets);
+        alola::name_icons(&mut assets);
+        // The pictures of items: the archive that the table in the program fits
+        let program = rom.program().unwrap_or_default();
+        let archives: Vec<(usize, usize)> = (0..rom.files.len()).filter_map(|i| Some((i, Garc::parse(rom.data(i)).ok()?.members.len()))).filter(|a| (600..1100).contains(&a.1)).collect();
+        for (file, count) in archives {
+            let own = |l: &Loc| matches!(l, Loc::Picture(f, _) if *f == file);
+            if locs.iter().filter(|l| own(l)).count() == count && !assets.iter().zip(&locs).any(|(a, l)| own(l) && a.group == "Pokémon-Icons") {
+                let path = rom.files[file].path.clone();
+                name_items_in(&program, (file, &path, count), &names.items, &mut assets, &mut locs);
+            }
         }
         for e in islands.iter().flat_map(alola_world::entries_of) {
             assets.push(Asset { kind: Kind::World, group: e.group.into(), name: e.name, path: format!("world/{}", e.world) });
@@ -455,7 +468,12 @@ fn name_items(rom: &Rom, xy: bool, names: &[String], assets: &mut Vec<Asset>, lo
     let Some(file) = rom.find(path) else { return };
     let count = Garc::parse(rom.data(file)).map_or(0, |g| g.members.len());
     let Ok(program) = rom.program() else { return };
-    let Some(items) = gallery::items(&program, names, count).filter(|_| !names.is_empty()) else { return };
+    name_items_in(&program, (file, path, count), names, assets, locs);
+}
+
+/// The same for an archive with as many pictures as given
+fn name_items_in(program: &[u8], (file, path, count): (usize, &str, usize), names: &[String], assets: &mut Vec<Asset>, locs: &mut Vec<Loc>) {
+    let Some(items) = gallery::items(program, names, count).filter(|_| !names.is_empty()) else { return };
     let old = |l: &Loc| matches!(l, Loc::Picture(f, _) if *f == file);
     let mut keep = locs.iter().map(|l| !old(l)).collect::<Vec<_>>().into_iter();
     assets.retain(|_| keep.next().unwrap_or(true));
@@ -703,7 +721,8 @@ impl Source for N3dsSource {
             Loc::TopView(zone) => Ok(vec![self.top_view(zone)?]),
             Loc::IslandView(world) => {
                 let i = self.islands.as_ref().context("maps")?;
-                let bounds = alola_world::extent(i, world).context("size of the map")?;
+                let (lo, hi) = alola_world::extent(&self.rom, i, world).context("size of the map")?;
+                let bounds = serde_json::json!({"min": lo.to_array(), "max": hi.to_array()});
                 let mut picture = topview::of_world(&alola_world::load(&self.rom, &self.stock, i, world)?, &bounds)?;
                 picture.name = self.assets[asset].path.trim_start_matches("map/").to_owned();
                 Ok(vec![picture])

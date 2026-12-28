@@ -141,7 +141,9 @@ pub(in crate::n3ds) fn read_alola(rom: &Arc<Rom>, assets: &[Asset], islands: &is
     let paths: HashSet<&str> = assets.iter().map(|a| a.path.as_str()).collect();
     let mut texts = Texts::read(rom.clone());
     let few = small(rom, 2, 12);
-    let index = tables::read(&files, &few, &texts, &mut out);
+    // The lists of the Pokédexes are larger than other small tables.
+    let lists: Vec<Members> = (0..rom.files.len()).filter(|i| Garc::parse(rom.data(*i)).is_ok_and(|g| g.members.len() == 2 && g.members.iter().all(|m| m.1 < 0x20000))).map(|i| members(rom, i)).collect();
+    let index = tables::read(&files, &lists, &texts, &mut out);
     let lines = small(rom, files.trainers.len(), 4000);
     let ids = trainers::read(&files, &lines, &mut texts, &index, &mut out);
     trainers::guests(&files, &small(rom, 40, 400), &small(rom, 999, 999), &texts, &mut out);
@@ -155,17 +157,16 @@ pub(in crate::n3ds) fn read_alola(rom: &Arc<Rom>, assets: &[Asset], islands: &is
         all.push(Source { name, title, data, texts: (STORY, islands.zones[z].texts), first: None, number: None });
     }
     all.extend(shared(rom, &files));
-    let mut scripts = Scripts::new(true, all, files.ranges.clone(), ids, Vec::new());
+    let archive = rom.files.iter().position(|f| f.path.ends_with(".bcsar"));
+    let known = archive.and_then(|a| sound::songs(rom.data(a)).ok()).unwrap_or_default();
+    let folder = archive.map_or("", |a| rom.files[a].path.rsplit_once('/').map_or("", |f| f.0));
+    let songs: Vec<Option<String>> = known.iter().map(|s| s.1.as_ref().map(|f| format!("{folder}/{f}")).filter(|p| paths.contains(p.as_str()))).collect();
+    // The upper half of a number says that it is a stream.
+    let song = |n: u32| json!(songs.get((n & 0xFFFF) as usize).cloned().flatten());
+    let mut scripts = Scripts::new(true, all, files.ranges.clone(), ids, songs.clone());
     if !scripts.has_ranges() {
         out.notes.push("Die Nummern der gemeinsamen Skripte wurden nicht gefunden.".into());
     }
-    let archive = rom.files.iter().position(|f| f.path.ends_with(".bcsar"));
-    let known = archive.and_then(|a| sound::songs(rom.data(a)).ok()).unwrap_or_default();
-    let song = |n: u32| {
-        // The upper half says that it is a stream.
-        let file = known.get((n & 0xFFFF) as usize).and_then(|s| s.1.as_ref()).and_then(|f| rom.files.iter().map(|r| r.path.as_str()).find(|p| p.ends_with(f.as_str())));
-        json!(file.filter(|p| paths.contains(p)))
-    };
     // People are the archive with the most of them.
     let mut count: HashMap<&str, usize> = HashMap::new();
     for a in assets.iter().filter(|a| a.group == "Charaktere") {

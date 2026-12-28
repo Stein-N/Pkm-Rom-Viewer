@@ -162,6 +162,11 @@ impl Texts {
         self.lists[SYSTEM].iter().position(|l| fits(l))
     }
 
+    /// The same among what people say
+    pub fn find_story(&self, fits: impl Fn(&[String]) -> bool) -> Option<usize> {
+        self.lists[STORY].iter().position(|l| fits(l))
+    }
+
     /// The list with one of these words at a place
     pub fn list(&self, at: usize, least: usize, words: &[&str]) -> Option<usize> {
         self.find(|l| l.len() >= least && l.get(at).is_some_and(|w| words.contains(&w.as_str())))

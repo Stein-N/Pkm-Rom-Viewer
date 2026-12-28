@@ -5,8 +5,8 @@ use super::files::{Files, Members, find_in};
 use super::islands::{self, Islands, entries, things};
 use super::scripts::Scripts;
 use super::tables::{Index, item_id, move_id, pokemon_id};
-use super::texts::{SYSTEM, Texts};
-use super::super::alola_world::{METER, ground};
+use super::texts::{STORY, SYSTEM, Texts};
+use super::super::alola_world::{METER, extent, ground};
 use super::super::rom::{Garc, Rom, package};
 use crate::bytes::Bytes;
 use crate::cast::readable;
@@ -319,7 +319,7 @@ pub fn write(c: &Context, scripts: &mut Scripts, texts: &mut Texts, out: &mut Da
         }
         let shapes = c.islands.worlds[zone.world].zones.iter().find(|s| s.0 == z).map(|s| s.2.as_slice()).unwrap_or(&[]);
         let (lo, hi) = shapes.iter().flatten().fold((glam::Vec2::MAX, glam::Vec2::MIN), |b, p| (b.0.min(*p), b.1.max(*p)));
-        if lo.x < hi.x {
+        if lo.x < hi.x && base != id {
             let heights = heights(&v).unwrap_or((zone.spot.y * METER, zone.spot.y * METER));
             v["bounds"] = json!({"min": point(Vec3::new(lo.x * METER, heights.0, lo.y * METER)), "max": point(Vec3::new(hi.x * METER, heights.1, hi.y * METER))});
         }
@@ -365,7 +365,7 @@ pub fn write(c: &Context, scripts: &mut Scripts, texts: &mut Texts, out: &mut Da
             v["picture"] = json!(id);
         }
         cover(c, w, &mut v);
-        out.add("maps", id, c.islands.title(w), v);
+        out.add("maps", id, format!("{} · Gesamt", c.islands.title(w)), v);
     }
 }
 
@@ -381,11 +381,8 @@ fn cover(c: &Context, world: usize, v: &mut Value) {
     let list = ground(c.rom, c.islands, world).unwrap_or_default();
     let corners = || list.iter().flatten().copied().filter(|p| p.is_finite());
     let (lo, hi) = corners().fold((Vec3::MAX, Vec3::MIN), |b, p| (b.0.min(p), b.1.max(p)));
-    let shapes = c.islands.worlds[world].zones.iter().flat_map(|z| z.2.iter().flatten()).map(|p| *p * METER);
-    let (from, to) = shapes.fold((glam::Vec2::MAX, glam::Vec2::MIN), |b, p| (b.0.min(p), b.1.max(p)));
-    if from.x < to.x {
-        let (low, high) = if lo.x < hi.x { (lo.y, hi.y) } else { heights(v).unwrap_or((0.0, 0.0)) };
-        v["bounds"] = json!({"min": point(Vec3::new(from.x, low, from.y)), "max": point(Vec3::new(to.x, high, to.y))});
+    if let Some((from, to)) = extent(c.rom, c.islands, world) {
+        v["bounds"] = json!({"min": point(from), "max": point(to)});
     }
     if lo.x < hi.x {
         v["collision"] = json!([{"kind": "floor", "triangles": list.len(), "bounds": {"min": point(lo), "max": point(hi)}}]);
@@ -456,9 +453,10 @@ pub fn gifts(small: &[Members], texts: &Texts, index: &Index, out: &mut Dataset)
     let lines: Vec<usize> = trades.iter().flat_map(|e| [word(e, 2) as usize, word(e, 24) as usize]).collect();
     let last = lines.iter().max().copied().unwrap_or(0);
     let name = |l: &[String], n: usize| l.get(n).is_some_and(|t| readable(t) && t.chars().count() <= 12);
-    let file = texts.find(|l| l.len() == last + 1 && lines.iter().all(|n| name(l, *n)));
+    // They stand among what people say. No other file starts with that many names.
+    let file = texts.find_story(|l| l.len() > last && lines.iter().all(|n| name(l, *n)));
     for (i, e) in trades.iter().enumerate() {
-        let line = |n: u16| file.and_then(|f| texts.get((SYSTEM, f, n as usize))).map_or(Value::Null, |t| json!(t));
+        let line = |n: u16| file.and_then(|f| texts.get((STORY, f, n as usize))).map_or(Value::Null, |t| json!(t));
         let mut m = base("trade", e[4], e[5]);
         values(&e[6..12], &mut m);
         m.insert("nickname".into(), line(word(e, 2)));

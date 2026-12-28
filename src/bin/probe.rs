@@ -1876,6 +1876,18 @@ fn main() -> Result<()> {
             println!();
         }
         // wav <game> <name part> <out>
+        // envelopes <game> <part of names>: length and loudness over time of sounds, to find the
+        // same ones in another game
+        "envelopes" => {
+            use rayon::prelude::*;
+            let lib = library::open(Path::new(arg(1)?))?;
+            let list: Vec<usize> = (0..lib.assets().len()).filter(|&i| { let a = &lib.assets()[i]; a.kind == Kind::Sound && format!("{}|{}", a.group, a.name).contains(&args[2]) }).collect();
+            let lines: Vec<String> = list.par_iter().filter_map(|&i| {
+                let s = lib.load_sound(i).ok()?;
+                Some(format!("{}\t{:.3}\t{}", lib.assets()[i].name, s.duration(), s.peaks(24).iter().map(|p| format!("{p:.2}")).collect::<Vec<_>>().join(" ")))
+            }).collect();
+            lines.iter().for_each(|l| println!("{l}"));
+        }
         "wav" => {
             let lib = library::open(Path::new(arg(1)?))?;
             let i = lib.assets().iter().position(|a| a.kind == Kind::Sound && a.name.contains(arg(2).unwrap())).context("no such sound")?;
