@@ -310,7 +310,12 @@ impl Rails {
                 }
             }
         }
-        out
+        // Lines are wider than their streets. What is blocked counts only beside a free field.
+        let near = |i: usize| {
+            let (x, y) = (i % width, i / width);
+            (y.saturating_sub(2)..(y + 3).min(height)).any(|b| (x.saturating_sub(2)..(x + 3).min(width)).any(|a| out[b * width + a] == Some(true)))
+        };
+        (0..out.len()).map(|i| out[i].filter(|free| *free || near(i))).collect()
     }
 
     pub fn is_empty(&self) -> bool {

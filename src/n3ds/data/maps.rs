@@ -163,20 +163,21 @@ fn walk(g: &Grid, zone: usize, f: Frame, ground: &HashMap<usize, Ground>, curved
                 continue;
             }
             let Some(t) = p.tiles.get(gy % SIDE * SIDE + gx % SIDE) else { continue };
+            let levels = p.heights(gx % SIDE, gy % SIDE);
             let (s, sides) = match curved {
                 // The fields of the piece itself are empty where ways are curved.
                 Some(l) => match l.get(gy * g.width * SIDE + gx).copied().flatten() {
                     Some(true) => (field::FREE, &[][..]),
                     Some(false) => (field::BLOCKED, &[][..]),
-                    // Beside the lines there may be ordinary ground.
-                    None if !p.heights(gx % SIDE, gy % SIDE).is_empty() => t.sign(),
+                    // Beside the lines there may be ordinary ground. Its blocked fields go on
+                    // where nothing is to be seen.
+                    None if !levels.is_empty() && t.sign().0 != field::BLOCKED => t.sign(),
                     None => continue,
                 },
                 None => t.sign(),
             };
             *sign = s;
             barriers.extend(sides.iter().map(|s| json!({"x": x, "y": y, "side": s})));
-            let levels = p.heights(gx % SIDE, gy % SIDE);
             heights[y][x] = levels.first().copied();
             if levels.len() > 1 && s != field::BLOCKED {
                 stacked.push(json!({"x": x, "y": y, "heights": levels.iter().map(|l| tidy(*l)).collect::<Vec<_>>()}));
