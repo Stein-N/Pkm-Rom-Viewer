@@ -372,7 +372,7 @@ pub fn evolution(method: i64, parameter: i64, index: &Index) -> Value {
 }
 
 /// Values that a move changes, by their number
-pub(super) const CHANGED: [&str; 9] = ["", "attack", "defense", "special_attack", "special_defense", "speed", "accuracy", "evasion", "all"];
+pub(super) const CHANGED: [&str; 10] = ["", "attack", "defense", "special_attack", "special_defense", "speed", "accuracy", "evasion", "critical_stage", "all"];
 
 pub(super) const TARGETS: [&str; 14] = [
     "selected", "user_or_ally", "ally", "selected_foe", "foes_and_ally", "both_foes", "user_team", "user", "all", "random",
@@ -508,6 +508,7 @@ mod tests {
 
     #[test]
     fn stat_changes_are_triples() {
+        assert_eq!(stat_changes([9, 1, 10, 8, 1, 0, 0, 0, 0]), [json!({"stat": "all", "stages": 1, "chance": 10}), json!({"stat": "critical_stage", "stages": 1, "chance": 100})]);
         assert_eq!(stat_changes([1, 2, 0, 5, 255, 30, 0, 0, 0]), [json!({"stat": "attack", "stages": 2, "chance": 100}), json!({"stat": "speed", "stages": -1, "chance": 30})]);
     }
 

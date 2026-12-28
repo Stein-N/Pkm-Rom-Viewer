@@ -105,7 +105,7 @@ const VALUES: &[(&str, &str)] = &[
     ("bullet", "Kugel oder Bombe"), ("calm_nature", "ruhiges Wesen"), ("cave", "Höhle"), ("cave_water", "Wasser in Höhlen"), ("charge", "lädt auf"),
     ("chosen", "zuvor gewählt"), ("city", "Großstadt"), ("clear", "klar"), ("cloudy", "bewölkt"), ("coin", "Münze"), ("coin_chest", "Truhe"),
     ("collected_coins", "gesammelte Münzen"), ("common", "häufig"), ("contact", "Berührung"), ("counter", "Theke"),
-    ("critical_hits_in_a_battle", "Volltreffer in einem Kampf"), ("crystals", "Kristalle"), ("cut", "Schnitt"), ("cut_tree", "Baum (Zerschneider)"),
+    ("critical_hits_in_a_battle", "Volltreffer in einem Kampf"), ("critical_stage", "Volltreffer-Stufe"), ("crystals", "Kristalle"), ("cut", "Schnitt"), ("cut_tree", "Baum (Zerschneider)"),
     ("daily_grass", "Gras (täglich wechselnd)"), ("dance", "Tanz"), ("dark", "dunkel"), ("dark_grass", "dunkles Gras"), ("day", "Tag"),
     ("deep_fog", "dichter Nebel"), ("deep_sand", "tiefer Sand"), ("deep_snow", "tiefer Schnee"), ("default", "üblich"),
     ("defeated_leaders", "besiegte Anführer"), ("defense", "Verteidigung"), ("defrost", "taut auf"), ("depends", "je nach Attacke"),
