@@ -27,8 +27,7 @@ pub struct Zone {
     pub parent: usize,
     /// Number of its name
     pub name: usize,
-    /// Where one arrives by flying, in world units
-    pub spot: [f32; 3],
+
     /// Several settings, the lowest five bits are the weather
     pub settings: u16,
     pub objects: Vec<u8>,
@@ -41,7 +40,7 @@ impl Zone {
         let (_, parts) = package(d).filter(|p| p.0 == "ZO")?;
         let head = parts.first()?;
         let word = |i: usize| head.u16_at(2 * i).map(usize::from).ok();
-        let signed = |i: usize| head.i16_at(2 * i).map(f32::from).ok();
+
         Some(Self {
             area: word(1)?,
             grid: word(2)?,
@@ -50,7 +49,7 @@ impl Zone {
             parent: word(13)?,
             name: word(14)? & 0x1FF,
             settings: head.u16_at(30).ok()?,
-            spot: [signed(22)?, signed(23)?, signed(24)?],
+
             objects: parts.get(1)?.to_vec(),
             script: parts.get(2)?.to_vec(),
             wild: parts.get(3).map(|p| p.to_vec()).unwrap_or_default(),
