@@ -1,6 +1,7 @@
 pub mod bch;
 pub mod clim;
 pub mod combiner;
+pub mod data;
 pub mod gallery;
 pub mod motion;
 pub mod names;

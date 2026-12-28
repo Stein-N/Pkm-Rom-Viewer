@@ -4,10 +4,11 @@ use super::bch::{Bch, Kind as Table};
 use super::rom::{Garc, Rom, leaves, package};
 use super::world::Atlas;
 use super::names::Names;
-use super::{clim, gallery, motion, sound};
+use super::{clim, data, gallery, motion, sound};
 use crate::audio::Sound;
 use crate::bytes::Bytes;
 use crate::cast::{Cast, readable};
+use crate::gamedata::Dataset;
 use crate::library::{Asset, Kind, LoadedModel, Source};
 use crate::scene::{Clip, Model, NamedClip, Pose, Texture};
 use crate::{sorting, text};
@@ -16,7 +17,7 @@ use anyhow::{Context, Result, bail};
 use rayon::prelude::*;
 use std::collections::HashMap;
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 #[derive(Clone, Debug)]
 enum Loc {
@@ -37,12 +38,13 @@ enum Loc {
 }
 
 pub struct N3dsSource {
-    rom: Rom,
+    rom: Arc<Rom>,
     assets: Vec<Asset>,
     locs: Vec<Loc>,
     /// Texture name -> file, member and BCH holding it
     textures: HashMap<String, Vec<(usize, usize, usize)>>,
     atlas: Option<Atlas>,
+    data: OnceLock<Arc<Dataset>>,
 }
 
 const CHARACTERS: &str = "a/0/2/1";
@@ -60,7 +62,7 @@ struct Found {
 
 impl N3dsSource {
     pub fn open(path: &Path) -> Result<Self> {
-        let rom = Rom::open(path)?;
+        let rom = Arc::new(Rom::open(path)?);
         let oras = ["ECRA", "ECLA"].iter().any(|c| rom.code.ends_with(c));
         let mut names = if oras { Names::read(&rom) } else { Names::default() };
         let cast = if oras { trainers(&rom, &mut names) } else { Cast::default() };
@@ -88,7 +90,7 @@ impl N3dsSource {
             assets.push(Asset { kind: Kind::World, group: e.group.into(), name: e.name, path });
             locs.push(Loc::World(e.grid));
         }
-        Ok(Self { rom, assets, locs, textures, atlas })
+        Ok(Self { rom, assets, locs, textures, atlas, data: OnceLock::new() })
     }
 
     fn member<T>(&self, file: usize, member: usize, f: impl FnOnce(&[&[u8]]) -> Result<T>) -> Result<T> {
@@ -524,6 +526,12 @@ impl Source for N3dsSource {
     }
     fn assets(&self) -> &[Asset] {
         &self.assets
+    }
+    fn has_data(&self) -> bool {
+        data::known(&self.rom)
+    }
+    fn data(&self) -> Option<Arc<Dataset>> {
+        self.has_data().then(|| self.data.get_or_init(|| Arc::new(data::read(&self.rom))).clone())
     }
 
     fn load_model(&self, asset: usize, variant: usize) -> Result<LoadedModel> {
