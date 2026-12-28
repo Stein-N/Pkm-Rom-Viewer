@@ -1,4 +1,0 @@
-// node soft.js <glb...>: opaque materials whose vertices are see-through
-const fs=require('fs');for(const f of process.argv.slice(2)){const d=fs.readFileSync(f),n=d.readUInt32LE(12),j=JSON.parse(d.toString('utf8',20,20+n)),bin=28+n,bad=[];
-for(const m of j.meshes||[])for(const p of m.primitives){const mat=j.materials[p.material],a=p.attributes.COLOR_0;if(a===undefined||(mat.alphaMode||'OPAQUE')!=='OPAQUE')continue;const x=j.accessors[a];if(x.type!=='VEC4')continue;const b=j.bufferViews[x.bufferView],sz={5126:4,5121:1,5123:2}[x.componentType],st=b.byteStride||4*sz,o=bin+(b.byteOffset||0)+(x.byteOffset||0);let lo=9;for(let k=0;k<x.count;k++){const q=o+k*st+3*sz;lo=Math.min(lo,sz===4?d.readFloatLE(q):sz===2?d.readUInt16LE(q)/65535:d[q]/255)}if(lo<.98)bad.push(mat.name+' '+lo.toFixed(2))}
-if(bad.length)console.log(f.split(/[\\/]/).pop()+': '+bad.join(', '))}
