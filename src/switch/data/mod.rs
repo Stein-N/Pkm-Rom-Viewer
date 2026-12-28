@@ -1,4 +1,98 @@
 //! Values, maps, texts and scripts of the games for the Switch.
 
+pub mod paldea;
 pub mod tables;
 pub mod texts;
+
+use super::program;
+use super::schema::Sheets;
+use super::trpfs::Trpfs;
+use crate::gamedata::Dataset;
+use crate::library::{Asset, Kind};
+use paldea::Paldea;
+use std::collections::HashMap;
+use std::path::Path;
+use std::sync::Arc;
+use tables::Index;
+use texts::{Packed, Texts};
+
+/// Whether `read` knows the game
+pub fn known(fs: &Trpfs) -> bool {
+    !fs.is_legends() && fs.contains("avalon/data/personal_array.bin")
+}
+
+/// Pictures of the viewer by what they show
+struct Pictures {
+    /// Icons of Pokémon by number and name of the form
+    icons: HashMap<usize, Vec<(String, String)>>,
+    items: HashMap<usize, String>,
+}
+
+impl Pictures {
+    fn read(assets: &[Asset]) -> Self {
+        let mut out = Self { icons: HashMap::new(), items: HashMap::new() };
+        for a in assets.iter().filter(|a| a.kind == Kind::Texture) {
+            let Some((number, name)) = a.name.split_once(' ').and_then(|(n, r)| Some((n.parse::<usize>().ok()?, r))) else { continue };
+            match a.group.as_str() {
+                "Pokémon-Icons" => out.icons.entry(number).or_default().push((name.split_once(" · ").map_or("", |n| n.1).to_owned(), a.path.clone())),
+                "Items" => _ = out.items.entry(number).or_insert_with(|| a.path.clone()),
+                _ => {}
+            }
+        }
+        out
+    }
+
+    /// The icon of a form by its name, and the first one for the usual form
+    fn icon(&self, number: usize, form: usize, name: Option<&str>) -> Option<String> {
+        let list = self.icons.get(&number)?;
+        let own = |n: &str| list.iter().find(|i| i.0 == n).map(|i| i.1.clone());
+        match form {
+            0 => own("").or_else(|| own(name?)).or_else(|| Some(list.first()?.1.clone())),
+            f => name.and_then(own).or_else(|| own(&format!("Form {f}"))),
+        }
+    }
+}
+
+/// 0 for Scarlet, 1 for Violet, by the number of the title in the program
+fn edition(game: &Path) -> usize {
+    const VIOLET: u64 = 0x0100_8F60_08C5_E000;
+    let has = |d: Vec<u8>| d.windows(8).any(|w| w == VIOLET.to_le_bytes());
+    std::fs::read(game.join("exefs/main.npdm")).is_ok_and(has).into()
+}
+
+/// Reads everything about Scarlet or Violet. `game` holds `exefs` and `romfs`.
+pub fn read(fs: &Arc<Trpfs>, game: &Path, assets: &[Asset]) -> Dataset {
+    let mut out = Dataset::default();
+    let mut texts = Texts::read(Arc::new(Packed(fs.clone())));
+    // What Pokémon do on their own takes up most of the space.
+    let sheets = Sheets::find(fs, |n| n.starts_with("arc/worlddata") && !n.contains("datapokemonpartner") && !n.contains("_species_") && !n.contains("_contact_data"));
+    let (Ok(personal), Ok(moves)) = (fs.read("avalon/data/personal_array.bin"), fs.read("avalon/data/waza_array.bin")) else {
+        out.notes.push("Die Werte der Pokémon wurden nicht gefunden.".into());
+        return out;
+    };
+    let mut index = Index::read(&personal, tables::SCARLET);
+    Paldea::links(fs, &sheets, &mut index);
+    let edition = edition(game);
+    let p = Paldea { fs, sheets: &sheets, index: &index, edition };
+    let pictures = Pictures::read(assets);
+
+    tables::types(&texts, program::chart_of(game).as_ref(), &mut out);
+    tables::moves(&moves, tables::SCARLET, &texts, |_, _| {}, &mut out);
+    tables::abilities(&texts, &mut out);
+    tables::natures(&texts, &mut out);
+    let icon = |species: usize, form: usize| {
+        let number = index.number(species);
+        pictures.icon(number, form, texts.name(&format!("ZKN_FORM_{number:03}_{form:03}")))
+    };
+    tables::pokemon(&personal, tables::SCARLET, &index, &texts, Some(edition), &icon, &mut out);
+    p.items(&texts, &|i| pictures.items.get(&i).cloned(), &mut out);
+    p.trainers(&mut texts, &mut out);
+    let areas = paldea::areas(&p, &texts);
+    p.wild(&areas, &mut out);
+    p.raids(&mut out);
+    p.rewards(&mut out);
+    p.shops(&texts, &mut out);
+    p.gifts(&texts, &mut out);
+    texts.finish(|_| None, &mut out);
+    out
+}

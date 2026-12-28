@@ -5,9 +5,10 @@ use super::model::{dir_of, join};
 use super::trpfs::Trpfs;
 use super::gallery::{self, Names};
 use super::people::{self, Person};
-use super::{bntx, events, flat, lumiose, model, sarc, world, wwise};
+use super::{bntx, data, events, flat, lumiose, model, sarc, world, wwise};
 use crate::audio::Sound;
 use crate::cast::{Cast, readable};
+use crate::gamedata::Dataset;
 use crate::library::{Asset, Kind, LoadedModel, Source};
 use crate::scene::*;
 use crate::{sorting, text};
@@ -16,7 +17,7 @@ use anyhow::{Context, Result};
 use rayon::prelude::*;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 /// Animations of the player by name prefix, in portions that stay manageable.
 const PLAYER_MOTIONS: [(&str, &str); 4] =
@@ -75,7 +76,10 @@ fn player_part(part: &str) -> String {
 
 pub struct SwitchSource {
     title: String,
-    fs: Trpfs,
+    fs: Arc<Trpfs>,
+    /// Holds `exefs` and `romfs`
+    game: PathBuf,
+    data: OnceLock<Arc<Dataset>>,
     assets: Vec<Asset>,
     audio: wwise::Banks,
     /// Paths of pack namesakes below `chara/motion_*` and `chara/demo_*`, by
@@ -200,14 +204,15 @@ impl SwitchSource {
             assets.push(Asset { kind: Kind::World, group: "Overworld".into(), name: r.name.into(), path: format!("region#{i}") });
         }
         let people = everyone.into_iter().map(|(_, p)| (p.path.clone(), p)).collect();
-        Ok(Self { title, fs, assets, audio, motions, people })
+        let game = romfs.parent().unwrap_or(romfs).to_owned();
+        Ok(Self { title, fs: Arc::new(fs), game, data: OnceLock::new(), assets, audio, motions, people })
     }
 
     /// The complete player with the animations of one of `PLAYER_MOTIONS`.
     fn load_player(&self, motions: usize, look: usize) -> Result<LoadedModel> {
         let (_, prefix) = PLAYER_MOTIONS.get(motions).context("motions")?;
         let (_, parts) = PLAYER_LOOKS.get(look).unwrap_or(&PLAYER_LOOKS[0]);
-        let loaded: Result<Vec<Model>> = parts.par_iter().map(|p| model::load(&self.fs, &player_part(p), None)).collect();
+        let loaded: Result<Vec<Model>> = parts.par_iter().map(|p| model::load(&*self.fs, &player_part(p), None)).collect();
         let mut model = model::join_parts("Spielfigur", loaded?);
         model.meshes.retain(|m| m.name != PLAYER_SPARE);
 
@@ -428,15 +433,15 @@ impl Source for SwitchSource {
             return self.load_player(motions.parse()?, variant);
         }
         if let Some(person) = self.people.get(path) {
-            return people::load(&self.fs, person, variant, &|table| self.motions_with(table), "");
+            return people::load(&*self.fs, person, variant, &|table| self.motions_with(table), "");
         }
         if let Some(garment) = self.fs.is_legends().then(|| lumiose::garment(&self.fs, path)).flatten() {
-            return people::load(&self.fs, &garment, variant, &|_| Vec::new(), "");
+            return people::load(&*self.fs, &garment, variant, &|_| Vec::new(), "");
         }
         let stem = path.trim_end_matches(".trmdl");
         let rare = format!("{stem}_rare.trmtr");
         let shiny = self.fs.contains(&rare);
-        let model = model::load(&self.fs, path, (shiny && variant == 1).then_some(rare.as_str()))?;
+        let model = model::load(&*self.fs, path, (shiny && variant == 1).then_some(rare.as_str()))?;
         let paths: Vec<(String, String)> = self.clip_paths(path).into_iter().collect();
         let prefix = format!("{}_", &stem[dir_of(stem).len()..]);
         let clips = paths
@@ -460,6 +465,15 @@ impl Source for SwitchSource {
         let path = &self.assets.get(asset).context("asset")?.path;
         let data = self.fs.read(path)?;
         if path.ends_with(".arc") { sarc::pictures(&data) } else { bntx::load_visible(&data) }
+    }
+
+    fn has_data(&self) -> bool {
+        data::known(&self.fs)
+    }
+
+    fn data(&self) -> Option<Arc<Dataset>> {
+        let read = || Arc::new(data::read(&self.fs, &self.game, &self.assets));
+        self.has_data().then(|| self.data.get_or_init(read).clone())
     }
 
     fn load_world(&self, asset: usize, _variant: usize) -> Result<World> {
