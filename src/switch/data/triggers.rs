@@ -215,7 +215,13 @@ impl Triggers {
                         (kind, _) => json!({"kind": kind, "arguments": given, "unknown": "meaning"}),
                     }
                 }).collect();
-                let kind = title.trim_start_matches("msg_").split("quest").next().unwrap_or_default();
+                let kind = match title.trim_start_matches("msg_").split("quest").next().unwrap_or_default() {
+                    "main" => "main_quest",
+                    "sub" => "side_quest",
+                    // Tasks of a researcher
+                    "mj" => "research",
+                    other => other,
+                };
                 let name = texts.name(title).unwrap_or(title).to_owned();
                 out.add("quests", id, name, json!({"kind": kind, "condition": conditions(q.vec(11).tables()), "steps": steps, "prizes": rewards}));
             }

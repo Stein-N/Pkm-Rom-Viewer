@@ -694,8 +694,8 @@ Woher die Daten kommen:
 | Skripte | `script/lua/bin/release/` (Lua 5.4, Namen als Prüfsumme) | `bin/haxe/release/` (Lua 5.3, Namen im Klartext) |
 | Gelände | nur Modelle, kein Höhenraster | Höhenraster und Pflanzen in `bin/archive/field/terrain/` |
 
-- Neue Tabelle `quests`: Aufgaben mit `steps` (Beschreibung, Ziel, Orte) und `prizes`. `kind` ist `main`,
-  `sub` oder in Z-A auch `dlc` und `mj`.
+- Neue Tabelle `quests`: Aufgaben mit `steps` (Beschreibung, Ziel, Orte) und `prizes`. `kind` ist `main_quest`,
+  `side_quest` oder in Z-A auch `dlc` und `research` (Magnolias Forschung). In Arceus steht der Auftraggeber in `client`.
 - Attacken haben in Z-A `cooldown_seconds`, `range_m` (kleinste und größte Reichweite), `effect_seconds` und
   `mega_power`, in Arceus `strong_style` und `agile_style`. Dort sagt `mastered_at` bei `level_moves`, ab
   welchem Level das Pokémon die Attacke gemeistert hat.

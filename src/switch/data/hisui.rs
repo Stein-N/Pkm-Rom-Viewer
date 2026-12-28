@@ -607,14 +607,14 @@ fn triggers(r: &Reader, scripts: &mut Scripts, users: &mut HashMap<String, Users
 }
 
 fn quests(r: &Reader, texts: &mut Texts, out: &mut Dataset) {
-    for (file, kind) in [("main", "main"), ("sub", "sub")] {
+    for (file, kind) in [("main", "main_quest"), ("sub", "side_quest")] {
         let path = r.tree.files("bin/event").into_iter().find(|p| p.ends_with(&format!("/quest_list_{file}.bin")));
         let d = path.map(|p| r.file(&p)).unwrap_or_default();
         for t in rows(&d) {
-            let id = format!("quest/{kind}.{}", short(&t, 2));
+            let id = format!("quest/{file}.{}", short(&t, 2));
             let mut text = |h: u64| texts.by_hash(h).map_or(Value::Null, |p| texts.used(p, &id, "quest"));
             text(hash(&t, 4));
-            let about = text(hash(&t, 5));
+            text(hash(&t, 5));
             let steps: Vec<Value> = t.vec(9).tables().zip(t.vec(8).bytes().as_chunks::<4>().0).map(|(s, n)| json!({"progress": u32::from_le_bytes(*n), "goal_text": text(hash(&s, 0))})).collect();
             let rewards: Vec<Value> = t.vec(6).tables().filter(|a| hash(a, 0) != NOTHING).map(|a| {
                 let given: Vec<&str> = a.vec(1).strs().collect();
@@ -625,7 +625,8 @@ fn quests(r: &Reader, texts: &mut Texts, out: &mut Dataset) {
                 }
             }).collect();
             let name = texts.by_hash(hash(&t, 4)).map(|p| texts.get(p)).filter(|n| readable(n)).map_or_else(|| id.clone(), str::to_owned);
-            out.add("quests", id, name, json!({"kind": kind, "description_text": about, "condition": r.words.conditions(t.vec(7).tables()), "steps": steps, "prizes": rewards}));
+            let client = texts.by_hash(hash(&t, 5)).map(|p| texts.get(p)).filter(|n| readable(n)).map(str::to_owned);
+            out.add("quests", id, name, json!({"kind": kind, "client": client, "condition": r.words.conditions(t.vec(7).tables()), "steps": steps, "prizes": rewards}));
         }
     }
 }

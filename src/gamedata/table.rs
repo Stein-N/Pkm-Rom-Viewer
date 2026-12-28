@@ -51,7 +51,7 @@ const COLUMNS: [(&str, Columns); 17] = [
     ]),
     ("rewards", &[("Name", "name", 230.0), ("Art", "kind", 130.0), ("Items", "@prizes", 560.0)]),
     ("quests", &[
-        ("Nr.", "number", 48.0), ("Name", "name", 230.0), ("Art", "kind", 100.0), ("Auftraggeber", "client", 150.0), ("Belohnung", "rewards", 220.0),
+        ("Nr.", "number", 48.0), ("Name", "name", 230.0), ("Art", "kind", 100.0), ("Auftraggeber", "client", 170.0), ("Belohnung", "prizes", 420.0),
         ("Beschreibung", "description", 420.0),
     ]),
     ("types", &[("Nr.", "number", 48.0), ("Angriff mit", "name", 110.0), ("Schaden", "damage", 78.0), ("", "@factors", 72.0)]),
