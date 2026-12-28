@@ -110,8 +110,8 @@ impl World {
         Some(Self { size: [half(sizes)?, half(sizes + 2)?], cell: head.u32_at(sizes + 4).ok()? as f32, areas, zones })
     }
 
-    /// The area that a place belongs to, or the nearest one
-    pub fn area_at(&self, p: Vec2) -> Option<usize> {
+    /// The areas by how far they are from a place, the one that it belongs to first
+    pub fn areas_near(&self, p: Vec2) -> Vec<(f32, usize)> {
         let away = |t: &[Vec2; 3]| {
             let side = |a: Vec2, b: Vec2| (b - a).perp_dot(p - a);
             let s = [side(t[0], t[1]), side(t[1], t[2]), side(t[2], t[0])];
@@ -125,8 +125,11 @@ impl World {
             };
             edge(t[0], t[1]).min(edge(t[1], t[2])).min(edge(t[2], t[0]))
         };
-        let zones = self.zones.iter().filter_map(|z| Some((z.1, z.2.iter().map(away).min_by(f32::total_cmp)?)));
-        zones.min_by(|a, b| a.1.total_cmp(&b.1)).map(|z| z.0)
+        let mut list: Vec<(f32, usize)> = self.zones.iter().filter_map(|z| Some((z.2.iter().map(away).min_by(f32::total_cmp)?, z.1))).collect();
+        list.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let mut seen = std::collections::HashSet::new();
+        list.retain(|a| seen.insert(a.1));
+        list
     }
 }
 
@@ -301,7 +304,7 @@ mod tests {
         shape.extend([0, 1, 2, 0, 1, 2, 3, 3, 3]);
         let d = pack("WD", &[words(&[16, 28, 36, 48, 3 | 2 << 16, 4200, 0, 4, 5 | 7 << 16, 1 | 4 << 16, 4 << 16, 2 | 5 << 16]), words(&shape)]);
         let w = World::parse(&d).unwrap();
-        assert_eq!([[1.0, 1.0], [40.0, 45.0], [-3.0, 2.0]].map(|p| w.area_at(Vec2::from(p))), [Some(4), Some(5), Some(4)]);
+        assert_eq!([[1.0, 1.0], [40.0, 45.0], [-3.0, 2.0]].map(|p| w.areas_near(Vec2::from(p))[0].1), [4, 5, 4]);
         assert_eq!((w.size, w.cell, w.areas.as_slice()), ([3, 2], 4200.0, &[4, 5][..]));
         let mut rows = vec![0u8; 3 * ZONE];
         rows[ZONE + 0x1C] = 2;

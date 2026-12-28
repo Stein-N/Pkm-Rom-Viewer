@@ -776,7 +776,11 @@ fn main() -> Result<()> {
             let i = lib.assets().iter().position(|a| a.kind == Kind::World && (a.name.contains(&args[2]) || a.path.ends_with(&args[2]))).context("no such map")?;
             let num = |i: usize, d: f32| args.get(i).and_then(|s| s.parse().ok()).unwrap_or(d);
             let t = Instant::now();
-            let w = lib.load_world(i, num(4, 0.0) as usize)?;
+            let mut w = lib.load_world(i, num(4, 0.0) as usize)?;
+            // HIDE="94,95": leaves out these materials
+            for m in std::env::var("HIDE").unwrap_or_default().split(',').filter_map(|m| m.parse::<usize>().ok()) {
+                w.cells.iter_mut().for_each(|c| c.batches.retain(|b| b.material != m));
+            }
             println!("{} loaded in {:?}: {} cells, {} objects, {} triangles, {} batches, {} materials, {} textures, {} motions, {} places, {:?}, bounds {:?}", w.name, t.elapsed(), w.cells.len(), w.objects, w.triangles(), w.cells.iter().map(|c| c.batches.len()).sum::<usize>(), w.materials.len(), w.textures.len(), w.motions.len(), w.places.len(), w.variants, w.bounds());
             for c in &w.cells {
                 for b in c.batches.iter().filter(|b| w.materials[b.material].texture.is_none()) {
@@ -787,7 +791,7 @@ fn main() -> Result<()> {
             // "at:x,z": every surface exactly there, with its coordinates and colors
             if let Some((x, z)) = args.get(5).and_then(|n| n.strip_prefix("at:")).and_then(|n| n.split_once(',')) {
                 let p = glam::Vec2::new(x.parse()?, z.parse()?);
-                for (c, b) in w.cells.iter().flat_map(|c| c.batches.iter().map(move |b| (c, b))) {
+                for (n, k, c, b) in w.cells.iter().enumerate().flat_map(|(n, c)| c.batches.iter().enumerate().map(move |(k, b)| (n, k, c, b))) {
                     for t in c.indices[b.indices.start as usize..b.indices.end as usize].as_chunks::<3>().0 {
                         let v = t.map(|i| c.vertices[i as usize]);
                         let f = v.map(|v| glam::Vec2::new(v.pos[0], v.pos[2]));
@@ -795,7 +799,13 @@ fn main() -> Result<()> {
                         let s = [1, 2, 0].map(|i| (f[(i + 1) % 3] - f[i]).perp_dot(p - f[i]) / area);
                         if area.abs() < 1e-6 || s.iter().any(|v| *v < 0.0) { continue; }
                         let m = &w.materials[b.material];
-                        println!("  y {:.2} {:?} {:?} {} uv {:.2?} color {:.2?}", (0..3).map(|i| s[i] * v[i].pos[1]).sum::<f32>(), b.layer, m.alpha, m.texture.map_or("-", |t| &w.textures[t].name), v.map(|v| v.uv), v.map(|v| v.color));
+                        if let Some(t) = m.texture.map(|t| &w.textures[t]) {
+                            let c = [0, 1].map(|k| (0..3).map(|i| s[i] * v[i].uv[k]).sum::<f32>());
+                            let c = [m.uv.x, m.uv.y].map(|r| r[0] * c[0] + r[1] * c[1] + r[2]);
+                            let q = [(c[0].rem_euclid(1.0) * t.width as f32) as usize, (c[1].rem_euclid(1.0) * t.height as f32) as usize];
+                            println!("  picture {:?} {}x{} at {c:.3?} is {:?}", m.texture, t.width, t.height, &t.rgba[4 * (q[1].min(t.height as usize - 1) * t.width as usize + q[0].min(t.width as usize - 1))..][..4]);
+                        }
+                        println!("  y {:.2} cell {n} batch {k} material {} {:?} {:?} {} uv {:.2?} color {:.2?} normal {:.1?}", (0..3).map(|i| s[i] * v[i].pos[1]).sum::<f32>(), b.material, b.layer, m.alpha, m.texture.map_or("-", |t| &w.textures[t].name), v.map(|v| v.uv), v.map(|v| v.color), v.map(|v| v.normal));
                     }
                 }
             }
@@ -1124,8 +1134,17 @@ fn main() -> Result<()> {
                 let show = |l: Vec<(f32, f32)>| l.iter().map(|(a, b)| format!("{a:.2}..{b:.2}")).collect::<Vec<_>>().join(" ");
                 println!("mesh {} -> {} color {} uv {}", x.name, m.materials[x.material].name, show((0..4).map(|k| range(&|v| v.color[k])).collect()), show((0..2).map(|k| range(&|v| v.uv[k])).collect()));
             }
+            // Where a picture on top is missing in single places
+            let of = &m;
+            for (l, u) in of.meshes.iter().flat_map(|l| of.meshes.iter().filter(move |u| of.materials[u.material].name == format!("{}_upper", of.materials[l.material].name)).map(move |u| (l, u))) {
+                let corners = |x: &pkm_rom_viewer::scene::Mesh| m.indices[x.indices.start as usize..x.indices.end as usize].as_chunks::<3>().0.iter().map(|t| t.map(|i| m.vertices[i as usize].pos.map(|p| p.round() as i32))).collect::<Vec<_>>();
+                let there: std::collections::HashSet<_> = corners(u).into_iter().collect();
+                let list = corners(l);
+                let missing: Vec<_> = list.iter().filter(|t| !there.contains(*t)).collect();
+                println!("only {}: {} of {} {:?}", m.materials[l.material].name, missing.len(), list.len(), missing.iter().take(6).map(|t| t[0]).collect::<Vec<_>>());
+            }
             std::fs::create_dir_all(arg(3)?)?;
-            for t in &m.textures { image::RgbaImage::from_raw(t.width, t.height, t.rgba.clone()).context("size")?.save(Path::new(arg(3)?).join(format!("{}.png", t.name.replace('/', "_"))))?; println!("{} {}x{} {}", t.name, t.width, t.height, t.format); }
+            for (k, t) in m.textures.iter().enumerate() { image::RgbaImage::from_raw(t.width, t.height, t.rgba.clone()).context("size")?.save(Path::new(arg(3)?).join(format!("{k}_{}.png", t.name.replace('/', "_"))))?; println!("{} {}x{} {}", t.name, t.width, t.height, t.format); }
         }
         // looks <game>: mean color of the texture of every material, to compare versions; the
         // last column marks nearly black ones

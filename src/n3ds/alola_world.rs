@@ -8,12 +8,11 @@ use super::gfmotion;
 use super::rom::{Garc, Rom, package};
 use crate::bytes::Bytes;
 use crate::cast::readable;
-use crate::scene::Model;
+use crate::scene::{Alpha, Model, Vertex};
 use crate::world::{Builder, Collision, Layer, Motion, Piece, Place, World};
 use anyhow::{Context, Result};
 use glam::{Mat4, Quat, Vec2, Vec3};
 use rayon::prelude::*;
-use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 /// Everything is in centimeters in the game and in meters here.
@@ -55,7 +54,8 @@ struct Owners {
     side: f32,
     corner: Vec2,
     columns: usize,
-    areas: Vec<Option<usize>>,
+    /// All areas by their distance to the middle of the square
+    areas: Vec<Vec<(f32, usize)>>,
 }
 
 impl Owners {
@@ -63,79 +63,179 @@ impl Owners {
         /// Squares along the side of a cell, and cells around the world
         const PARTS: usize = 12;
         const AROUND: f32 = 4.0;
-        if w.areas.len() < 2 {
-            return Self { side: 1.0, corner: Vec2::ZERO, columns: 1, areas: vec![w.areas.first().copied()] };
-        }
         let side = w.cell / PARTS as f32;
         let [columns, rows] = w.size.map(|n| (n + 2 * AROUND as usize) * PARTS);
         let corner = Vec2::splat(-AROUND * w.cell);
-        let areas = (0..columns * rows).into_par_iter().map(|i| w.area_at(corner + (Vec2::new((i % columns) as f32, (i / columns) as f32) + 0.5) * side)).collect();
+        let areas = (0..columns * rows).into_par_iter().map(|i| w.areas_near(corner + (Vec2::new((i % columns) as f32, (i / columns) as f32) + 0.5) * side)).collect();
         Self { side, corner, columns, areas }
     }
 
-    fn square(&self, p: Vec3) -> usize {
-        let q = ((Vec2::new(p.x, p.z) - self.corner) / self.side).max(Vec2::ZERO);
-        let (x, y) = ((q.x as usize).min(self.columns - 1), q.y as usize);
-        y.min(self.areas.len() / self.columns - 1) * self.columns + x
+    /// Columns and rows of the squares around a shape. Those outside count as the ones at the edge.
+    fn around(&self, shape: &[Vec2]) -> [std::ops::RangeInclusive<usize>; 2] {
+        let last = Vec2::new(self.columns as f32, (self.areas.len() / self.columns) as f32) - 1.0;
+        let at = |p: Vec2| ((p - self.corner) / self.side).floor().clamp(Vec2::ZERO, last);
+        let (lo, hi) = shape.iter().fold((Vec2::MAX, Vec2::MIN), |b, p| (b.0.min(*p), b.1.max(*p)));
+        let (lo, hi) = (at(lo), at(hi));
+        [lo.x as usize..=hi.x as usize, lo.y as usize..=hi.y as usize]
     }
 
-    /// Squares around a triangle, which is seen from above
-    fn around(&self, t: &[Vec2; 3]) -> impl Iterator<Item = usize> {
-        let (lo, hi) = (t[0].min(t[1]).min(t[2]), t[0].max(t[1]).max(t[2]));
-        let [from, to] = [lo, hi].map(|p| self.square(Vec3::new(p.x, 0.0, p.y)));
-        let columns = self.columns;
-        (from / columns..=to / columns).flat_map(move |y| (from % columns..=to % columns).map(move |x| y * columns + x))
-    }
-
-    /// Keeps of the land of each area what belongs to it, and what no other area has. The
-    /// land goes from fine to coarse, so that a piece of the sea does not hide a mountain.
-    fn share(&self, land: &mut [(usize, &mut Piece)]) {
-        /// Squares around a triangle of the land at most
-        const FINE: usize = 60;
-        let all: Vec<Vec<[Vec2; 3]>> = land.par_iter().map(|(_, p)| {
+    /// Whose land is shown in each square. Within its zones an area knows best. Beyond, some
+    /// have only the sea or nothing where a neighbor has land.
+    fn choose(&self, land: &[(usize, &mut Piece)]) -> Vec<Option<usize>> {
+        /// The bottom of the sea alone, the sea with its surface, and solid land
+        const BOTTOM: u8 = 1;
+        const SEA: u8 = 2;
+        const LAND: u8 = 3;
+        /// Places in a square, near its corners and in the middle
+        const SPOTS: [Vec2; 5] = [Vec2::new(0.5, 0.5), Vec2::new(0.05, 0.05), Vec2::new(0.95, 0.05), Vec2::new(0.05, 0.95), Vec2::new(0.95, 0.95)];
+        let parts: Vec<(usize, Vec<[u8; 5]>)> = land.par_iter().map(|(area, p)| {
+            let mut out = vec![[0u8; 5]; self.areas.len()];
             let m = &p.model;
-            let triangles = m.meshes.iter().flat_map(|x| m.indices[x.indices.start as usize..x.indices.end as usize].as_chunks::<3>().0);
-            triangles.map(|t| t.map(|i| Vec2::new(m.vertices[i as usize].pos[0], m.vertices[i as usize].pos[2]))).collect()
-        }).collect();
-        let middle = |t: &[Vec2; 3]| (t[0] + t[1] + t[2]) / 3.0;
-        let owner = |t: &[Vec2; 3]| self.areas[self.square(Vec3::new(middle(t).x, 0.0, middle(t).y))];
-        let mut wanted: Vec<Vec<bool>> = all.iter().zip(land.iter()).map(|(l, (area, _))| l.iter().map(|t| owner(t) == Some(*area)).collect()).collect();
-        // What is there already, by square
-        let mut there: Vec<Vec<[Vec2; 3]>> = vec![Vec::new(); self.areas.len()];
-        for t in all.iter().zip(&wanted).flat_map(|(l, w)| l.iter().zip(w)).filter(|t| *t.1).map(|t| t.0) {
-            self.around(t).for_each(|s| there[s].push(*t));
-        }
-        let inside = |t: &[Vec2; 3], p: Vec2| {
-            let s = [0, 1, 2].map(|i| (t[(i + 1) % 3] - t[i]).perp_dot(p - t[i]));
-            s.iter().any(|v| *v != 0.0) && (s.iter().all(|v| *v >= 0.0) || s.iter().all(|v| *v <= 0.0))
-        };
-        for fine in [true, false] {
-            for (l, w) in all.iter().zip(&mut wanted) {
-                let more: Vec<usize> = (0..l.len()).into_par_iter().filter(|i| {
-                    let t = &l[*i];
-                    if w[*i] || (self.around(t).take(FINE + 1).count() <= FINE) != fine {
-                        return false;
+            for x in &m.meshes {
+                let material = &m.materials[x.material];
+                let what = match material.texture.map_or("", |t| m.textures[t].name.as_str()) {
+                    "com_seabase" => BOTTOM,
+                    n if n.starts_with("com_seahilight") => SEA,
+                    // Shadows and light lie on land that has to be there first.
+                    _ if material.alpha == Alpha::Blend => continue,
+                    _ => LAND,
+                };
+                for t in m.indices[x.indices.start as usize..x.indices.end as usize].as_chunks::<3>().0 {
+                    let t = t.map(|i| Vec2::new(m.vertices[i as usize].pos[0], m.vertices[i as usize].pos[2]));
+                    let [columns, rows] = self.around(&t);
+                    for y in rows {
+                        for x in columns.clone() {
+                            for (k, spot) in SPOTS.iter().enumerate() {
+                                let p = self.corner + (Vec2::new(x as f32, y as f32) + *spot) * self.side;
+                                let s = [0, 1, 2].map(|i| (t[(i + 1) % 3] - t[i]).perp_dot(p - t[i]));
+                                if s.iter().any(|v| *v != 0.0) && (s.iter().all(|v| *v >= 0.0) || s.iter().all(|v| *v <= 0.0)) {
+                                    let c = &mut out[y * self.columns + x][k];
+                                    *c = (*c).max(what);
+                                }
+                            }
+                        }
                     }
-                    let (m, side) = (middle(t), self.side);
-                    // The middle, between it and the corners, and for a large one the squares in it
-                    let mut spots = vec![m, (m + t[0]) / 2.0, (m + t[1]) / 2.0, (m + t[2]) / 2.0];
-                    if !fine {
-                        let center = |s: usize| self.corner + (Vec2::new((s % self.columns) as f32, (s / self.columns) as f32) + 0.5) * side;
-                        spots.extend(self.around(t).map(center).filter(|p| inside(t, *p)));
-                    }
-                    spots.iter().any(|p| !there[self.square(Vec3::new(p.x, 0.0, p.y))].iter().any(|o| inside(o, *p)))
-                }).collect();
-                for i in more {
-                    w[i] = true;
-                    self.around(&l[i]).for_each(|s| there[s].push(l[i]));
                 }
             }
+            (*area, out)
+        }).collect();
+        // An area may have several models.
+        let mut covers: HashMap<usize, Vec<[u8; 5]>> = HashMap::new();
+        for (area, more) in parts {
+            let all = covers.entry(area).or_insert_with(|| vec![[0; 5]; self.areas.len()]);
+            all.iter_mut().zip(more).for_each(|(a, b)| (0..5).for_each(|k| a[k] = a[k].max(b[k])));
         }
-        for ((_, p), w) in land.iter_mut().zip(wanted) {
-            let next = Cell::new(0);
-            p.keep(|_| w[next.replace(next.get() + 1)]);
+        // The least and the most of the places in a square
+        let has = |area: usize, square: usize| covers.get(&area).map_or((0, 0), |c| (c[square].into_iter().min().unwrap_or(0), c[square].into_iter().max().unwrap_or(0)));
+        self.areas.iter().enumerate().map(|(i, list)| {
+            let own = list.first().filter(|a| a.0 == 0.0 && has(a.1, i).0 >= SEA);
+            let with = |least: u8, most: u8| list.iter().find(move |a| { let h = has(a.1, i); h.0 >= least && h.1 >= most });
+            // Those without a gap first
+            let next = [(BOTTOM, LAND), (SEA, SEA), (0, LAND), (0, SEA), (0, BOTTOM)];
+            own.or_else(|| next.iter().find_map(|(least, most)| with(*least, *most))).map(|a| a.1)
+        }).collect()
+    }
+
+    /// Cuts the land of each area along the squares that are its own, as every area has the land
+    /// of its neighbors as well, more or less coarse. Two of them may differ a little in height,
+    /// so that solid land goes on for a square below the one of the next area.
+    fn share(&self, land: &mut [(usize, &mut Piece)]) {
+        /// How much lower it is there, in centimeters
+        const BELOW: f32 = 30.0;
+        let owners = self.choose(land);
+        let rows = self.areas.len() / self.columns;
+        land.par_iter_mut().for_each(|(area, p)| {
+            let is_own = |x: usize, y: usize| owners[y * self.columns + x] == Some(*area);
+            let is_next = |x: usize, y: usize| !is_own(x, y) && owners[y * self.columns + x].is_some() && (y.saturating_sub(1)..=(y + 1).min(rows - 1)).any(|b| (x.saturating_sub(1)..=(x + 1).min(self.columns - 1)).any(|a| is_own(a, b)));
+            let m = &mut p.model;
+            let old = std::mem::take(&mut m.indices);
+            for mesh in &mut m.meshes {
+                let start = m.indices.len() as u32;
+                let solid = m.materials[mesh.material].alpha == Alpha::Opaque;
+                for t in old[mesh.indices.start as usize..mesh.indices.end as usize].as_chunks::<3>().0 {
+                    let v = t.map(|i| m.vertices[i as usize]);
+                    let flat = v.map(|v| Vec2::new(v.pos[0], v.pos[2]));
+                    let [columns, rows] = self.around(&flat);
+                    let mut own = rows.clone().flat_map(|y| columns.clone().map(move |x| (x, y))).map(|(x, y)| is_own(x, y));
+                    let first = own.next().unwrap_or(false);
+                    let whole = own.all(|o| o == first);
+                    if whole && first {
+                        m.indices.extend(t);
+                        continue;
+                    }
+                    let mut parts: Vec<([Vec2; 2], f32)> = if whole { Vec::new() } else { self.parts(columns.clone(), rows.clone(), &is_own).into_iter().map(|p| (p, 0.0)).collect() };
+                    if solid {
+                        parts.extend(self.parts(columns, rows, &is_next).into_iter().map(|p| (p, BELOW)));
+                    }
+                    for (part, below) in parts {
+                        let mut shape = cut(&v, part);
+                        shape.iter_mut().for_each(|v| v.pos[1] -= below);
+                        let at = m.vertices.len() as u32;
+                        m.indices.extend((2..shape.len() as u32).flat_map(|i| [at, at + i - 1, at + i]));
+                        m.vertices.extend(shape);
+                    }
+                }
+                mesh.indices = start..m.indices.len() as u32;
+            }
+        });
+    }
+
+    /// Rectangles of all squares that belong to an area. Those at the edge have no end.
+    fn parts(&self, columns: std::ops::RangeInclusive<usize>, rows: std::ops::RangeInclusive<usize>, is_own: &impl Fn(usize, usize) -> bool) -> Vec<[Vec2; 2]> {
+        let last = [self.columns - 1, self.areas.len() / self.columns - 1];
+        let edge = |n: usize, k: usize| self.corner[k] + n as f32 * self.side;
+        let line = |from: usize, to: usize, k: usize| (if from == 0 { f32::MIN } else { edge(from, k) }, if to == last[k] { f32::MAX } else { edge(to + 1, k) });
+        // Runs in a row, which go on as long as the next row has the same one
+        let mut open: Vec<(usize, usize, usize)> = Vec::new();
+        let mut done: Vec<(usize, usize, usize, usize)> = Vec::new();
+        for y in rows.clone() {
+            let mut runs: Vec<(usize, usize)> = Vec::new();
+            for x in columns.clone().filter(|x| is_own(*x, y)) {
+                match runs.last_mut() {
+                    Some(r) if r.1 + 1 == x => r.1 = x,
+                    _ => runs.push((x, x)),
+                }
+            }
+            open.retain(|o| {
+                let goes_on = runs.contains(&(o.0, o.1));
+                if !goes_on {
+                    done.push((o.0, o.1, o.2, y - 1));
+                }
+                goes_on
+            });
+            runs.retain(|r| !open.iter().any(|o| (o.0, o.1) == *r));
+            open.extend(runs.into_iter().map(|r| (r.0, r.1, y)));
+        }
+        done.extend(open.into_iter().map(|o| (o.0, o.1, o.2, *rows.end())));
+        done.into_iter().map(|(a, b, c, d)| {
+            let (x, y) = (line(a, b, 0), line(c, d, 1));
+            [Vec2::new(x.0, y.0), Vec2::new(x.1, y.1)]
+        }).collect()
+    }
+}
+
+/// The part of a triangle within a rectangle, seen from above
+fn cut(t: &[Vertex; 3], [lo, hi]: [Vec2; 2]) -> Vec<Vertex> {
+    fn mix<const N: usize>(a: [f32; N], b: [f32; N], f: f32) -> [f32; N] {
+        std::array::from_fn(|k| a[k] + (b[k] - a[k]) * f)
+    }
+    let mut shape = t.to_vec();
+    for (k, limit, sign) in [(0, lo.x, -1.0), (0, hi.x, 1.0), (2, lo.y, -1.0), (2, hi.y, 1.0)] {
+        let away = |v: &Vertex| (v.pos[k] - limit) * sign;
+        let old = std::mem::take(&mut shape);
+        for (i, a) in old.iter().enumerate() {
+            let b = &old[(i + 1) % old.len()];
+            let (da, db) = (away(a), away(b));
+            if da <= 0.0 {
+                shape.push(*a);
+            }
+            if (da < 0.0 && db > 0.0) || (da > 0.0 && db < 0.0) {
+                let f = da / (da - db);
+                shape.push(Vertex { pos: mix(a.pos, b.pos, f), normal: mix(a.normal, b.normal, f), uv: mix(a.uv, b.uv, f), color: mix(a.color, b.color, f), ..*a });
+            }
         }
     }
+    shape
 }
 
 /// Where a piece belongs: the cell it stands in
@@ -183,7 +283,6 @@ pub fn load(rom: &Rom, stock: &Stock, islands: &Islands, world: usize) -> Result
 
     // What an area adds to its cells, the land it is on, and the objects. Each area has the
     // land of its neighbors as well, so only what belongs to it counts.
-    let owners = Owners::new(w);
     // Cells whose ground is there. For these an area may have a coarse model as well, which
     // the game shows from far away. The last model of an area is always its land.
     let full: BTreeSet<usize> = list.iter().flat_map(|a| a.cells.iter().enumerate().filter(|(_, c)| c[0].is_some()).map(|c| c.0)).collect();
@@ -194,7 +293,8 @@ pub fn load(rom: &Rom, stock: &Stock, islands: &Islands, world: usize) -> Result
         let place_of = (islands.at.areas, file(a.number, islands::GROUND));
         let mut out: Vec<(Option<usize>, Vec3, Piece)> = shared.models.par_iter().enumerate().filter(|(i, _)| !coarse.contains(i)).filter_map(|(i, m)| {
             let model = stock.build(rom, m, &shared, place_of).ok()?;
-            let is_near = near.contains(&i);
+            // Even if the cells name it, the land overlaps the one of other areas.
+            let is_near = near.contains(&i) && i + 1 < shared.models.len();
             let (at, p) = piece(model, &shared, to_meters, if is_near { Layer::Objects } else { Layer::Ground })?;
             Some(((!is_near).then_some(a.number), at, p))
         }).collect();
@@ -203,7 +303,7 @@ pub fn load(rom: &Rom, stock: &Stock, islands: &Islands, world: usize) -> Result
     }).collect();
     if w.areas.len() > 1 {
         let mut land: Vec<(usize, &mut Piece)> = others.iter_mut().filter_map(|(area, _, p)| Some(((*area)?, p))).collect();
-        owners.share(&mut land);
+        Owners::new(w).share(&mut land);
     }
 
     let mut sorted: BTreeMap<(i32, i32), Vec<Piece>> = BTreeMap::new();
@@ -224,7 +324,15 @@ pub fn load(rom: &Rom, stock: &Stock, islands: &Islands, world: usize) -> Result
 }
 
 /// A piece with the middle of its geometry
-fn piece(model: Model, parts: &Parts, transform: Mat4, layer: Layer) -> Option<(Vec3, Piece)> {
+fn piece(mut model: Model, parts: &Parts, transform: Mat4, layer: Layer) -> Option<(Vec3, Piece)> {
+    // The sea of some areas has normals to the side and would be dark.
+    for x in &model.meshes {
+        if model.materials[x.material].texture.is_some_and(|t| model.textures[t].name.starts_with("com_sea")) {
+            for i in &model.indices[x.indices.start as usize..x.indices.end as usize] {
+                model.vertices[*i as usize].normal = [0.0, 1.0, 0.0];
+            }
+        }
+    }
     let (lo, hi) = model.bounds(&model.rest_pose());
     if model.indices.is_empty() || !lo.is_finite() || !hi.is_finite() {
         return None;
@@ -379,23 +487,31 @@ mod tests {
     }
 
     #[test]
-    fn land_goes_to_its_area_or_to_whoever_has_it() {
-        // Two by two squares, the left ones of area 1, the right ones of area 2
-        let owners = Owners { side: 10.0, corner: Vec2::ZERO, columns: 2, areas: vec![Some(1), Some(2), Some(1), Some(2)] };
-        let c = |x: f32, z: f32| Vec3::new(x, 0.0, z);
-        let around = |t: [[f32; 2]; 3]| owners.around(&t.map(Vec2::from)).collect::<Vec<_>>();
-        assert_eq!(around([[0.0, 0.0], [40.0, 0.0], [0.0, 40.0]]), [0, 1, 2, 3]);
-        assert_eq!(around([[11.0, 1.0], [12.0, 1.0], [11.0, 2.0]]), [1]);
-        assert_eq!(owners.square(c(-5.0, 99.0)), 2);
-        let land = |spots: &[[f32; 2]]| {
-            let vertices = spots.iter().flat_map(|s| [[s[0], s[1]], [s[0] + 1.0, s[1]], [s[0], s[1] + 1.0]]).map(|p| crate::scene::Vertex { pos: [p[0], 0.0, p[1]], ..Default::default() }).collect::<Vec<_>>();
-            let indices: Vec<u32> = (0..vertices.len() as u32).collect();
-            let meshes = vec![crate::scene::Mesh { name: String::new(), material: 0, indices: 0..indices.len() as u32 }];
-            Piece { backdrop: Vec::new(), model: Model { name: String::new(), vertices, indices, meshes, materials: Vec::new(), textures: Vec::new(), joint_names: Vec::new(), rest: Vec::new(), rig: crate::scene::Rig::Tree(Default::default()) }, motions: Vec::new(), transform: Mat4::IDENTITY, layer: Layer::Ground }
+    fn land_is_cut_where_the_next_area_begins() {
+        // Three squares in a row: one of area 1, one between, one of area 2
+        let owners = Owners { side: 10.0, corner: Vec2::ZERO, columns: 3, areas: vec![vec![(0.0, 1), (9.0, 2)], vec![(2.0, 1), (5.0, 2)], vec![(0.0, 2), (8.0, 1)]] };
+        let own = |x: usize, _: usize| x != 1;
+        assert_eq!(owners.parts(0..=2, 0..=0, &own), [[Vec2::MIN, Vec2::new(10.0, f32::MAX)], [Vec2::new(20.0, f32::MIN), Vec2::MAX]]);
+        let land = |from: f32, to: f32, height: f32| {
+            let v = |x: f32, z: f32| Vertex { pos: [x, height, z], uv: [x, 0.0], ..Default::default() };
+            let vertices = vec![v(from, 0.0), v(to, 0.0), v(to, 10.0), v(from, 10.0)];
+            let meshes = vec![crate::scene::Mesh { name: String::new(), material: 0, indices: 0..6 }];
+            Piece { backdrop: Vec::new(), model: Model { name: String::new(), vertices, indices: vec![0, 1, 2, 0, 2, 3], meshes, materials: vec![Default::default()], textures: Vec::new(), joint_names: Vec::new(), rest: Vec::new(), rig: crate::scene::Rig::Tree(Default::default()) }, motions: Vec::new(), transform: Mat4::IDENTITY, layer: Layer::Ground }
         };
-        // Area 1 has all of it but its own lower half, area 2 only the lower half.
-        let (mut a, mut b) = (land(&[[1.0, 1.0], [11.0, 1.0], [11.0, 11.0]]), land(&[[1.0, 11.0], [11.0, 11.0]]));
+        // Area 1 has everything, area 2 only the end. The middle is nearer to area 1.
+        let (mut a, mut b) = (land(0.0, 30.0, 1.0), land(15.0, 30.0, 2.0));
         owners.share(&mut [(1, &mut a), (2, &mut b)]);
-        assert_eq!((a.model.indices, b.model.indices), (vec![0, 1, 2, 3, 4, 5], vec![0, 1, 2, 3, 4, 5]));
+        let sizes = |p: &Piece| {
+            let m = &p.model;
+            let corner = |i: &u32| Vec3::from(m.vertices[*i as usize].pos);
+            let area: f32 = m.indices.as_chunks::<3>().0.iter().map(|t| { let t = [0, 1, 2].map(|k| corner(&t[k])); (t[1] - t[0]).cross(t[2] - t[0]).length() / 2.0 }).sum();
+            let ends = m.indices.iter().map(corner).fold((f32::MAX, f32::MIN), |b, p| (b.0.min(p.x), b.1.max(p.x)));
+            (area.round(), ends)
+        };
+        // Each goes on for a square, lower than the other one.
+        assert_eq!((sizes(&a), sizes(&b)), ((300.0, (0.0, 30.0)), (150.0, (15.0, 30.0))));
+        let height = |p: &Piece, x: std::ops::Range<f32>| p.model.indices.iter().map(|i| p.model.vertices[*i as usize].pos).filter(|p| x.contains(&p[0])).map(|p| p[1] as i32).collect::<BTreeSet<i32>>();
+        assert_eq!((height(&a, 0.0..19.0), height(&a, 21.0..31.0), height(&b, 0.0..19.0), height(&b, 21.0..31.0)), ([1].into(), [-29].into(), [-28].into(), [2].into()));
+        assert!(a.model.indices.iter().all(|i| { let v = &a.model.vertices[*i as usize]; (v.uv[0] - v.pos[0]).abs() < 1e-3 }));
     }
 }
