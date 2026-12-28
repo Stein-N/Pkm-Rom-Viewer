@@ -147,7 +147,7 @@ fn slots(d: &[u8]) -> (Vec<Value>, Vec<Value>) {
 /// Lists for day and night, or a single one if they are the same
 fn wild(d: &[u8], method: &str) -> Vec<Value> {
     let [day, night] = [4, 4 + TABLE].map(|at| d.get(at..at + TABLE).unwrap_or(&[]));
-    // Unused tables have Pikipek in every place, even for the weather.
+    // Unused tables have Pikipek in every place, or in all of those for the weather.
     const FILLER: u32 = 731;
     let is_unused = |t: &[u8]| (0..6).all(|k| t.u32_at(TABLE - 24 + 4 * k).is_ok_and(|s| s == FILLER));
     if day.first().is_none_or(|level| *level == 0) || is_unused(day) {
@@ -159,7 +159,9 @@ fn wild(d: &[u8], method: &str) -> Vec<Value> {
         if !weather.is_empty() {
             v["weather_calls"] = weather.into();
         }
-        Some(v).filter(|v| v["slots"].as_array().is_some_and(|s| !s.is_empty()))
+        // Also covers those without anything
+        let filler = pokemon_id(FILLER as usize);
+        Some(v).filter(|v| v["slots"].as_array().is_some_and(|s| !s.iter().all(|s| s["pokemon"] == filler)))
     };
     if day == night { area(day, Value::Null).into_iter().collect() } else { [area(day, json!("day")), area(night, json!("night"))].into_iter().flatten().collect() }
 }
@@ -627,6 +629,8 @@ mod tests {
         other[1] = 9;
         assert_eq!(wild(&[&[0u8; 4][..], &t, &other].concat(), "water").iter().map(|a| a["time"].clone()).collect::<Vec<_>>(), [json!("day"), json!("night")]);
         assert!(wild(&[0; 4 + 2 * TABLE], "grass").is_empty());
+        (0..10).for_each(|k| t[12 + 4 * k..16 + 4 * k].copy_from_slice(&731u32.to_le_bytes()));
+        assert!(wild(&[&[0u8; 4][..], &t, &t].concat(), "fishing").is_empty());
     }
 
     #[test]
