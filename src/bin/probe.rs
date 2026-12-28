@@ -1306,6 +1306,12 @@ fn main() -> Result<()> {
                 None => for (s, l) in all { println!("{s}: {} e.g. {}", l.len(), l[l.len() / 2]); },
             }
         }
+        // lua-own <file>: classes of a file with plain names that are not part of the library
+        "lua-own" => {
+            let d = std::fs::read(arg(1)?)?;
+            let (classes, code) = pkm_rom_viewer::switch::data::scripts::Scripts::own(&d).context("no such file")?;
+            println!("{} functions, {classes:?}", code.functions.len());
+        }
         // lua <file>: tree of the functions of a compiled script with their constants
         "lua" => {
             use pkm_rom_viewer::lua::chunk::{self, Constant, Function};

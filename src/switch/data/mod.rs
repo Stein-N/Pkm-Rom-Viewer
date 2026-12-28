@@ -1,5 +1,6 @@
 //! Values, maps, texts and scripts of the games for the Switch.
 
+pub mod hisui;
 pub mod lumiose;
 pub mod paldea;
 pub mod places;
@@ -113,6 +114,20 @@ fn without_items(texts: &Texts, out: &mut Dataset) {
             }
         }
     }
+}
+
+/// Reads everything about Legends: Arceus.
+pub fn read_hisui(tree: &crate::switch::tree::Tree, assets: &[Asset]) -> Dataset {
+    let mut out = Dataset::default();
+    let mut texts = Texts::read(Arc::new(texts::Loose(tree.root.join("bin/message"))));
+    let pictures = Pictures::read(assets);
+    let forms: HashMap<(usize, usize), String> = (1..1000).flat_map(|n| (0..30).map(move |f| (n, f)))
+        .filter_map(|(n, f)| Some(((n, f), texts.name(&format!("ZKN_FORM_{n:03}_{f:03}"))?.to_owned()))).collect();
+    let icon = |number: usize, form: usize| pictures.icon(number, form, forms.get(&(number, form)).map(String::as_str));
+    let game = tree.root.parent().unwrap_or(&tree.root).to_owned();
+    hisui::read(tree, &game, &pictures, &icon, &mut texts, &mut out);
+    texts.finish(|_| None, &mut out);
+    out
 }
 
 /// Reads everything about Legends: Z-A.

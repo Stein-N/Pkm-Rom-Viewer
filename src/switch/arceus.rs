@@ -16,6 +16,8 @@ use anyhow::{Context, Result};
 use rayon::prelude::*;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, OnceLock};
+use crate::gamedata::Dataset;
 
 /// Folder of nearly all models of the field
 const FIELD: &str = "bin/field/model/pack/";
@@ -88,6 +90,7 @@ pub struct ArceusSource {
     /// Animations of cutscenes by the model they move, like "pm0483_11_00"
     scenes: HashMap<String, Vec<String>>,
     audio: wwise::Banks,
+    data: OnceLock<Arc<Dataset>>,
 }
 
 /// Lines of a text file, and the same by label.
@@ -497,7 +500,7 @@ impl ArceusSource {
             }
         }
         let people = people.into_iter().map(|p| (p.path.clone(), p)).collect();
-        Ok(Self { title, tree, assets, people, dyes, scenes, audio })
+        Ok(Self { title, tree, assets, people, dyes, scenes, audio, data: OnceLock::new() })
     }
 
     /// Paths without extension of the animations of a model that is no person.
@@ -580,6 +583,14 @@ impl Source for ArceusSource {
         let clips = people::load_clips(&self.tree, &model, self.motions(path), &prefix);
         let variants = if shiny { vec!["Normal".into(), "Schillernd".into()] } else { Vec::new() };
         Ok(LoadedModel { model, clips, variants })
+    }
+
+    fn has_data(&self) -> bool {
+        self.tree.root.join("bin/pml/personal").is_dir()
+    }
+
+    fn data(&self) -> Option<Arc<Dataset>> {
+        self.has_data().then(|| self.data.get_or_init(|| Arc::new(super::data::read_hisui(&self.tree, &self.assets))).clone())
     }
 
     fn load_textures(&self, asset: usize) -> Result<Vec<Texture>> {

@@ -1,4 +1,4 @@
-//! Reads compiled Lua 5.4 files: functions with their code and constants.
+//! Reads compiled Lua files, here those of version 5.4: functions with their code and constants.
 
 use crate::bytes::Bytes;
 use anyhow::{Result, bail};
@@ -33,6 +33,15 @@ pub struct Function {
     /// Names of the outer variables and parameters, if they were kept
     pub outer_names: Vec<String>,
     pub locals: Vec<(String, u32, u32)>,
+    /// From Lua 5.3, whose loops have one register less for themselves
+    pub old: bool,
+}
+
+impl Function {
+    /// First variable of a loop over a list, counted from its first register
+    pub fn first_of_loop(&self) -> usize {
+        if self.old { 3 } else { 4 }
+    }
 }
 
 const MAGIC: &[u8] = b"\x1bLua\x54\0\x19\x93\r\n\x1a\n\x04\x08\x08";
@@ -130,6 +139,9 @@ impl<'a> Reader<'a> {
 }
 
 pub fn read(d: &[u8]) -> Result<Function> {
+    if super::old::is_chunk(d) {
+        return super::old::read(d);
+    }
     if !is_chunk(d) {
         bail!("not a compiled Lua 5.4 file");
     }

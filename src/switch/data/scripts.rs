@@ -16,7 +16,10 @@ use std::rc::Rc;
 type E = Rc<Expr>;
 
 /// Functions that run an event, the usual one first
-const FIRST: [&str; 4] = ["mainBody", "main", "MainBody", "Main"];
+const FIRST: [&str; 5] = ["mainBody", "main", "MainBody", "Main", "Body"];
+
+/// Packages that every script of Legends: Arceus brings along
+const LIBRARY: [&str; 6] = ["stock", "system", "lua", "haxe", "gfl", "util"];
 
 /// Class of the program and what belongs to it
 #[derive(Default)]
@@ -39,7 +42,8 @@ pub struct Scripts {
 /// Text of a chain of fields that starts at the globals: "C12…" and "F34…"
 fn path(e: &Expr) -> Option<Vec<String>> {
     match e {
-        Expr::Name(_) => Some(Vec::new()),
+        // Files with plain names keep their classes in tables.
+        Expr::Name(_) | Expr::Table(..) => Some(Vec::new()),
         Expr::Field(base, key) => {
             let mut p = path(base)?;
             p.push(key.as_text()?.to_string());
@@ -72,6 +76,69 @@ fn registered(f: &Function) -> Option<(String, String)> {
 }
 
 impl Scripts {
+    /// The classes of a file of Legends: Arceus that are not part of the
+    /// library, which is in every file: names, functions and their code
+    pub fn own(d: &[u8]) -> Option<(Vec<(String, Vec<(String, usize)>)>, Function)> {
+        let main = chunk::read(d).ok()?;
+        // The list of classes is a variable of the file.
+        let steps = flow::steps(&main, &["_G".to_owned()], true).ok()?;
+        let mut own = BTreeSet::new();
+        let mut functions: BTreeMap<String, Vec<(String, usize)>> = BTreeMap::new();
+        for s in &steps {
+            match &s.action {
+                // A list of all classes with their packages
+                Action::Set { value, .. } => {
+                    value.any(&mut |e| {
+                        if let Expr::Table(_, l) = e {
+                            let class = |k: &Option<E>| k.as_ref()?.as_text().filter(|t| t.starts_with("Ev_")).map(|t| t.to_string()).or_else(|| Some(k.as_ref()?.as_text()?.split_once('.').filter(|(p, _)| !p.is_empty() && !LIBRARY.contains(p) && !p.starts_with('_'))?.1.rsplit('.').next()?.to_owned()));
+                            own.extend(l.iter().filter_map(|(k, _)| class(k)));
+                        }
+                        false
+                    });
+                    if let Action::Set { target, value } = &s.action
+                        && let (Some(way), Expr::Closure(i)) = (path(target), &**value)
+                        && let [class, name] = &way[..]
+                    {
+                        functions.entry(class.clone()).or_default().push((name.clone(), *i));
+                    }
+                }
+                // The functions of a class: name, function, name, function, "__class__", class
+                Action::Call { arguments, .. } => {
+                    let pairs = arguments.as_chunks::<2>().0;
+                    let Some(class) = pairs.iter().find(|p| p[0].as_text().is_some_and(|t| &**t == "__class__")).and_then(|p| path(&p[1])?.pop()) else { continue };
+                    let found = pairs.iter().filter_map(|[n, f]| if let Expr::Closure(i) = &**f { Some((n.as_text()?.to_string(), *i)) } else { None });
+                    functions.entry(class).or_default().extend(found);
+                }
+                _ => {}
+            }
+        }
+        // Only the code that is needed stays in memory.
+        let mut rest = Function::default();
+        let mut code: Vec<Option<Function>> = main.functions.into_iter().map(Some).collect();
+        let mut out = Vec::new();
+        for class in own {
+            let list = functions.remove(&class).unwrap_or_default().into_iter().filter_map(|(n, i)| {
+                rest.functions.push(code.get_mut(i)?.take()?);
+                Some((n, rest.functions.len() - 1))
+            });
+            out.push((class, list.collect()));
+        }
+        Some((out, rest))
+    }
+
+    /// Scripts whose names are not checksums. Each class is an event.
+    pub fn read_named(files: Vec<(Vec<(String, Vec<(String, usize)>)>, Function)>) -> Self {
+        let mut out = Self::default();
+        for (k, (classes, code)) in files.into_iter().enumerate() {
+            for (class, functions) in classes {
+                out.events.entry(class.clone()).or_insert_with(|| class.clone());
+                out.classes.entry(class).or_insert_with(|| Class { functions: functions.into_iter().map(|(n, i)| (n, k, i)).collect() });
+            }
+            out.files.push(code);
+        }
+        out
+    }
+
     pub fn read(files: &[&[u8]]) -> Option<Self> {
         let files: Vec<Function> = files.iter().filter_map(|d| chunk::read(d).ok()).collect();
         (!files.is_empty()).then(|| Self::new(files))
@@ -261,6 +328,8 @@ impl Scripts {
                 let outer = vec!["_G".to_owned(); f.outer.len()];
                 let value = match flow::steps(f, &outer, true) {
                     Ok(steps) => {
+                        // Arceus gives names to its functions as checksums it makes on the spot.
+                        let steps = flow::unwrapped(steps, |f| path(f).is_some_and(|p| ["FnvHash64.new", "_FnvHash.FnvHash_Impl_._new"].contains(&p.join(".").as_str())));
                         let (commands, unknown) = self.commands(&steps, event, shared, &mut used);
                         let mut v = json!({"language": "lua", "translated": true, "commands": commands});
                         if unknown > 0 {
@@ -303,6 +372,20 @@ impl Scripts {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scripts_of_events_do_not_need_checksums() {
+        let code = |n: usize| Function { params: 1, code: vec![71; n], ..Function::default() };
+        let mut all = Scripts::read_named(vec![
+            (vec![("Ev_a".to_owned(), vec![("PreBody".to_owned(), 0), ("Body".to_owned(), 1)])], Function { functions: vec![code(1), code(1)], ..Function::default() }),
+            // The same class in another file
+            (vec![("Ev_a".to_owned(), vec![("Other".to_owned(), 0)])], Function { functions: vec![code(1)], ..Function::default() }),
+        ]);
+        assert!(all.has("Ev_a") && !all.has("Ev_b"));
+        assert_eq!(all.id("Ev_a").as_deref(), Some("script/Ev_a.Body"));
+        all.used("Ev_a", "map/1", "person/2");
+        assert!(Scripts::own(b"no script").is_none());
+    }
     use crate::switch::trpfs::hash_path;
 
     fn abc(op: u32, a: u32, b: u32, c: u32, k: bool) -> u32 {

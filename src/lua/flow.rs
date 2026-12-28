@@ -89,7 +89,7 @@ impl Expr {
         }
     }
 
-    fn any(&self, f: &mut impl FnMut(&Expr) -> bool) -> bool {
+    pub fn any(&self, f: &mut impl FnMut(&Expr) -> bool) -> bool {
         f(self) || self.parts().into_iter().any(|p| p.any(f))
     }
 
@@ -187,7 +187,7 @@ impl Code {
 
 /// Instructions of Lua 5.4 by their numbers
 #[allow(dead_code)]
-mod op {
+pub(super) mod op {
     pub const MOVE: u32 = 0;
     pub const LOADI: u32 = 1;
     pub const LOADF: u32 = 2;
@@ -406,8 +406,8 @@ impl Flow<'_> {
             op::RETURN => (until(a, b), vec![]),
             op::FORPREP => (range(a, 3), vec![a + 3]),
             op::FORLOOP => (range(a, 3), vec![a + 3]),
-            op::TFORCALL => (range(a, 3), range(a + 4, cc)),
-            op::TFORLOOP => (vec![a + 4], vec![a + 2]),
+            op::TFORCALL => (range(a, 3), range(a + self.f.first_of_loop(), cc)),
+            op::TFORLOOP => (vec![a + self.f.first_of_loop()], vec![a + 2]),
             op::SETLIST => ([vec![a], if b == 0 { range(a + 1, self.open_length(at, a + 1)) } else { range(a + 1, b) }].concat(), vec![]),
             op::VARARG => (vec![], if cc == 0 { range(a, 256) } else { range(a, cc - 1) }),
             _ => (vec![], vec![]),
@@ -825,15 +825,16 @@ impl Run<'_, '_> {
                 }
                 op::TFORCALL => {
                     let (function, arguments) = (self.get(a), vec![self.get(a + 1), self.get(a + 2)]);
-                    let variables: Vec<E> = (0..cc).map(|i| variable(a + 4 + i)).collect();
+                    let first = a + f.first_of_loop();
+                    let variables: Vec<E> = (0..cc).map(|i| variable(first + i)).collect();
                     let loops = f.code.get(at + 1).map(|c| Code(*c)).filter(|c| c.op() == op::TFORLOOP);
                     let Some(_) = loops else { bail!("loop without an end") };
                     self.keep(at, None);
                     self.emit(at, Action::Each { variables, function, arguments, end: at + 2 });
-                    (0..cc).filter(|i| a + 4 + i < 256).for_each(|i| self.state.registers[a + 4 + i] = Some(variable(a + 4 + i)));
+                    (0..cc).map(|i| first + i).filter(|r| *r < 256).for_each(|r| self.state.registers[r] = Some(variable(r)));
                 }
                 op::TFORLOOP => {
-                    self.state.registers[a + 2] = Some(self.get(a + 4));
+                    self.state.registers[a + 2] = Some(self.get(a + f.first_of_loop()));
                     self.leave(at, targets[0], None);
                     self.emit(at, Action::Goto(targets[0]));
                     return Ok(targets.iter().map(|t| (*t, self.state.clone())).collect());
@@ -905,9 +906,16 @@ fn negated(e: &E) -> E {
 }
 
 fn rename(e: &E, old: &str, new: &E) -> E {
-    let go = |e: &E| rename(e, old, new);
+    replaced(e, &|e| matches!(e, Expr::Name(n) if n == old).then(|| new.clone()))
+}
+
+/// The same expression with other parts
+fn replaced(e: &E, by: &dyn Fn(&Expr) -> Option<E>) -> E {
+    let go = |e: &E| replaced(e, by);
+    if let Some(new) = by(e) {
+        return new;
+    }
     match &**e {
-        Expr::Name(n) if n == old => new.clone(),
         Expr::Field(a, b) => Rc::new(Expr::Field(go(a), go(b))),
         Expr::Binary(s, a, b) => Rc::new(Expr::Binary(s, go(a), go(b))),
         Expr::Unary(s, a) => Rc::new(Expr::Unary(s, go(a))),
@@ -915,6 +923,38 @@ fn rename(e: &E, old: &str, new: &E) -> E {
         Expr::Table(n, l) => Rc::new(Expr::Table(*n, l.iter().map(|(k, v)| (k.as_ref().map(go), go(v))).collect())),
         _ => e.clone(),
     }
+}
+
+/// Leaves out calls that only wrap their first argument, which takes the
+/// place of what they return. `wraps` gets the function.
+pub fn unwrapped(steps: Vec<Step>, wraps: impl Fn(&Expr) -> bool) -> Vec<Step> {
+    let mut plain: HashMap<usize, E> = HashMap::new();
+    let mut out: Vec<Step> = Vec::new();
+    let mut target = false;
+    for mut s in steps {
+        let go = |e: &E| replaced(e, &|e| if let Expr::Returned(p, 0) = e { plain.get(p).cloned() } else { None });
+        let all = |l: &[E]| l.iter().map(go).collect::<Vec<_>>();
+        s.action = match s.action {
+            Action::Call { function, arguments, position } => Action::Call { function: go(&function), arguments: all(&arguments), position },
+            Action::Set { target, value } => Action::Set { target: go(&target), value: go(&value) },
+            Action::If { condition, to } => Action::If { condition: go(&condition), to },
+            Action::Goto(to) => Action::Goto(to),
+            Action::Return(l) => Action::Return(all(&l)),
+            Action::For { variable, from, to, step, end } => Action::For { variable, from: go(&from), to: go(&to), step: go(&step), end },
+            Action::Each { variables, function, arguments, end } => Action::Each { variables, function: go(&function), arguments: all(&arguments), end },
+        };
+        // Jumps to a call that is gone lead to the next step.
+        s.target |= std::mem::take(&mut target);
+        if let Action::Call { function, arguments, position } = &s.action
+            && let Some(first) = arguments.first().filter(|_| wraps(function))
+        {
+            plain.insert(*position, first.clone());
+            target = s.target;
+            continue;
+        }
+        out.push(s);
+    }
+    out
 }
 
 /// Numbers for the results of calls, only for those that are used
@@ -1003,6 +1043,16 @@ mod tests {
             abc(op::RETURN0, 0, 0, 0, false),
         ], &["talk", "hello", "id", "npc", "ask", "name"]);
         assert_eq!(show(&f, true), ["G.talk(\"hello\", {id: \"npc\", 5})", "r1 = G.ask(self.name)", "return r1"]);
+    }
+
+    #[test]
+    fn wrapped_values_are_shown_plainly() {
+        let call = |f: &str, l: Vec<E>, position| Step { at: position, target: position == 1, action: Action::Call { function: Expr::name(f), arguments: l, position } };
+        let returned = |p| Rc::new(Expr::Returned(p, 0));
+        let steps = vec![call("hash", vec![Expr::text("npc")], 1), call("hash", vec![returned(1)], 2), call("walk", vec![returned(2)], 3)];
+        let steps = unwrapped(steps, |f| matches!(f, Expr::Name(n) if n == "hash"));
+        assert_eq!((steps.len(), steps[0].target), (1, true));
+        assert!(matches!(&steps[0].action, Action::Call { arguments, .. } if arguments[0] == Expr::text("npc")));
     }
 
     #[test]

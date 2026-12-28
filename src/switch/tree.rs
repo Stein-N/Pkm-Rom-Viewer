@@ -73,6 +73,25 @@ impl Tree {
         self.archives.values().nth(archive as usize).context("archive")?.read(file as usize)
     }
 
+    /// All files next to the archives below a folder, also those that are no assets
+    pub fn files(&self, dir: &str) -> Vec<String> {
+        let mut out = Vec::new();
+        walk(&self.root, dir, &mut out);
+        out.sort();
+        out
+    }
+
+    /// Contents of any file, in an archive or next to them
+    pub fn data(&self, path: &str) -> Vec<u8> {
+        std::fs::read(self.root.join(path)).ok().or_else(|| self.read(path).ok().map(|d| d.to_vec())).unwrap_or_default()
+    }
+
+    /// All files of an archive
+    pub fn all(&self, archive: &str) -> Vec<Vec<u8>> {
+        let Some(g) = self.archives.get(archive) else { return Vec::new() };
+        (0..g.entries.len()).into_par_iter().filter_map(|i| g.read(i).ok()).collect()
+    }
+
     /// A file whose name is not known
     pub fn read_hash(&self, hash: u64) -> Option<Vec<u8>> {
         self.unpack(*self.packed.get(&hash)?).ok()
