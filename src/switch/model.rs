@@ -314,7 +314,7 @@ fn cross(m: &mut Model) {
 fn is_water(material: &str) -> bool {
     ["water", "sea01", "lake", "river"].iter().any(|w| material.contains(w)) && !material.contains("cliff")
         // Houses at the river
-        && !material.contains("side")
+        && !["riverside", "seaside"].iter().any(|w| material.contains(w))
 }
 
 #[derive(Default, Clone)]
@@ -740,6 +740,12 @@ fn bake(r: &RawMaterial, albedo: Option<Texture>, mask: Option<Texture>, ao: Opt
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn houses_at_the_river_are_no_water() {
+        assert!(is_water("ground_area00_water01") && is_water("objects_un_dlc2_water_outside01"));
+        assert!(!is_water("objects_area00_riverside01_01") && !is_water("objects_area00_seaside02"));
+    }
 
     #[test]
     fn a_tree_sheet_becomes_three_pictures() {
