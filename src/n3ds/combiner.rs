@@ -24,10 +24,13 @@ pub struct Combiner {
     update: u32,
     /// Mean color of the surroundings that a unit reflects
     pub around: [Option<[f32; 4]>; 3],
+    /// Whether rim light is followed through several stages. Only checked with the models of
+    /// the seventh generation.
+    pub follows_rim: bool,
 }
 impl Default for Combiner {
     fn default() -> Self {
-        Self { stages: [PASS; 6], buffer: [0.0; 4], update: 0, around: [None; 3] }
+        Self { stages: [PASS; 6], buffer: [0.0; 4], update: 0, around: [None; 3], follows_rim: false }
     }
 }
 
@@ -87,6 +90,27 @@ impl Combiner {
             }
         }
         Some((unit, channel, shades))
+    }
+
+    /// Whether the opacity that a stage makes is added to the color later, or fades to the
+    /// color of the edge
+    fn is_added(&self, stage: usize) -> bool {
+        for s in &self.stages[stage + 1..] {
+            let mode = s.mode & 15;
+            let opacity = |k: usize| s.source >> (4 * k) & 15 == 15 && s.operand >> (4 * k) & 15 == 2;
+            if (0..3).any(|k| opacity(k) && matches!((mode, k), (2, 0 | 1) | (8, _) | (9, 0 | 1) | (4, 2))) {
+                return true;
+            }
+            let inputs = match s.mode >> 16 & 15 {
+                0 => 1,
+                4 | 8 | 9 => 3,
+                _ => 2,
+            };
+            if !(0..inputs).any(|k| s.source >> (16 + 4 * k) & 15 == 15) {
+                return false;
+            }
+        }
+        false
     }
 
     /// Whether what a unit shows can be seen
@@ -220,6 +244,7 @@ impl Combiner {
                 let c = input(16 + 4 * k, s.mode >> 16 & 15, k);
                 let op = s.operand >> (12 + 4 * k) & 7;
                 let v = match s.source >> (16 + 4 * k) & 15 {
+                    0 if self.follows_rim && self.is_added(i) => 0.0,
                     0 => vertex(s.mode >> 16 & 15, k),
                     _ => c[[3, 0, 1, 2][op as usize >> 1]],
                 };
@@ -423,6 +448,23 @@ mod tests {
         c.register(0xC0, 0x0000_00E4);
         assert!(!c.has_layers());
         assert_eq!((repeats(&[0.6], 64), repeats(&[1.0, 2.0], 64), repeats(&[0.6], 512)), (5, 1, 1));
+    }
+
+    #[test]
+    fn rim_light_is_followed_until_it_is_added() {
+        // Opacity of the vertices times a constant, then the picture, then both together
+        let mut c = Combiner::default();
+        let stage = |c: &mut Combiner, i: usize, source: u32, operand: u32, mode: u32, color: u32| [source, operand, mode, color].iter().enumerate().for_each(|(k, v)| c.register(0xC0 + 8 * i as u32 + k as u32, *v));
+        stage(&mut c, 0, 0x0E0_003, 0, 0x1_0000, 0xFFFF_FFFF);
+        stage(&mut c, 1, 0xF_0FEF, 0x002, 0x0_0008, 0xFF00_00FF);
+        let picture = [Some([0.2, 0.4, 0.6, 1.0]), None, None];
+        assert_eq!(c.eval(picture)[..3], [1.0, 0.4, 0.6]);
+        c.follows_rim = true;
+        assert_eq!(c.eval(picture)[..3], [0.2, 0.4, 0.6]);
+        // Where nothing adds it, it is the opacity.
+        let mut c = Combiner { follows_rim: true, ..Default::default() };
+        stage(&mut c, 0, 0x0E0_003, 0, 0x1_0000, 0xFFFF_FFFF);
+        assert_eq!(c.eval(picture)[3], 1.0);
     }
 
     #[test]

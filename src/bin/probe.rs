@@ -1086,6 +1086,17 @@ fn main() -> Result<()> {
                 n3ds::gf::collect(&d, &mut parts);
                 let shaders: Vec<_> = parts.shaders.iter().collect();
                 println!("#{m} models {:?} textures {:?} shaders {}", parts.models.iter().map(|x| x.name()).collect::<Vec<_>>(), parts.textures.iter().map(|t| &t.name).collect::<Vec<_>>(), shaders.len());
+                // SAVE=<folder>: the pictures as they are
+                if let Ok(dir) = std::env::var("SAVE") {
+                    std::fs::create_dir_all(&dir)?;
+                    for t in parts.textures.iter().filter_map(|t| t.decode().ok()) {
+                        let name = format!("{m}_{}", t.name);
+                        let im = image::RgbaImage::from_raw(t.width, t.height, t.rgba).context("size")?;
+                        im.save(Path::new(&dir).join(format!("{name}.png")))?;
+                        // The opacity often says something else.
+                        image::GrayImage::from_fn(im.width(), im.height(), |x, y| image::Luma([im.get_pixel(x, y)[3]])).save(Path::new(&dir).join(format!("{name}.a.png")))?;
+                    }
+                }
                 for x in &parts.models {
                     match x.model(&shaders, &mut |n| parts.textures.iter().find(|t| t.name == n)?.decode().ok()) {
                         Ok(m) => println!("  {} joints {} meshes {} vertices {} triangles {} materials {:?}", m.name, m.joint_names.len(), m.meshes.len(), m.vertices.len(), m.indices.len() / 3, m.materials.iter().map(|x| (&x.name, x.alpha, x.texture.is_some())).collect::<Vec<_>>()),
@@ -1139,7 +1150,7 @@ fn main() -> Result<()> {
                 let used = || m.indices[x.indices.start as usize..x.indices.end as usize].iter().map(|i| &m.vertices[*i as usize]);
                 let range = |f: &dyn Fn(&pkm_rom_viewer::scene::Vertex) -> f32| used().map(f).fold((f32::MAX, f32::MIN), |a, v| (a.0.min(v), a.1.max(v)));
                 let show = |l: Vec<(f32, f32)>| l.iter().map(|(a, b)| format!("{a:.2}..{b:.2}")).collect::<Vec<_>>().join(" ");
-                println!("mesh {} -> {} color {} uv {}", x.name, m.materials[x.material].name, show((0..4).map(|k| range(&|v| v.color[k])).collect()), show((0..2).map(|k| range(&|v| v.uv[k])).collect()));
+                println!("mesh {} -> {} normal {} color {} uv {}", x.name, m.materials[x.material].name, show((0..3).map(|k| range(&|v| v.normal[k])).collect()), show((0..4).map(|k| range(&|v| v.color[k])).collect()), show((0..2).map(|k| range(&|v| v.uv[k])).collect()));
             }
             // Where a picture on top is missing in single places
             let of = &m;

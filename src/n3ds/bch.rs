@@ -735,6 +735,11 @@ impl Layout {
         Self { address, stride, attributes, constant, shift: if scales.is_some() { [0.0; 4] } else { shift }, bytes: scales.is_some() }
     }
 
+    /// Whether all vertices share one normal
+    pub fn has_one_normal(&self) -> bool {
+        self.constant.iter().any(|c| c.0 == 1)
+    }
+
     /// Whether a texture unit has coordinates of its own
     pub fn has_coordinates(&self, unit: usize) -> bool {
         self.attributes.iter().any(|a| a.name == 4 + unit as u64)

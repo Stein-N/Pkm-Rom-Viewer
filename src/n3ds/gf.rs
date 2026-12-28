@@ -351,6 +351,12 @@ impl GfModel<'_> {
             r.at = end;
         }
         split(&mut out, &layers, &mut colored, uvs);
+        // Some parts only hide what is behind them: nothing of their own color, all of what
+        // is there. Without them the rest is what one sees.
+        let unseen = |m: &Mesh| paints.get(m.material).is_some_and(|p| p.0.operation >> 8 & 1 == 1 && p.0.blend >> 16 & 0xFF == 0x10);
+        if !out.meshes.iter().all(unseen) {
+            out.meshes.retain(|m| !unseen(m));
+        }
         finish(&mut out, &colored, &mut |k, look| Ok(paints[k].0.clone().bake(&mut get, Look { share: paints[k].1, ..look }).1))?;
         Ok(out)
     }
@@ -401,6 +407,7 @@ impl GfModel<'_> {
             };
             out.combiner.set_constant(stage, rgba(color));
         }
+        out.combiner.follows_rim = true;
         out.diffuse = colors[11].to_le_bytes();
         Ok(out)
     }
@@ -658,15 +665,47 @@ fn mesh(r: &mut Reader, bones: usize, out: &mut Model, uvs: &mut Vec<Coordinates
         let material = out.materials.iter().position(|m| m.name == p.material).unwrap_or(0);
         let unit = out.materials[material].unit as u64;
         let skin = if bones == 0 { Skin::Fixed } else { Skin::Smooth(bones) };
+        let first = out.vertices.len();
         layout.add(vertices, &raw, 0, &p.table, skin, (&name, material, unit), out)?;
+        if layout.has_one_normal() {
+            face_forward(out, first);
+        }
         uvs.extend(layout.coordinates(vertices, &raw)?);
     }
     Ok(())
 }
 
+/// Some eyes have a single normal that points into the head. The game does not shade them;
+/// here they have to face the way their triangles do. They are the last mesh of the model.
+fn face_forward(out: &mut Model, first: usize) {
+    let Some(mesh) = out.meshes.last() else { return };
+    let list = &out.indices[mesh.indices.start as usize..mesh.indices.end as usize];
+    let faces: Vec3 = list.as_chunks::<3>().0.iter().map(|t| {
+        let [a, b, c] = t.map(|i| Vec3::from(out.vertices[i as usize].pos));
+        (b - a).cross(c - a)
+    }).sum();
+    for v in &mut out.vertices[first..] {
+        let n = Vec3::from(v.normal);
+        if n.dot(faces) < 0.0 {
+            v.normal = (-n).to_array();
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn single_normals_face_the_way_of_the_triangles() {
+        let v = |x: f32, y: f32| Vertex { pos: [x, y, 0.0], normal: [0.0, 0.0, -1.0], ..Default::default() };
+        let mut m = Model { name: String::new(), vertices: vec![v(9.0, 9.0), v(0.0, 0.0), v(1.0, 0.0), v(0.0, 1.0)], indices: vec![1, 2, 3], meshes: vec![Mesh { name: String::new(), material: 0, indices: 0..3 }], materials: Vec::new(), textures: Vec::new(), joint_names: Vec::new(), rest: Vec::new(), rig: crate::scene::Rig::Tree(Default::default()) };
+        face_forward(&mut m, 1);
+        assert_eq!(m.vertices.iter().map(|v| v.normal[2]).collect::<Vec<_>>(), [-1.0, 1.0, 1.0, 1.0]);
+        m.indices = vec![1, 3, 2];
+        face_forward(&mut m, 1);
+        assert_eq!(m.vertices[1].normal[2], -1.0);
+    }
 
     #[test]
     fn masks_split_triangles_where_they_change() {
