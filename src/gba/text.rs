@@ -7,7 +7,7 @@ const LOW: &str = " ÀÁÂÇÈÉÊËÌ_ÎÏÒÓÔŒÙÚÛÑßàá_çèéêëì_�
 /// Signs from 0xAB on
 const SIGNS: &str = "!?.-·…“”‘’♂♀$,×/";
 
-fn character(b: u8) -> Option<char> {
+pub fn character(b: u8) -> Option<char> {
     let from = |start: u8, i: u8| Some((start + i) as char);
     match b {
         0x00..=0x2E => LOW.chars().nth(b as usize).filter(|c| *c != '_'),

@@ -243,10 +243,21 @@ pub fn items(rom: &Rom) -> Vec<String> {
     table.map_or_else(Vec::new, |t| (0..600).map(|k| t + ITEM * k).take_while(|o| real(*o)).map(name).collect())
 }
 
-pub fn item_icons(rom: &Rom, items: &[String]) -> Vec<Entry> {
+fn icon_table(rom: &Rom) -> Option<(usize, usize)> {
     let packed = |i: usize, sizes: &[usize]| rom.aligned(rom.word(i)).and_then(|a| rom.packed(a)).is_some_and(|n| sizes.contains(&n));
     let tables = rom.tables(2, 100, |i, _| packed(i, &[0x120, 0x200]) && packed(i + 1, &[0x20]));
-    let Some(&(table, count)) = tables.iter().max_by_key(|t| t.1) else { return Vec::new() };
+    tables.into_iter().max_by_key(|t| t.1)
+}
+
+/// For every item the first one with the same icon; only that is listed.
+pub fn shared_icons(rom: &Rom) -> Vec<usize> {
+    let Some((table, count)) = icon_table(rom) else { return Vec::new() };
+    let look = |i: usize| rom.data.get(table + 8 * i..table + 8 * i + 8);
+    (0..count).map(|i| (0..i).find(|k| look(*k) == look(i)).unwrap_or(i)).collect()
+}
+
+pub fn item_icons(rom: &Rom, items: &[String]) -> Vec<Entry> {
+    let Some((table, count)) = icon_table(rom) else { return Vec::new() };
     // Items that share a picture, such as machines, are listed once.
     let mut seen: BTreeMap<(usize, usize), usize> = BTreeMap::new();
     let mut out: Vec<Entry> = Vec::new();

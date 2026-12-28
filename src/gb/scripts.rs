@@ -8,7 +8,7 @@ use super::rom::{ANY, BANK, Rom};
 use super::tables::{Index, item_id, pokemon_id};
 use super::texts::{self, End};
 use crate::bytes::Bytes;
-use crate::gamedata::Dataset;
+use crate::gamedata::{Dataset, Users, title, used_by};
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -16,9 +16,6 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 pub fn address(at: usize) -> String {
     format!("{:02X}.{:04X}", at / BANK, if at < BANK { at } else { at % BANK + BANK })
 }
-
-/// Where something is used: map, and person, sign or the like
-type Users = Vec<(String, String)>;
 
 pub struct Scripts {
     /// Places of the scripts to translate, with their users
@@ -520,7 +517,7 @@ impl Scripts {
         let programs = std::mem::take(&mut self.programs);
         for (at, (mut value, users)) in programs {
             value["used_by"] = used_by(&users);
-            out.add("scripts", format!("script/{}", address(at)), title(&users, at, out), value);
+            out.add("scripts", format!("script/{}", address(at)), title(&users, address(at), out), value);
         }
         self.write_texts(out);
     }
@@ -784,16 +781,6 @@ fn movement(rom: &Rom, mut at: usize) -> Value {
         }
     }
     out.into()
-}
-
-fn used_by(users: &Users) -> Value {
-    users.iter().filter(|u| !u.0.is_empty()).map(|(map, who)| json!({"map": map, "by": who})).collect()
-}
-
-/// "Alabastia · person/2", or the address for one that nobody uses directly
-fn title(users: &Users, at: usize, out: &Dataset) -> String {
-    let Some((map, who)) = users.first().filter(|u| !u.0.is_empty()) else { return address(at) };
-    format!("{} · {who}", out.get(map).map_or(map.as_str(), |m| m.name.as_str()))
 }
 
 /// Length of an instruction of the processor

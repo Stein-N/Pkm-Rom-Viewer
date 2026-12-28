@@ -3,14 +3,16 @@
 use super::gallery::{self, Order, Picture};
 use super::maps::Atlas;
 use super::rom::Rom;
-use super::{backdrops, figures, objects, names, sappy, screens};
+use super::{backdrops, data, figures, objects, names, sappy, screens};
 use crate::audio::Sound;
+use crate::gamedata::Dataset;
 use crate::library::{Asset, Kind, LoadedModel, Source};
 use crate::scene::Texture;
 use crate::species;
 use crate::bytes::Bytes;
 use anyhow::{Context, Result, bail};
 use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, OnceLock};
 use std::path::Path;
 
 /// An asset and how to draw it
@@ -36,6 +38,7 @@ pub struct GbaSource {
     atlas: Option<Atlas>,
     assets: Vec<Asset>,
     locs: Vec<Loc>,
+    data: OnceLock<Arc<Dataset>>,
 }
 
 impl GbaSource {
@@ -66,7 +69,7 @@ impl GbaSource {
         let known: HashSet<usize> = list.iter().flat_map(|e| e.picture.data()).collect();
         list.extend(screens::list(&rom, &known));
         number_namesakes(&mut list);
-        let mut source = Self { rom, atlas, assets: Vec::new(), locs: Vec::new() };
+        let mut source = Self { rom, atlas, assets: Vec::new(), locs: Vec::new(), data: OnceLock::new() };
         for e in list {
             source.assets.push(e.asset);
             source.locs.push(Loc::Picture(e.picture));
@@ -99,6 +102,14 @@ impl GbaSource {
             let (group, name) = names::song(edition, k, player as u32);
             self.add_sound(group, format!("song/{k}"), name, Loc::Song(at));
         }
+    }
+
+    /// For the number of every song the listed one with the same notes
+    fn same_songs(&self) -> HashMap<String, String> {
+        let Some((table, count)) = sappy::songs(&self.rom) else { return HashMap::new() };
+        let listed: HashMap<usize, &str> =
+            self.locs.iter().zip(&self.assets).filter_map(|(l, a)| if let Loc::Song(at) = l { Some((*at, a.path.as_str())) } else { None }).collect();
+        (0..count).filter_map(|k| Some((format!("song/{k}"), (*listed.get(&self.rom.follow(table + 8 * k).ok()?)?).to_owned()))).collect()
     }
 
     fn list_cries(&mut self, order: &Order) {
@@ -136,6 +147,12 @@ impl Source for GbaSource {
     }
     fn assets(&self) -> &[Asset] {
         &self.assets
+    }
+    fn has_data(&self) -> bool {
+        true
+    }
+    fn data(&self) -> Option<Arc<Dataset>> {
+        Some(self.data.get_or_init(|| Arc::new(data::read(&self.rom, self.atlas.as_ref(), self.same_songs()))).clone())
     }
     fn load_model(&self, _asset: usize, _variant: usize) -> Result<LoadedModel> {
         bail!("not a model")

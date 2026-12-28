@@ -95,7 +95,9 @@ impl MapView {
         let rect = ui.available_rect_before_wrap();
         let resp = ui.allocate_rect(rect, Sense::click_and_drag());
         let (w, h) = (number(&v["width"]).unwrap_or(1.0), number(&v["height"]).unwrap_or(1.0));
-        let area = self.pan.update(ui, &resp, rect, vec2(w * 16.0, h * 16.0), 0.8);
+        // Room for the buttons and the name of the neighbor in the north
+        let free = Rect::from_min_max(rect.min + vec2(0.0, 76.0), rect.max);
+        let area = self.pan.update(ui, &resp, free, vec2(w * 16.0, h * 16.0), 0.88);
         let size = self.pan.zoom * 16.0;
         let p = ui.painter().with_clip_rect(rect);
         p.rect_filled(rect, 0.0, theme::BG);
@@ -125,7 +127,7 @@ impl MapView {
                 }
                 let sprite = e["sprite"].as_str().filter(|_| *key == "people").and_then(|s| pictures.get(ui.ctx(), source, s));
                 match sprite {
-                    Some(t) => person(&p, c, t, e["facing"].as_str().unwrap_or_default()),
+                    Some(t) => person(&p, c, t, e),
                     None => mark(&p, c, key, *color),
                 }
                 if self.focus == Some((layer, n)) {
@@ -222,7 +224,13 @@ fn neighbors(ui: &Ui, p: &egui::Painter, d: &Dataset, v: &Value, area: Rect, siz
             Some("west") => (pos2(area.left() - 8.0, area.top() + middle(h, &map.value["height"])), Align2::RIGHT_CENTER),
             _ => (pos2(area.right() + 8.0, area.top() + middle(h, &map.value["height"])), Align2::LEFT_CENTER),
         };
-        let text = p.layout_no_wrap(map.name.clone(), theme::bold(13.0), Color32::PLACEHOLDER);
+        // One dives to places below, they are at no edge.
+        let (at, align, name) = match c["direction"].as_str() {
+            Some("dive") => (area.right_bottom() + vec2(0.0, 28.0), Align2::RIGHT_TOP, format!("Tauchen: {}", map.name)),
+            Some("emerge") => (area.right_bottom() + vec2(0.0, 28.0), Align2::RIGHT_TOP, format!("Auftauchen: {}", map.name)),
+            _ => (at, align, map.name.clone()),
+        };
+        let text = p.layout_no_wrap(name, theme::bold(13.0), Color32::PLACEHOLDER);
         let r = align.anchor_size(at, text.size());
         let resp = ui.interact(r.expand(5.0).intersect(p.clip_rect()), ui.scope_id().with(("neighbor", n)), Sense::click());
         p.galley(r.min, text, if resp.hovered() { theme::ACCENT } else { theme::MUTED });
@@ -262,24 +270,25 @@ fn mark(p: &egui::Painter, c: Rect, key: &str, color: Color32) {
 
 /// Draws the picture for the direction. The sheets hold down, up and left side
 /// by side; right is left in the mirror.
-fn person(p: &egui::Painter, c: Rect, t: &super::pictures::Picture, facing: &str) {
+fn person(p: &egui::Painter, c: Rect, t: &super::pictures::Picture, e: &Value) {
     let (w, h) = (t.width as f32, t.height as f32);
-    let single = if t.width >= 2 * t.height { h } else { w };
-    let count = (w / single).floor();
+    let side = |key: &str, all: f32| number(&e["sprite_size"][key]).unwrap_or(16.0).clamp(1.0, all);
+    let (fw, fh) = (side("width", w), side("height", h));
+    let facing = e["facing"].as_str().unwrap_or_default();
     let n = match facing {
         "up" => 1.0,
         "left" | "right" => 2.0,
         _ => 0.0,
     };
-    let n = if n < count { n } else { 0.0 };
-    let (mut a, mut b) = (n * single / w, (n + 1.0) * single / w);
-    if facing == "right" && count > 2.0 {
+    let n = if n < (w / fw).floor() { n } else { 0.0 };
+    let (mut a, mut b) = (n * fw / w, (n + 1.0) * fw / w);
+    if facing == "right" && n > 0.0 {
         std::mem::swap(&mut a, &mut b);
     }
     // People stand on their field, and tall ones reach into the next.
-    let size = vec2(single, h) / 16.0 * c.width();
+    let size = vec2(fw, fh) / 16.0 * c.width();
     let r = Rect::from_min_size(pos2(c.center().x - size.x / 2.0, c.bottom() - size.y), size);
-    p.image(t.handle.id(), r, Rect::from_min_max(pos2(a, 0.0), pos2(b, 1.0)), Color32::WHITE);
+    p.image(t.handle.id(), r, Rect::from_min_max(pos2(a, 0.0), pos2(b, fh / h)), Color32::WHITE);
 }
 
 /// The fields on which a trainer notices somebody

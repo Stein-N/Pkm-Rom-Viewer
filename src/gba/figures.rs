@@ -66,14 +66,28 @@ fn described(rom: &Rom, i: usize) -> bool {
         && [4, 6, 7].iter().all(|k| rom.aligned(rom.word(i + k)).is_some())
 }
 
-pub fn list(rom: &Rom) -> Vec<Entry> {
-    let (palettes, edition) = (palettes(rom), names::edition(rom));
+/// Descriptions of the figures by their number
+fn infos(rom: &Rom) -> Vec<Option<usize>> {
     let known: HashSet<usize> = (0x40..rom.words()).filter(|&i| described(rom, i)).map(|i| 4 * i).collect();
     // A few entries stand for figures whose look the game chooses.
     let points = |i: usize| rom.place(rom.word(i)).is_some_and(|a| known.contains(&a));
     let tables = rom.tables(1, 100, |i, _| points(i) || (points(i + 1) && points(i.saturating_sub(1))));
     let Some(&(table, count)) = tables.iter().max_by_key(|t| t.1) else { return Vec::new() };
-    let infos: Vec<Option<usize>> = (0..count).map(|k| rom.follow(table + 4 * k).ok().filter(|a| known.contains(a))).collect();
+    (0..count).map(|k| rom.follow(table + 4 * k).ok().filter(|a| known.contains(a))).collect()
+}
+
+/// Size of a figure in pixels, and the first one that looks the same; only
+/// that is listed.
+pub fn looks(rom: &Rom) -> Vec<Option<(usize, (u16, u16))>> {
+    let d = &rom.data;
+    let look = |a: usize| Some((rom.follow(a + 0x1C).ok()?, d.u16_at(a + 2).ok()?, (d.u16_at(a + 8).ok()?, d.u16_at(a + 10).ok()?)));
+    let looks: Vec<_> = infos(rom).into_iter().map(|a| a.and_then(look)).collect();
+    looks.iter().map(|l| l.and_then(|(images, palette, size)| Some((looks.iter().position(|o| o.is_some_and(|o| (o.0, o.1) == (images, palette)))?, size)))).collect()
+}
+
+pub fn list(rom: &Rom) -> Vec<Entry> {
+    let (palettes, edition) = (palettes(rom), names::edition(rom));
+    let infos = infos(rom);
     // Lists of pictures end where the next one starts.
     let starts: HashSet<usize> = infos.iter().flatten().filter_map(|a| rom.follow(a + 0x1C).ok()).collect();
     let mut out = Vec::new();
