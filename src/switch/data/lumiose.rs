@@ -202,6 +202,12 @@ fn registered(d: &[u8]) -> Vec<Found> {
     areas.into_iter().filter_map(place).collect()
 }
 
+/// "spawner_npc_talk_t1_i008_1_0001" -> "t1_i008_1": the longest name of an area within
+fn area_in<'a>(name: &str, areas: &'a [String]) -> Option<&'a String> {
+    let starts = std::iter::once(0).chain(name.match_indices('_').map(|(i, _)| i + 1));
+    starts.filter_map(|i| area_of(&name[i..], areas)).max_by_key(|a| a.len())
+}
+
 fn survey(fs: &Trpfs, areas: &[String]) -> Survey {
     let packs: Vec<u32> = (0..fs.packs.len() as u32).filter(|p| fs.packs[*p as usize].name.starts_with("arc/worldik_scene")).collect();
     let mut out = Survey { found: Vec::new(), outlines: Vec::new(), extents: HashMap::new() };
@@ -324,15 +330,17 @@ pub fn places(p: &Paldea, pictures: &dyn Fn(&str) -> bool, scripts: &mut Scripts
         let [x, z] = [0, 2].map(|k| at[k].as_f64().unwrap_or(0.0) as f32);
         ends.is_none_or(|(lo, hi)| x >= lo.x && x <= hi.x && z >= lo.z && z <= hi.z)
     };
+    // The corner of the city reaches the origin, around which all rooms are.
+    let at_origin = |at: &Value| [0, 2].iter().all(|k| at[*k].as_f64().unwrap_or(0.0).abs() < 100.0);
     // None for rooms that only a script knows
     let home = |o: &Row, at: &Value| -> Option<String> {
         let zone = o.row("zoneInfo").and_then(|z| z.text("zoneId").map(str::to_owned)).filter(|z| areas.contains(z));
         let scene = o.text("createScenePath").and_then(|s| area_of(s.rsplit('/').next().unwrap_or(s), &areas)).cloned();
-        // Some only say "here". Their names begin with the area.
-        let named = o.text("objectName").and_then(|n| area_of(n.trim_start_matches("spawner_").trim_start_matches("itb_").trim_start_matches("spn_"), &areas)).cloned();
+        // Some only say "here". Their names contain the area.
+        let named = o.text("objectName").and_then(|n| area_in(n, &areas)).cloned();
         match zone.or(scene).or(named) {
             Some(a) if a != "t1" => Some(a),
-            _ => in_city(at).then(|| around(at)),
+            _ => in_city(at).then(|| around(at)).filter(|a| a != "t1" || !at_origin(at)),
         }
     };
     let mut wild: HashMap<String, Value> = HashMap::new();
@@ -596,5 +604,7 @@ mod tests {
         assert_eq!(area_of("t1_i011_gimmick", &areas).map(String::as_str), Some("t1_i011"));
         assert_eq!(area_of("t1_bk01", &areas).map(String::as_str), Some("t1"));
         assert_eq!(area_of("t10_a", &areas), None);
+        assert_eq!(area_in("spawner_npc_talk_t1_i011_0001", &areas).map(String::as_str), Some("t1_i011"));
+        assert_eq!(area_in("spawner_subgift_001", &areas), None);
     }
 }

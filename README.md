@@ -337,7 +337,8 @@ zusammen, mit Gebäuden, Türen und bewegtem Wasser, in Schwarz/Weiß auch mit d
 Jahreszeiten. Höhlen und
 Innenräume sind eigene Karten in derselben Liste. Bei Karmesin/Purpur zeigt er die
 offenen Welten Paldea, Kitakami und Blaubeer-Terrarium und unter „Innenräume“ rund 90 Räume und
-Höhlen. Ein Klick auf einen Ort
+Höhlen. Von Legenden: Z-A zeigt er Illumina City mit 116 weiteren Gebieten und Räumen, von
+Legenden: Arceus Jubeldorf, die fünf Gebiete der Hisui-Region und die Räume. Ein Klick auf einen Ort
 fliegt dorthin. Getestet mit allen acht deutschen DS-Spielen außer Schwarz 2, mit Omega Rubin
 und mit Karmesin.
 
@@ -348,7 +349,7 @@ einer Markierung am Ziel. „Zur Karte“ führt dorthin, auch in eine andere Ka
 „Zurück“ wieder an die alte Stelle. Teilen sich mehrere Karten dieselben Räume, etwa die
 Pokémon-Center, lässt sich in der Leiste wählen, wessen Personen und Warps erscheinen.
 
-Karmesin und Purpur haben dieselbe Reihe. Dazu kommen Items, wilde Pokémon mit festem Platz,
+Die Spiele für die Switch haben dieselbe Reihe. Dazu kommen Items, wilde Pokémon mit festem Platz,
 Raid-Kristalle, Flugpunkte und die Kollision: grün, worauf man steht, rot, woran man hängen bleibt.
 Die Kollision liest der Viewer erst, wenn man sie einschaltet.
 
@@ -453,7 +454,7 @@ Auswahl der Variante wechselt zwischen zwei Frisuren mit passender Uniform.
 
 ## Reiter „Daten“
 
-Für die Spiele für Game Boy, Game Boy Advance und Nintendo DS sowie für Karmesin und Purpur gibt es
+Für die Spiele für Game Boy, Game Boy Advance und Nintendo DS sowie für Karmesin, Purpur, Legenden: Z-A und Legenden: Arceus gibt es
 neben Texturen und Sounds den Reiter „Daten“:
 
 - Links stehen die Tabellen. Die Suche darüber gilt für alle zugleich und findet auch, was auf den
@@ -471,7 +472,7 @@ neben Texturen und Sounds den Reiter „Daten“:
 
 ## Spieldaten im JSON-Format
 
-Aus den Pokémon-Spielen für Game Boy, Game Boy Advance und Nintendo DS sowie aus Karmesin und Purpur liest der Viewer auch Werte, Karten, Texte und Skripte. Jeder
+Aus den Pokémon-Spielen für Game Boy, Game Boy Advance und Nintendo DS sowie aus Karmesin, Purpur und beiden Legenden liest der Viewer auch Werte, Karten, Texte und Skripte. Jeder
 Datensatz ist ein JSON-Objekt mit `id` und `name`. Datensätze verweisen über diese IDs
 aufeinander, zum Beispiel `"move": "move/33"`. Die IDs bleiben gleich, solange sich die ROM nicht
 ändert. Bilder und Sounds nennen ihren Pfad im Viewer (`pokemon/25/front`, `cry/25`,
@@ -673,7 +674,7 @@ Woher die Daten kommen:
   Spielfiguren, `{COUNT:1:|n}` für Einzahl und Mehrzahl, `{EDITION:…|…}` für Karmesin und Purpur.
 - Skripte: `script/<Ereignis>.<Funktion>`. `command` ist die aufgerufene Funktion, `arguments` ihre Werte,
   `result` der Name des Ergebnisses für spätere Befehle. `set`, `if`, `goto`, `for` und `return` geben den
-  Ablauf wieder. Das Spiel speichert Namen nur als Prüfsumme. Etwa 61 Prozent der Aufrufe sind benannt,
+  Ablauf wieder. Das Spiel speichert Namen nur als Prüfsumme. Etwa 77 Prozent der Aufrufe sind vollständig benannt,
   die übrigen tragen die Prüfsumme und `"unknown": "name"`. Bei `"unknown": "class"` ist nur
   die Klasse unbekannt, der Name der Funktion steht da. Der Hinweis im Viewer zählt diese nicht mit. `"unknown": "machine_code"` sind Funktionen
   des Programms selbst.
@@ -681,6 +682,40 @@ Woher die Daten kommen:
 - Nicht enthalten: Musik der Gebiete als Datei (nur `music_name`), die Wege der Passanten, die Kleidung
   der Läden, das Preisgeld in Pokédollar, die Aufgaben, Kollisionsformen ohne Netz (Kugeln, Quader) und
   Hilfsfunktionen der Skripte, die zu keinem Ereignis gehören.
+
+**Zusätzlich in Legenden: Z-A und Legenden: Arceus**
+
+| Daten | Legenden: Z-A | Legenden: Arceus |
+| --- | --- | --- |
+| Pokémon, Attacken | `avalon/data/…` wie in Karmesin | `bin/pml/…`, je Attacke eine Datei |
+| Items | Datei im Paket `world/exl/donut`, erkannt an den Namen der Symbole | `bin/pml/item/item.dat` |
+| Personen, Pokémon, Items auf der Karte | `world/ik_data/…` (FlatBuffers mit Schema) | `bin/field/param/placement/…` in `resident_release.gfpak` |
+| Türen, Aufgaben, Auslöser | `ik_event/bin/…` (FlatBuffers ohne Schema) | `bin/event/event_progress/…` |
+| Skripte | `script/lua/bin/release/` (Lua 5.4, Namen als Prüfsumme) | `bin/haxe/release/` (Lua 5.3, Namen im Klartext) |
+| Gelände | nur Modelle, kein Höhenraster | Höhenraster und Pflanzen in `bin/archive/field/terrain/` |
+
+- Neue Tabelle `quests`: Aufgaben mit `steps` (Beschreibung, Ziel, Orte) und `prizes`. `kind` ist `main`,
+  `sub` oder in Z-A auch `dlc` und `mj`.
+- Attacken haben in Z-A `cooldown_seconds`, `range_m` (kleinste und größte Reichweite), `effect_seconds` und
+  `mega_power`, in Arceus `strong_style` und `agile_style`. Dort sagt `mastered_at` bei `level_moves`, ab
+  welchem Level das Pokémon die Attacke gemeistert hat.
+- Trainer haben in Z-A `rank`, `mega_evolves`, `sight` und `hearing_range`, ihre Pokémon `plus_moves`. Nur ein Teil
+  hat einen eigenen Namen, die übrigen heißen wie im Spiel, etwa `za_rank_b_01`.
+- Wilde Pokémon: `alpha` markiert Elite-Pokémon in Arceus, `alpha_chance` und `alpha_extra_levels` gelten in Z-A. In
+  Arceus stehen `time_factors` und `weather_factors` in der Reihenfolge des Spiels, −1 heißt „wie üblich“.
+- Karten: In Z-A gehören Straßen, Bezirke und Sektoren mit `part_of` zu `map/t1`. In Arceus nennt `belongs_to`
+  das Gebiet, zu dem ein Raum gehört. Die Ausdehnung richtet sich dort nach dem Inhalt, denn das Spiel nennt keine.
+- Auslöser stehen in der Tabelle `scripts` als `script/trigger.<Objekt>` mit `"language": "table"`. `when`
+  beginnt einen Fall mit seiner Bedingung. In Z-A steht hinter einer Bedingung in eckigen Klammern die Nummer
+  des Vergleichs, deren Bedeutung nicht im Spiel steht. Aktionen, deren Bedeutung oder Name unbekannt ist,
+  tragen die Nummer und `unknown`.
+- Skripte in Z-A: Rund 17 Prozent der Aufrufe sind vollständig benannt. Bei 68 Prozent ist die Funktion bekannt,
+  nur der Name der Klasse nicht (`"unknown": "class"`). In Arceus sind alle Aufrufe benannt.
+- Nicht enthalten: Kollision der Gebäude aus Quadern und Kugeln, in Z-A Personen, zu denen das Spiel keinen Raum
+  nennt, und die Pokémon im Hyperraum, in Arceus das Preisgeld, die Belohnungen der Pokédex-Aufgaben und die
+  Zeitpunkte der Massenausbrüche. Bei Entwicklungen in Arceus steht `number`, wo das Spiel eine zusätzliche
+  Bedingung nur als Nummer nennt.
+- In der Weltansicht stehen Orte so, wie sie ohne den Verlauf der Geschichte aussehen.
 
 ## Bekannte Grenzen
 
@@ -728,7 +763,7 @@ git push origin 0.6.0
 - `src/cast.rs`: Namen der Charaktere
 - `src/sorting.rs`: Kategorien nach Namen, für Sounds, Attacken und unbekannte Spiele
 - `src/switch`: TRPFS-Archive, Trinity-Formate, BNTX, Wwise, Kollision
-- `src/switch/data`: Spieldaten von Karmesin und Purpur
+- `src/switch/data`: Spieldaten von Karmesin, Purpur und beiden Legenden
 - `src/lua`: liest übersetzte Lua-Skripte und macht daraus lesbare Schritte
 - `src/gfpak`: Let's Go und Schwert/Schild mit GFPAK-Archiven, Modellen und Animationen
 - `src/unity`: Strahlender Diamant mit Asset-Bundles, Modellen, Animationen und Bildern
