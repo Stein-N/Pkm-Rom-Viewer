@@ -72,7 +72,7 @@ impl Current {
 
     fn autoplay(&mut self) {
         let clips = &self.data.clips;
-        let wanted = ["defaultwait01_loop", "battlewait01_loop", "defaultidle01", "wait01_loop", "ba10_waitA01", "wait_f", "wait_b"];
+        let wanted = ["defaultwait01_loop", "battlewait01_loop", "defaultidle01", "wait01_loop", "ba10_waitA01", "wait_f", "wait_b", "0000 Stehen"];
         if let Some(i) = wanted.iter().find_map(|w| clips.iter().position(|c| c.name.contains(w))) {
             self.active.insert(clips[i].kind, i);
         }

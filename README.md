@@ -15,7 +15,7 @@ Sounds aus eigenen Spiel-Dumps. Es läuft kein Browser und kein Webserver mit.
 | Switch (Let's Go, Schwert/Schild) | entpackter Spielordner mit `romfs/bin/archive` | GFBMDL-Modelle, GFBANM-Animationen, BNTX-Texturen, Menübilder, Wwise-Sound |
 | Switch (Legenden: Arceus, Legenden: Z-A) | entpackter Spielordner mit `romfs` | Trinity-Modelle, Figuren aus Einzelteilen, Animationen, Texturen, Menübilder, Wwise-Sound |
 | Switch (Strahlender Diamant) | entpackter Spielordner mit `romfs/Data` | Unity-Modelle mit Animationen, Texturen, Menübilder, Wwise-Sound |
-| Switch 2 (Pokopia) | entpackter Spielordner mit `base/romfs/motor_asset_re` | G1M-Modelle mit Skelett, G1T-Texturen und Menübilder |
+| Switch 2 (Pokopia) | entpackter Spielordner mit `base/romfs/motor_asset_re` | G1M-Modelle mit Skelett, G2A-Animationen, G1T-Texturen, Menübilder, KTSR-Sound |
 
 Andere NDS- und 3DS-Spiele mit denselben Formaten öffnen sich ebenfalls. Dort sortiert
 der Viewer nach dem Aufbau der Archive und den Namen im Spiel, das ist gröber.
@@ -206,6 +206,10 @@ steht am Ende unter „Weitere“.
   Spiel sie genauso nennt wie ein Item. Sonst steht dort der interne Name in
   japanischer Umschrift. Zu rund 1400 Modellen nennt das Spiel keinen Namen. Bei
   ihnen steht, mit welchem benannten Modell sie sich Texturen teilen.
+- Pokopia: Animationen heißen nach dem, was das Spiel dazu sagt, zum Beispiel „1001 Gehen · Schleife“.
+  Ohne Angabe bleibt die Nummer. Augen und Mund lassen sich getrennt dazuschalten.
+- Pokopia: Die Sounds sind in Musik, CDs, Rufe und Effekte sortiert. Rund 400 Effekte haben nur
+  eine Nummer.
 - Pokopia: Augen, Münder, Flügel und Ähnliches gibt es oft in mehreren
   Fassungen. Der Viewer zeigt die übliche, die anderen stehen in der Auswahl der
   Varianten.
@@ -548,8 +552,10 @@ aus dem Arbeitsspeicher.
 
 - Switch-Materialien sind angenähert. Spezialeffekte wie Feuer, Wasser und
   Augenglanz sehen im Spiel anders aus.
-- Pokopia: Animationen, Sounds und Karten werden noch nicht gelesen. Die Pokémon
-  stehen deshalb in der Grundhaltung, in der ihre Modelle gebaut sind.
+- Pokopia: Karten werden noch nicht gelesen. Etwa zehn Pokémon haben nur Gesichts-, aber keine
+  Körperanimationen, darunter Mimigma und Gierspenst.
+- Pokopia: Das Spiel sagt nicht, welche Animation zu welchem Gegenstand gehört. Der Viewer bietet
+  alle mit passendem Skelett an, manche stammen deshalb von einem ähnlichen Gegenstand.
 - 3DS-Materialien werden bei gleichmäßigem Licht in eine Textur gerechnet.
   Glanz, Randlicht und Spiegelungen fehlen.
 - 3DS-Dateien im Format CGFX (viele Attacken-Effekte) werden nicht gelesen.
@@ -587,7 +593,7 @@ git push origin 0.6.0
 - `src/switch`: TRPFS-Archive, Trinity-Formate, BNTX, Wwise
 - `src/gfpak`: Let's Go und Schwert/Schild mit GFPAK-Archiven, Modellen und Animationen
 - `src/unity`: Strahlender Diamant mit Asset-Bundles, Modellen, Animationen und Bildern
-- `src/katana`: Pokopia mit Archiv, Objektdatenbanken, Texttabellen, G1M und G1T
+- `src/katana`: Pokopia mit Archiv, Objektdatenbanken, Texttabellen, G1M, G1T, Animationen und Sounds
 - `src/gamedata.rs`: Spieldaten aller Spiele in einer gemeinsamen Form
 - `src/games.rs`: erkennt Spiele an ihren Kopfdaten, für die Startseite
 - `src/folders.rs`: Ordner für Spiele und Exporte, Einstellungen
