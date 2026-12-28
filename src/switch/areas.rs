@@ -6,7 +6,7 @@ use super::trpfs::Trpfs;
 use super::{havok, model, scene, world};
 use crate::world::{Builder, Layer, Place, World};
 use anyhow::{Result, bail};
-use glam::Mat4;
+use glam::{Mat4, Vec3};
 use rayon::prelude::*;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -130,6 +130,9 @@ impl Area {
         }
         if self.name == CITY {
             world.places = places(fs);
+            // Hills lie far around the city.
+            let ends = world.places.iter().map(|p| (p.position - Vec3::new(p.radius, 0.0, p.radius), p.position + Vec3::new(p.radius, 0.0, p.radius)));
+            world.focus = ends.reduce(|a, b| (a.0.min(b.0), a.1.max(b.1)));
         }
         Ok(world)
     }

@@ -92,6 +92,10 @@ impl Flight {
     fn new(world: &World, aspect: f32) -> Self {
         let (lo, hi) = world.bounds();
         let mut camera = Camera::frame((lo, hi), aspect);
+        if let Some(part) = world.focus {
+            let near = Camera::frame(part, aspect);
+            (camera.target, camera.distance) = (near.target, near.distance);
+        }
         (camera.yaw, camera.pitch) = (0.0, 0.95);
         Self { camera, goal: None, overview: camera, ground: None }
     }

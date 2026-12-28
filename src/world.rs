@@ -233,6 +233,8 @@ pub struct World {
     pub matrix: Option<usize>,
     /// Id of the map in the data of games that measure in meters
     pub map: Option<String>,
+    /// Corners of the part to show first, where scenery reaches far beyond it
+    pub focus: Option<(Vec3, Vec3)>,
 }
 
 impl World {
