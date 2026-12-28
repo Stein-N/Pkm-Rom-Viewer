@@ -3,7 +3,7 @@
 
 use super::map_view::{LAYERS, destination, hint, in_meters, mark, paint, person, position, spot as dot};
 use super::pictures::Pictures;
-use super::{data_view::Go, floating, theme};
+use super::{Bubble, data_view::Go, theme};
 use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, Stroke, Ui, vec2};
 use glam::Vec3;
 use pkm_rom_viewer::gamedata::Dataset;
@@ -62,6 +62,8 @@ pub struct Marks {
     focus: Option<(String, usize, usize)>,
     /// The field one came to
     target: Option<Vec3>,
+    /// Tells about what was clicked
+    bubble: Bubble,
 }
 
 fn number(v: &Value) -> Option<f32> {
@@ -94,7 +96,7 @@ fn height_near(map: &Value, x: f32, z: f32) -> Option<f32> {
 
 impl Default for Marks {
     fn default() -> Self {
-        Self { base: None, maps: Vec::new(), points: Vec::new(), shapes: None, reading: None, layers: [false; LAYERS.len()], collision: false, matrix: None, spots: Vec::new(), chosen: None, focus: None, target: None }
+        Self { base: None, maps: Vec::new(), points: Vec::new(), shapes: None, reading: None, layers: [false; LAYERS.len()], collision: false, matrix: None, spots: Vec::new(), chosen: None, focus: None, target: None, bubble: Bubble::default() }
     }
 }
 
@@ -233,16 +235,17 @@ impl Marks {
         let rect = resp.rect;
         let p = ui.painter().with_clip_rect(rect);
         let aspect = rect.width() / rect.height().max(1.0);
-        let project = |v: Vec3| camera.project(v, aspect).map(|[x, y]| rect.min + vec2(x, y) * rect.size()).filter(|c| rect.contains(*c));
+        let anywhere = |v: Vec3| camera.project(v, aspect).map(|[x, y]| rect.min + vec2(x, y) * rect.size());
+        let project = |v: Vec3| anywhere(v).filter(|c| rect.contains(*c));
         if self.collision {
             self.read_shapes(ui, base, k);
             match &self.shapes {
-                Some(c) => walls(&p, c, camera, &|v| camera.project(v, aspect).map(|[x, y]| rect.min + vec2(x, y) * rect.size())),
+                Some(c) => walls(&p, c, camera, &anywhere),
                 None => _ = p.text(rect.center_bottom() - vec2(0.0, 84.0), Align2::CENTER_BOTTOM, "Kollision wird gelesen …", FontId::proportional(13.0), theme::TEXT),
             }
         }
         let pointer = resp.hover_pos();
-        let (mut hovered, mut nearest, mut hidden) = (None, 9.0, false);
+        let (mut hovered, mut nearest, mut hidden, mut tip) = (None, 9.0, false, None);
         for t in self.points.iter().filter(|t| self.layers[t.layer]) {
             let (key, _, color) = LAYERS[t.layer];
             // Thousands of marks at once would only be a carpet.
@@ -256,8 +259,11 @@ impl Marks {
                 hidden |= camera.distance > reach;
                 continue;
             }
-            let Some(c) = project(t.at) else { continue };
             let focused = self.focus.as_ref().is_some_and(|f| (f.1, f.2) == (t.layer, t.n) && f.0 == self.maps[t.map]);
+            if focused {
+                tip = anywhere(t.at);
+            }
+            let Some(c) = project(t.at) else { continue };
             dot(&p, c, key, color, focused);
             if let Some(away) = pointer.map(|p| p.distance(c)).filter(|a| *a < nearest) {
                 (hovered, nearest) = (Some((self.maps[t.map].clone(), t.layer, t.n)), away);
@@ -271,7 +277,7 @@ impl Marks {
             let text = "Näher heranzoomen, um Personen, Items und mehr zu sehen";
             p.text(rect.center_bottom() - vec2(0.0, 60.0), Align2::CENTER_BOTTOM, text, FontId::proportional(13.0), theme::TEXT);
         }
-        self.finish(ui, resp, hovered, k)
+        self.finish(ui, resp, hovered, tip, k)
     }
 
     /// Draws everything and returns where a click leads.
@@ -286,7 +292,7 @@ impl Marks {
         // Pixels for a field at the point the camera looks at
         let scale = FIELD * rect.height() / (2.0 * camera.distance * (Camera::FOV * 0.5).tan());
         let pointer = resp.hover_pos();
-        let mut hovered = None;
+        let (mut hovered, mut tip) = (None, None);
         for s in self.visible() {
             let Some(map) = k.data.get(&s.id).map(|r| &r.value) else { continue };
             let at = |x: f32, y: f32, h: f32| project(Vec3::new((s.corner[0] + x) * FIELD, h * FIELD, (s.corner[1] + y) * FIELD));
@@ -301,10 +307,13 @@ impl Marks {
                     let side = |key: &str| number(&e[key]).unwrap_or(1.0).max(1.0);
                     let Some(q) = quad(x, y, side("width"), side("depth"), h) else { continue };
                     let mut area = Rect::from_points(&q);
+                    let focused = self.focus.as_ref().is_some_and(|f| f.0 == s.id && (f.1, f.2) == (layer, n));
+                    if focused {
+                        tip = Some(area.center());
+                    }
                     if !rect.expand(4.0 * scale).intersects(area) {
                         continue;
                     }
-                    let focused = self.focus.as_ref().is_some_and(|f| f.0 == s.id && (f.1, f.2) == (layer, n));
                     if *key == "people" {
                         // Upright, as wide as the field is there
                         let width = (q[1] - q[0]).length();
@@ -335,12 +344,13 @@ impl Marks {
             let text = "Näher heranzoomen, um Personen, Warps und mehr zu sehen";
             p.text(rect.center_bottom() - vec2(0.0, 60.0), Align2::CENTER_BOTTOM, text, FontId::proportional(13.0), theme::TEXT);
         }
-        self.finish(ui, resp, hovered, k)
+        self.finish(ui, resp, hovered, tip, k)
     }
 
-    fn finish(&mut self, ui: &mut Ui, resp: &egui::Response, hovered: Option<(String, usize, usize)>, k: &mut Known) -> Option<Go> {
+    fn finish(&mut self, ui: &mut Ui, resp: &egui::Response, hovered: Option<(String, usize, usize)>, tip: Option<Pos2>, k: &mut Known) -> Option<Go> {
         if resp.clicked() {
             (self.focus, self.target) = (hovered.clone(), None);
+            self.bubble.close();
         }
         if let Some((map, layer, n)) = hovered {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
@@ -349,16 +359,16 @@ impl Marks {
                 resp.clone().on_hover_text_at_pointer(hint(k.data, key, &r.value[key][n]));
             }
         }
-        self.panel(ui, resp.rect, k)
+        self.panel(ui, resp.rect, tip?, k)
     }
 
-    /// What was clicked, with the target of a warp
-    fn panel(&self, ui: &Ui, rect: Rect, k: &mut Known) -> Option<Go> {
+    /// What was clicked, with the target of a warp, next to it at `tip`
+    fn panel(&mut self, ui: &mut Ui, rect: Rect, tip: Pos2, k: &mut Known) -> Option<Go> {
         let (map, layer, n) = self.focus.as_ref()?;
         let key = LAYERS[*layer].0;
         let e = k.data.get(map)?.value[key].get(*n)?;
         let mut go = None;
-        floating(ui, rect, "world_focus", Align2::RIGHT_BOTTOM, &mut |ui| {
+        self.bubble.show(ui, rect, (map, layer, n), tip, &mut |ui| {
             if key == "warps" {
                 go = go.take().or(destination(ui, k.data, e, k.pictures, k.source));
                 return;
@@ -482,9 +492,11 @@ pub mod tests {
                 went.push((map, x, y));
             }
         };
-        // The camera looks at the warp, and the button is in the lower right corner.
+        // The camera looks at the warp, and the bubble with the button is below it on the right.
         d.click(egui::pos2(620.0, 400.0), &mut show);
-        d.click(egui::pos2(1100.0, 762.0), &mut show);
+        // Clicking the bubble itself does not reach the map, which would close it.
+        d.click(egui::pos2(900.0, 445.0), &mut show);
+        d.click(egui::pos2(750.0, 670.0), &mut show);
         assert_eq!(went, [("map/3".to_owned(), 5.0, 6.0)]);
     }
 

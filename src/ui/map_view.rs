@@ -3,7 +3,7 @@
 
 use super::data_view::{Go, spoken};
 use super::pictures::Pictures;
-use super::{Pan, floating, theme};
+use super::{Bubble, Pan, floating, theme};
 use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
 use pkm_rom_viewer::gamedata::{Dataset, Record, field};
 use pkm_rom_viewer::library::Source;
@@ -64,11 +64,13 @@ pub struct MapView {
     target: Option<(f32, f32)>,
     /// The same until the map is shown in the middle
     arriving: Option<Pos2>,
+    /// Shows where the clicked warp leads
+    bubble: Bubble,
 }
 
 impl Default for MapView {
     fn default() -> Self {
-        Self { id: String::new(), pan: Pan::default(), layers: [true; LAYERS.len()], collision: false, focus: None, target: None, arriving: None }
+        Self { id: String::new(), pan: Pan::default(), layers: [true; LAYERS.len()], collision: false, focus: None, target: None, arriving: None, bubble: Bubble::default() }
     }
 }
 
@@ -158,11 +160,14 @@ impl MapView {
             None => _ = p.rect_filled(area, 0.0, theme::CARD),
         }
         let pointer = resp.hover_pos();
-        let (mut hovered, mut nearest) = (None, 9.0);
+        let (mut hovered, mut nearest, mut tip) = (None, 9.0, None);
         for (layer, (key, _, color)) in LAYERS.iter().enumerate().filter(|(i, _)| self.layers[*i]) {
             for (n, e) in v[*key].as_array().into_iter().flatten().enumerate() {
                 let Some([x, _, z]) = position(e) else { continue };
                 let c = area.min + (pos2(x, z) - whole.min) * size;
+                if self.focus == Some((layer, n)) {
+                    tip = Some(c);
+                }
                 if !rect.contains(c) {
                     continue;
                 }
@@ -179,6 +184,7 @@ impl MapView {
         }
         if resp.clicked() {
             self.focus = hovered;
+            self.bubble.close();
         }
         if let Some(m) = pointer.map(|p| whole.min + (p - area.min) / size) {
             let label = format!("x {:.0} m  z {:.0} m", m.x, m.y);
@@ -189,10 +195,15 @@ impl MapView {
             resp.on_hover_text_at_pointer(hint(d, LAYERS[layer].0, &v[LAYERS[layer].0][n]));
         }
         floating(ui, rect, "layers", Align2::LEFT_TOP, &mut |ui| self.show_layers(ui, v));
+        self.show_destination(ui, d, r, rect, tip, pictures, source)
+    }
+
+    /// The target of the clicked warp, next to the warp at `tip`
+    #[allow(clippy::too_many_arguments)]
+    fn show_destination(&mut self, ui: &mut Ui, d: &Dataset, r: &Record, rect: Rect, tip: Option<Pos2>, pictures: &mut Pictures, source: &Arc<dyn Source>) -> Option<Go> {
+        let (Some((1, n)), Some(tip)) = (self.focus, tip) else { return None };
         let mut go = None;
-        if let Some((1, n)) = self.focus {
-            floating(ui, rect, "warp", Align2::LEFT_BOTTOM, &mut |ui| go = go.take().or(destination(ui, d, &v["warps"][n], pictures, source)));
-        }
+        self.bubble.show(ui, rect, (&r.id, n), tip, &mut |ui| go = go.take().or(destination(ui, d, &r.value["warps"][n], pictures, source)));
         go
     }
 
@@ -220,7 +231,7 @@ impl MapView {
             collision(&p, rect, v, &cell);
         }
         let pointer = resp.hover_pos();
-        let mut hovered = None;
+        let (mut hovered, mut tip) = (None, None);
         for (layer, (key, _, color)) in LAYERS.iter().enumerate() {
             if !self.layers[layer] {
                 continue;
@@ -230,6 +241,9 @@ impl MapView {
                 let c = cell(x, y);
                 if pointer.is_some_and(|p| c.contains(p)) {
                     hovered = Some((layer, n));
+                }
+                if self.focus == Some((layer, n)) {
+                    tip = Some(c.center());
                 }
                 if !rect.expand(3.0 * size).intersects(c) {
                     continue;
@@ -248,9 +262,10 @@ impl MapView {
         if let Some((x, y)) = self.target {
             p.rect_stroke(cell(x, y).expand(3.0), 4.0, Stroke::new(3.0, theme::ACCENT), StrokeKind::Outside);
         }
-        let mut go = neighbors(ui, &p, d, v, area, size);
+        let go = neighbors(ui, &p, d, v, area, size);
         if go.is_none() && resp.clicked() {
             self.focus = hovered;
+            self.bubble.close();
         }
         let coordinates = pointer.map(|p| (p - area.min) / size).filter(|c| c.x >= 0.0 && c.y >= 0.0 && c.x < w && c.y < h);
         let place = coordinates.map_or(String::new(), |c| format!("   x {:.0}  y {:.0}", c.x.floor(), c.y.floor()));
@@ -261,15 +276,7 @@ impl MapView {
             resp.on_hover_text_at_pointer(hint(d, LAYERS[layer].0, &v[LAYERS[layer].0][n]));
         }
         floating(ui, rect, "layers", Align2::LEFT_TOP, &mut |ui| self.show_layers(ui, v));
-        if let Some((1, n)) = self.focus {
-            let warp = &v["warps"][n];
-            floating(ui, rect, "warp", Align2::LEFT_BOTTOM, &mut |ui| {
-                if let Some(g) = destination(ui, d, warp, pictures, source) {
-                    go = Some(g);
-                }
-            });
-        }
-        go
+        self.show_destination(ui, d, r, rect, tip, pictures, source).or(go)
     }
 }
 
