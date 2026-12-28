@@ -378,11 +378,14 @@ impl Run<'_> {
         let mut known: HashMap<usize, State> = HashMap::from([(start, first)]);
         let mut out: Vec<Step> = Vec::new();
         let mut state: Option<State> = None;
+        let mut before = start;
         for (&at, c) in self.list {
+            let previous = std::mem::replace(&mut before, at);
             if targets.contains(&at) {
-                // Both ways into this place have left the registers in variables.
+                // Both ways into this place have left the registers in variables. Those
+                // who jump here have done so already and must not do it again.
                 if let Some(s) = &mut state {
-                    self.settle(at, at, s, &mut out);
+                    self.settle(previous, at, s, &mut out);
                     known.entry(at).or_insert_with(|| s.clone());
                 }
                 state = known.get(&at).cloned().map(|mut s| {
@@ -702,6 +705,29 @@ mod tests {
     fn numbers_have_seven_bits_in_a_byte() {
         let all = [0, 1, -1, 63, 64, -64, -65, 0x18_0000_00BE, i64::MIN, i64::MAX];
         assert_eq!(cells(&all.iter().flat_map(|n| packed(*n)).collect::<Vec<_>>()), all);
+    }
+
+    #[test]
+    fn a_choice_of_two_values_keeps_the_one_it_took() {
+        let code = [
+            120 + 90, 46,
+            // The first argument decides whether the register is 1 or 0,
+            3, 24, 53, 6 * 8, 11, 1, 51, 3 * 8, 89,
+            // and that whether the other function is called.
+            53, 6 * 8, 39, 0, 49, 4 * 8,
+            89, 48,
+            46, 89, 48,
+        ];
+        let s = read(&file(&code, &[])).unwrap();
+        let steps = s.steps(1, 19, &|_| None, &|_| String::new()).unwrap();
+        let shown: Vec<(usize, bool, String)> = steps.iter().map(|s| (s.at, s.target, match &s.action {
+            Action::Set { value, .. } => format!("set {}", value.show(&|n| n.to_owned(), &HashMap::new())),
+            Action::If { to, .. } => format!("if {to}"),
+            Action::Goto(to) => format!("goto {to}"),
+            _ => String::new(),
+        })).collect();
+        let at = |n: usize| (shown[n].0, shown[n].1, shown[n].2.as_str());
+        assert_eq!([at(0), at(1), at(2), at(3), at(4)], [(4, false, "if 10"), (8, false, "set 1"), (8, false, "goto 11"), (10, true, "set 0"), (11, true, "if 18")]);
     }
 
     #[test]
