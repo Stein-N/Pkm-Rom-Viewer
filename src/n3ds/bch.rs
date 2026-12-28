@@ -163,7 +163,7 @@ impl Bch {
         let mut known: HashMap<String, Option<Texture>> = HashMap::new();
         let mut get = |name: &str| known.entry(name.to_owned()).or_insert_with(|| find(name)).clone();
         let (list, count) = (self.ptr(m + 52)?, self.d.u32_at(m + 56)?.min(1024) as usize);
-        let (materials_at, count_materials) = (list, count);
+        let materials_at = list;
         let (mut materials, mut textures) = (Vec::new(), Vec::new());
         let mut vertex_colors = Vec::new();
         for k in 0..count {
@@ -192,26 +192,7 @@ impl Bch {
         for k in 0..count {
             self.mesh(list + 56 * k, n, &node_names, &mut out).with_context(|| format!("mesh {k}"))?;
         }
-        for m in &out.meshes {
-            if vertex_colors.get(m.material) == Some(&false) {
-                for &i in &out.indices[m.indices.start as usize..m.indices.end as usize] {
-                    out.vertices[i as usize].color = [1.0; 4];
-                }
-            }
-        }
-        for k in 0..count_materials {
-            if let Some(e) = self.expressions(materials_at + self.material_size() * k, k, &mut get, &mut out)? {
-                out.materials[k].texture = Some(e.textures[0]);
-                out.materials[k].expressions = Some(e);
-            }
-        }
-        // Fully solid textures need no blending.
-        for m in &mut out.materials {
-            let clear = |t: usize| out.textures[t].rgba.chunks_exact(4).any(|p| p[3] < 250);
-            if m.alpha != Alpha::Opaque && !m.texture.is_some_and(clear) && m.color[3] > 0.99 {
-                m.alpha = Alpha::Opaque;
-            }
-        }
+        finish(&mut out, &vertex_colors, &mut |k, look| Ok(self.material(materials_at + self.material_size() * k, &mut get, look)?.1))?;
         Ok(out)
     }
 
@@ -227,42 +208,6 @@ impl Bch {
             i += 1;
         }
         Ok(out)
-    }
-
-    /// Returns the material, its flattened texture and whether vertex colors
-    /// contribute.
-    /// Bakes an iris once per facial expression. The eyelids hide parts of it
-    /// through the alpha channel of another texture, a sheet of expressions.
-    fn expressions(
-        &self, p: usize, k: usize, get: &mut dyn FnMut(&str) -> Option<Texture>, out: &mut Model,
-    ) -> Result<Option<Expressions>> {
-        let m = &out.materials[k];
-        if m.alpha == Alpha::Opaque || !m.name.contains("Iris") || m.unit == IRIS_MASK {
-            return Ok(None);
-        }
-        // The sheet is laid out for the part of the texture space in use.
-        let used = out.meshes.iter().filter(|x| x.material == k);
-        let used = used.flat_map(|x| &out.indices[x.indices.start as usize..x.indices.end as usize]);
-        let (mut sum, mut n) = ([0.0; 2], 0.0f32);
-        for &i in used {
-            let [u, v] = out.vertices[i as usize].uv;
-            sum[0] += m.uv.x[0] * u + m.uv.x[1] * v + m.uv.x[2];
-            sum[1] += m.uv.y[0] * u + m.uv.y[1] * v + m.uv.y[2];
-            n += 1.0;
-        }
-        let tile = sum.map(|s| (s / n.max(1.0)).floor() as i32);
-        let mut textures = [0; 8];
-        for (i, slot) in textures.iter_mut().enumerate() {
-            let cell = [(i % 2) as f32, (i / 2) as f32];
-            let look = Look { tile, mask: [0, 1].map(|a| cell[a] * Expressions::STEP[a]) };
-            let Some(t) = self.material(p, get, look)?.1 else { return Ok(None) };
-            *slot = out.textures.iter().position(|x| x.name == t.name && x.rgba == t.rgba).unwrap_or_else(|| {
-                out.textures.push(t);
-                out.textures.len() - 1
-            });
-        }
-        let rest = texture_matrix(&out.materials[k].placements[IRIS_MASK]);
-        Ok(Some(Expressions { unit: IRIS_MASK, rest: [rest.x[2], rest.y[2]], textures }))
     }
 
     fn material_size(&self) -> usize {
@@ -307,72 +252,32 @@ impl Bch {
         })
     }
 
+    /// Returns the material, its flattened texture and whether vertex colors
+    /// contribute.
     fn material(
         &self, p: usize, get: &mut dyn FnMut(&str) -> Option<Texture>, look: Look,
     ) -> Result<(Material, Option<Texture>, bool)> {
         let params = self.ptr(p)?;
         // Settings of the textures, then the names
         let (mapper, names) = if self.old { (p + 24, p + 72) } else { (self.ptr(p + 24)?, p + 28) };
-        let wrap = |v: u8| match v {
-            0 | 1 => Wrap::Clamp,
-            2 => Wrap::Repeat,
-            _ => Wrap::Mirror,
-        };
-        let mut images: [Option<Texture>; 3] = [None, None, None];
-        let mut around = [None; 3];
-        let mut placements = [Placement::default(); 3];
-        let (mut uvs, mut wraps) = ([UvTransform::default(); 3], [[Wrap::Repeat; 2]; 3]);
-        for i in 0..3 {
-            let name = self.string(names + 4 * i)?;
+        let mut paint = Paint { name: self.string(names + 12)?, ..Default::default() };
+        for (i, u) in paint.units.iter_mut().enumerate() {
             let c = params + 12 + 24 * i;
-            placements[i] = self.placement(c)?;
-            uvs[i] = texture_matrix(&placements[i]);
-            if i == IRIS_MASK {
-                uvs[i].x[2] += look.mask[0];
-                uvs[i].y[2] += look.mask[1];
-            }
-            wraps[i] = [1, 2].map(|o| wrap(self.d.u8_at(mapper + 16 * i + o).unwrap_or(2)));
-            // Reflections and projected shadows have no place in the image.
-            let mapped = self.d.u8_at(c + 2)? == 0;
-            if mapped && !name.is_empty() {
-                images[i] = get(&name);
-            } else if !name.is_empty() {
-                around[i] = get(&name).map(|t| combiner::mean(&t));
-            }
+            *u = Slot {
+                texture: self.string(names + 4 * i)?,
+                placement: self.placement(c)?,
+                wrap: [1, 2].map(|o| wrap(self.d.u8_at(mapper + 16 * i + o).unwrap_or(2) as u32)),
+                mapped: self.d.u8_at(c + 2)? == 0,
+            };
         }
-        let mut m = Material { name: self.string(names + 12)?, cull: Cull::None, placements, ..Default::default() };
-        let mut combiner = Combiner::default();
-        combiner.around = around;
         // The render state is a command list whose position depends on the
         // converter version, so look for the first pointer to one.
         let state = (164..240).step_by(4).map(|o| params + o).find(|&o| {
             let at = self.d.u32_at(o).unwrap_or(0) as usize;
             self.commands.contains(&at) && self.d.u32_at(o + 4).is_ok_and(|n| n > 0 && n < 4096)
         });
-        let (mut test, mut blend, mut op) = (0, 0, 0);
-        for (reg, v) in state.map(|o| self.commands(o)).transpose()?.unwrap_or_default() {
-            match reg {
-                0x40 => {
-                    m.cull = match v & 3 {
-                        1 => Cull::Front,
-                        2 => Cull::Back,
-                        _ => Cull::None,
-                    }
-                }
-                0xC0..=0xFF => combiner.register(reg, v),
-                0x100 => op = v,
-                0x101 => blend = v,
-                0x104 => test = v,
-                _ => {}
-            }
-        }
-        // Source and destination color factors other than one and zero.
-        let blends = op >> 8 & 1 != 0 && (blend >> 16 & 0xFF) != 0x01;
-        m.alpha = match (blends, test & 1 != 0) {
-            (true, _) => Alpha::Blend,
-            (_, true) => Alpha::Mask,
-            _ => Alpha::Opaque,
-        };
+        let commands = state.map(|o| self.commands(o)).transpose()?.unwrap_or_default();
+        commands.into_iter().for_each(|(reg, v)| paint.command(reg, v));
         // Constant colors are assigned to stages in the word before the
         // polygon offset, which precedes the command list.
         if let Some(o) = state {
@@ -383,35 +288,11 @@ impl Bch {
                     n @ 6..=10 => n - 6,
                     _ => continue,
                 };
-                combiner.set_constant(stage, rgba(self.d.u32_at(params + 88 + 4 * slot as usize)?));
+                paint.combiner.set_constant(stage, rgba(self.d.u32_at(params + 88 + 4 * slot as usize)?));
             }
         }
-        let main = (0..3).find(|&i| images[i].is_some() && combiner.uses_unit(i));
-        let main = main.or_else(|| (0..3).find(|&i| images[i].is_some()));
-        let mut baked = None;
-        if let Some(i) = main {
-            (m.unit, m.uv, m.wrap) = (i, uvs[i], wraps[i]);
-            let unit = |i: usize| images[i].as_ref().map(|image| Unit { image, wrap: wraps[i], uv: uvs[i] });
-            baked = combiner.bake(&[unit(0), unit(1), unit(2)], i, look.tile);
-        }
-        // Nothing but a reflection: one color for all of it
-        if main.is_none() && around.iter().any(Option::is_some) {
-            let color = combiner.flat().map(|c| (c * 255.0 + 0.5) as u8);
-            baked = Some(Texture { name: format!("{}_color", m.name), width: 1, height: 1, rgba: color.to_vec(), format: "RGBA8".into(), ..Default::default() });
-        }
-        // Light that is added to what lies behind: black adds nothing.
-        if blends && blend >> 20 & 15 == 1 {
-            // Such a layer is as bright as the part of white light that it gives back.
-            let shade = if combiner.uses_light() { self.d.u32_at(params + 92)?.to_le_bytes() } else { [255; 4] };
-            baked.iter_mut().flat_map(|t| t.rgba.as_chunks_mut::<4>().0).for_each(|p| {
-                (0..3).for_each(|k| p[k] = (p[k] as u32 * shade[k] as u32 / 255) as u8);
-                glow(p);
-            });
-        }
-        if m.alpha == Alpha::Opaque {
-            baked.iter_mut().for_each(|t| t.rgba.chunks_exact_mut(4).for_each(|p| p[3] = 255));
-        }
-        Ok((m, baked, combiner.uses_vertex_color()))
+        paint.diffuse = self.d.u32_at(params + 92)?.to_le_bytes();
+        Ok(paint.bake(get, look))
     }
 
     fn mesh(&self, p: usize, bones: usize, nodes: &[String], out: &mut Model) -> Result<()> {
@@ -420,55 +301,9 @@ impl Bch {
         let unit = out.materials[material].unit as u64;
         let name = nodes.get(node).cloned().unwrap_or_else(|| format!("mesh_{node}"));
 
-        let (mut address, mut formats, mut layout, mut order) = (0usize, 0u64, 0u64, 0u64);
-        let (mut stride, mut total) = (0usize, 0usize);
-        let mut fixed = [[0u32; 3]; 16];
-        let mut slot = 0usize;
-        let mut uniforms = Uniforms::default();
-        for (reg, v) in self.commands(p + 8)? {
-            match reg {
-                0x201 => formats |= v as u64,
-                0x202 => formats |= (v as u64) << 32,
-                0x203 => address = v as usize,
-                0x204 => layout |= v as u64,
-                0x205 => {
-                    layout |= (v as u64 & 0xFFFF) << 32;
-                    stride = (v >> 16 & 0xFF) as usize;
-                }
-                0x232 => slot = (v & 15) as usize,
-                0x233..=0x235 => fixed[slot][reg as usize - 0x233] = v,
-                0x242 => total = (v & 15) as usize + 1,
-                0x2BB => order |= v as u64,
-                0x2BC => order |= (v as u64) << 32,
-                _ => uniforms.command(reg, v),
-            }
-        }
-        if stride == 0 {
+        let layout = Layout::parse(&self.commands(p + 8)?, None);
+        if layout.stride == 0 {
             return Ok(());
-        }
-        let (scale0, scale1, shift) = (uniforms.v[7], uniforms.v[8], uniforms.v[6]);
-        /// Vertex attribute: meaning, data type, element count and scale.
-        struct Attribute {
-            name: u64,
-            format: u64,
-            n: usize,
-            scale: f32,
-        }
-        let (mut attributes, mut constant) = (Vec::new(), Vec::new());
-        for i in 0..total {
-            if formats >> (48 + i) & 1 != 0 {
-                constant.push((order >> (4 * i) & 15, float24(fixed[i])));
-                continue;
-            }
-            let k = layout >> (4 * i) & 15;
-            let (name, f) = (order >> (4 * k) & 15, formats >> (4 * k) & 15);
-            let scale = match name {
-                0..=3 => scale0[name as usize],
-                4..=6 => scale1[name as usize - 4],
-                8 => scale1[3],
-                _ => 1.0,
-            };
-            attributes.push(Attribute { name, format: f & 3, n: (f >> 2) as usize + 1, scale });
         }
 
         let (list, count) = (self.ptr(p + 16)?, self.d.u32_at(p + 20)?.min(1024) as usize);
@@ -490,74 +325,12 @@ impl Bch {
                     Ok(if wide { self.d.u16_at(at + 2 * i)? as u32 } else { self.d.u8_at(at + i)? as u32 })
                 })
                 .collect::<Result<Vec<u32>>>()?;
-            let mut map: HashMap<u32, u32> = HashMap::new();
-            let mut index = |i: u32| -> Result<u32> {
-                if let Some(&k) = map.get(&i) {
-                    return Ok(k);
-                }
-                let mut v = Vertex { weights: [0.0; 4], ..Default::default() };
-                let mut o = address + i as usize * stride;
-                let mut skin = [0usize; 4];
-                // Every texture unit reads its own coordinates if present.
-                let own = attributes.iter().any(|a| a.name == 4 + unit);
-                for a in &attributes {
-                    let mut e = [0.0f32; 4];
-                    if a.format >= 2 {
-                        o = address + (o - address).next_multiple_of(2);
-                    }
-                    for x in e.iter_mut().take(a.n) {
-                        let (value, size) = match a.format {
-                            0 => (self.d.u8_at(o)? as i8 as f32, 1),
-                            1 => (self.d.u8_at(o)? as f32, 1),
-                            2 => (self.d.i16_at(o)? as f32, 2),
-                            _ => (self.d.f32_at(o)?, 4),
-                        };
-                        *x = value * a.scale;
-                        o += size;
-                    }
-                    if !(4..=6).contains(&a.name) {
-                        set(&mut v, &mut skin, a.name, e, a.n);
-                    } else if a.name == 4 + if own { unit } else { 0 } {
-                        v.uv = [e[0], e[1]];
-                    }
-                }
-                for (name, e) in &constant {
-                    set(&mut v, &mut skin, *name, *e, 3);
-                }
-                v.pos = std::array::from_fn(|k| v.pos[k] + shift[k]);
-                v.uv[1] = 1.0 - v.uv[1];
-                let bone = |k: usize| table.get(skin[k]).copied().unwrap_or(0) as usize;
-                if bones == 0 {
-                    (v.joints, v.weights) = ([0; 4], [1.0, 0.0, 0.0, 0.0]);
-                } else if smooth {
-                    let sum: f32 = v.weights.iter().sum();
-                    if sum > 1e-3 {
-                        v.weights = v.weights.map(|w| w / sum);
-                    } else {
-                        v.weights = [1.0, 0.0, 0.0, 0.0];
-                    }
-                    v.joints = [0, 1, 2, 3].map(|k| bone(k).min(bones - 1) as u32);
-                } else {
-                    v.joints = [(bones + bone(0).min(bones - 1)) as u32, 0, 0, 0];
-                    v.weights = [1.0, 0.0, 0.0, 0.0];
-                }
-                out.vertices.push(v);
-                map.insert(i, out.vertices.len() as u32 - 1);
-                Ok(out.vertices.len() as u32 - 1)
+            let skin = match (bones, smooth) {
+                (0, _) => Skin::Fixed,
+                (n, true) => Skin::Smooth(n),
+                (n, false) => Skin::Rigid(n),
             };
-            let start = out.indices.len() as u32;
-            let mut triangles = Vec::with_capacity(raw.len());
-            match mode {
-                1 => raw.windows(3).enumerate().for_each(|(k, t)| {
-                    triangles.extend(if k % 2 == 0 { [t[0], t[1], t[2]] } else { [t[1], t[0], t[2]] });
-                }),
-                2 => (1..raw.len().saturating_sub(1)).for_each(|k| triangles.extend([raw[0], raw[k], raw[k + 1]])),
-                _ => triangles.extend(&raw[..raw.len() / 3 * 3]),
-            }
-            for i in triangles {
-                out.indices.push(index(i)?);
-            }
-            out.meshes.push(Mesh { name: name.clone(), material, indices: start..out.indices.len() as u32 });
+            layout.add(&self.d[layout.address.min(self.d.len())..], &raw, mode, &table, skin, (&name, material, unit), out)?;
         }
         Ok(())
     }
@@ -737,6 +510,269 @@ impl Bch {
     }
 }
 
+pub fn wrap(v: u32) -> Wrap {
+    match v {
+        0 | 1 => Wrap::Clamp,
+        2 => Wrap::Repeat,
+        _ => Wrap::Mirror,
+    }
+}
+
+/// A texture of a material and where it lies
+#[derive(Clone, Default)]
+pub struct Slot {
+    pub texture: String,
+    pub placement: Placement,
+    pub wrap: [Wrap; 2],
+    /// Reflections and projected shadows have no place in the image.
+    pub mapped: bool,
+}
+
+/// What a material needs to be flattened into one image
+#[derive(Clone, Default)]
+pub struct Paint {
+    pub name: String,
+    pub units: [Slot; 3],
+    pub combiner: Combiner,
+    pub cull: Cull,
+    pub diffuse: [u8; 4],
+    pub operation: u32,
+    pub blend: u32,
+    pub test: u32,
+}
+
+impl Paint {
+    /// Takes over a GPU register of the render state.
+    pub fn command(&mut self, reg: u32, v: u32) {
+        match reg {
+            0x40 => {
+                self.cull = match v & 3 {
+                    1 => Cull::Front,
+                    2 => Cull::Back,
+                    _ => Cull::None,
+                }
+            }
+            0xC0..=0xFF => self.combiner.register(reg, v),
+            0x100 => self.operation = v,
+            0x101 => self.blend = v,
+            0x104 => self.test = v,
+            _ => {}
+        }
+    }
+
+    /// Returns the material, its flattened texture and whether vertex colors
+    /// contribute.
+    pub fn bake(mut self, get: &mut dyn FnMut(&str) -> Option<Texture>, look: Look) -> (Material, Option<Texture>, bool) {
+        let mut images: [Option<Texture>; 3] = [None, None, None];
+        let mut around = [None; 3];
+        let mut uvs = [UvTransform::default(); 3];
+        for (i, u) in self.units.iter().enumerate() {
+            uvs[i] = texture_matrix(&u.placement);
+            if i == IRIS_MASK {
+                uvs[i].x[2] += look.mask[0];
+                uvs[i].y[2] += look.mask[1];
+            }
+            if u.mapped && !u.texture.is_empty() {
+                images[i] = get(&u.texture);
+            } else if !u.texture.is_empty() {
+                around[i] = get(&u.texture).map(|t| combiner::mean(&t));
+            }
+        }
+        let placements = std::array::from_fn(|i| self.units[i].placement.clone());
+        let mut m = Material { name: self.name, cull: self.cull, placements, ..Default::default() };
+        self.combiner.around = around;
+        let combiner = self.combiner;
+        // Source and destination color factors other than one and zero.
+        let blends = self.operation >> 8 & 1 != 0 && (self.blend >> 16 & 0xFF) != 0x01;
+        m.alpha = match (blends, self.test & 1 != 0) {
+            (true, _) => Alpha::Blend,
+            (_, true) => Alpha::Mask,
+            _ => Alpha::Opaque,
+        };
+        let main = (0..3).find(|&i| images[i].is_some() && combiner.uses_unit(i));
+        let main = main.or_else(|| (0..3).find(|&i| images[i].is_some()));
+        let mut baked = None;
+        if let Some(i) = main {
+            (m.unit, m.uv, m.wrap) = (i, uvs[i], self.units[i].wrap);
+            let unit = |i: usize| images[i].as_ref().map(|image| Unit { image, wrap: self.units[i].wrap, uv: uvs[i] });
+            baked = combiner.bake(&[unit(0), unit(1), unit(2)], i, look.tile);
+        }
+        // Nothing but a reflection: one color for all of it
+        if main.is_none() && around.iter().any(Option::is_some) {
+            let color = combiner.flat().map(|c| (c * 255.0 + 0.5) as u8);
+            baked = Some(Texture { name: format!("{}_color", m.name), width: 1, height: 1, rgba: color.to_vec(), format: "RGBA8".into(), ..Default::default() });
+        }
+        // Light that is added to what lies behind: black adds nothing.
+        if blends && self.blend >> 20 & 15 == 1 {
+            // Such a layer is as bright as the part of white light that it gives back.
+            let shade = if combiner.uses_light() { self.diffuse } else { [255; 4] };
+            baked.iter_mut().flat_map(|t| t.rgba.as_chunks_mut::<4>().0).for_each(|p| {
+                (0..3).for_each(|k| p[k] = (p[k] as u32 * shade[k] as u32 / 255) as u8);
+                glow(p);
+            });
+        }
+        if m.alpha == Alpha::Opaque {
+            baked.iter_mut().for_each(|t| t.rgba.chunks_exact_mut(4).for_each(|p| p[3] = 255));
+        }
+        (m, baked, combiner.uses_vertex_color())
+    }
+}
+
+/// Vertex attribute: meaning, data type, element count and scale.
+struct Attribute {
+    name: u64,
+    format: u64,
+    n: usize,
+    scale: f32,
+}
+
+/// How vertices are stored
+pub struct Layout {
+    pub address: usize,
+    pub stride: usize,
+    attributes: Vec<Attribute>,
+    constant: Vec<(u64, [f32; 4])>,
+    shift: [f32; 4],
+}
+
+/// How vertices follow bones: not at all, several of them given in the rest
+/// pose, or a single one in whose space they are given
+#[derive(Clone, Copy)]
+pub enum Skin {
+    Fixed,
+    Smooth(usize),
+    Rigid(usize),
+}
+
+impl Layout {
+    /// Reads the commands that set up the vertices. Game Freak's own format has
+    /// fixed `scales` for each data type.
+    pub fn parse(commands: &[(u32, u32)], scales: Option<[f32; 4]>) -> Self {
+        let (mut address, mut formats, mut layout, mut order) = (0usize, 0u64, 0u64, 0u64);
+        let (mut stride, mut total) = (0usize, 0usize);
+        let mut fixed = [[0u32; 3]; 16];
+        let mut slot = 0usize;
+        let mut uniforms = Uniforms::default();
+        for &(reg, v) in commands {
+            match reg {
+                0x201 => formats |= v as u64,
+                0x202 => formats |= (v as u64) << 32,
+                0x203 => address = v as usize,
+                0x204 => layout |= v as u64,
+                0x205 => {
+                    layout |= (v as u64 & 0xFFFF) << 32;
+                    stride = (v >> 16 & 0xFF) as usize;
+                }
+                0x232 => slot = (v & 15) as usize,
+                0x233..=0x235 => fixed[slot][reg as usize - 0x233] = v,
+                0x242 => total = (v & 15) as usize + 1,
+                0x2BB => order |= v as u64,
+                0x2BC => order |= (v as u64) << 32,
+                _ => uniforms.command(reg, v),
+            }
+        }
+        let (scale0, scale1, shift) = (uniforms.v[7], uniforms.v[8], uniforms.v[6]);
+        let (mut attributes, mut constant) = (Vec::new(), Vec::new());
+        for i in 0..total {
+            if formats >> (48 + i) & 1 != 0 {
+                constant.push((order >> (4 * i) & 15, float24(fixed[i])));
+                continue;
+            }
+            let k = layout >> (4 * i) & 15;
+            let (name, f) = (order >> (4 * k) & 15, formats >> (4 * k) & 15);
+            let scale = match (scales, name) {
+                (Some(_), 7) => 1.0,
+                (Some(s), _) => s[(f & 3) as usize],
+                (_, 0..=3) => scale0[name as usize],
+                (_, 4..=6) => scale1[name as usize - 4],
+                (_, 8) => scale1[3],
+                _ => 1.0,
+            };
+            attributes.push(Attribute { name, format: f & 3, n: (f >> 2) as usize + 1, scale });
+        }
+        Self { address, stride, attributes, constant, shift: if scales.is_some() { [0.0; 4] } else { shift } }
+    }
+
+    /// Adds triangles to a model. `data` holds the vertices, `table` the bones
+    /// that they name, and `place` is the name, the material and its texture unit.
+    #[allow(clippy::too_many_arguments)]
+    pub fn add(&self, data: &[u8], raw: &[u32], mode: u32, table: &[u16], skinned: Skin, place: (&str, usize, u64), out: &mut Model) -> Result<()> {
+        let (name, material, unit) = place;
+        let mut map: HashMap<u32, u32> = HashMap::new();
+        // Every texture unit reads its own coordinates if present.
+        let own = self.attributes.iter().any(|a| a.name == 4 + unit);
+        let mut index = |i: u32| -> Result<u32> {
+            if let Some(&k) = map.get(&i) {
+                return Ok(k);
+            }
+            let mut v = Vertex { weights: [0.0; 4], ..Default::default() };
+            let first = i as usize * self.stride;
+            let mut o = first;
+            let mut skin = [0usize; 4];
+            for a in &self.attributes {
+                let mut e = [0.0f32; 4];
+                if a.format >= 2 {
+                    o = first + (o - first).next_multiple_of(2);
+                }
+                for x in e.iter_mut().take(a.n) {
+                    let (value, size) = match a.format {
+                        0 => (data.u8_at(o)? as i8 as f32, 1),
+                        1 => (data.u8_at(o)? as f32, 1),
+                        2 => (data.i16_at(o)? as f32, 2),
+                        _ => (data.f32_at(o)?, 4),
+                    };
+                    *x = value * a.scale;
+                    o += size;
+                }
+                if !(4..=6).contains(&a.name) {
+                    set(&mut v, &mut skin, a.name, e, a.n);
+                } else if a.name == 4 + if own { unit } else { 0 } {
+                    v.uv = [e[0], e[1]];
+                }
+            }
+            for (name, e) in &self.constant {
+                set(&mut v, &mut skin, *name, *e, 3);
+            }
+            v.pos = std::array::from_fn(|k| v.pos[k] + self.shift[k]);
+            v.uv[1] = 1.0 - v.uv[1];
+            let bone = |k: usize| table.get(skin[k]).copied().unwrap_or(0) as usize;
+            match skinned {
+                Skin::Fixed => (v.joints, v.weights) = ([0; 4], [1.0, 0.0, 0.0, 0.0]),
+                Skin::Smooth(bones) => {
+                    let sum: f32 = v.weights.iter().sum();
+                    if sum > 1e-3 {
+                        v.weights = v.weights.map(|w| w / sum);
+                    } else {
+                        v.weights = [1.0, 0.0, 0.0, 0.0];
+                    }
+                    v.joints = [0, 1, 2, 3].map(|k| bone(k).min(bones - 1) as u32);
+                }
+                Skin::Rigid(bones) => {
+                    v.joints = [(bones + bone(0).min(bones - 1)) as u32, 0, 0, 0];
+                    v.weights = [1.0, 0.0, 0.0, 0.0];
+                }
+            }
+            out.vertices.push(v);
+            map.insert(i, out.vertices.len() as u32 - 1);
+            Ok(out.vertices.len() as u32 - 1)
+        };
+        let start = out.indices.len() as u32;
+        let mut triangles = Vec::with_capacity(raw.len());
+        match mode {
+            1 => raw.windows(3).enumerate().for_each(|(k, t)| {
+                triangles.extend(if k % 2 == 0 { [t[0], t[1], t[2]] } else { [t[1], t[0], t[2]] });
+            }),
+            2 => (1..raw.len().saturating_sub(1)).for_each(|k| triangles.extend([raw[0], raw[k], raw[k + 1]])),
+            _ => triangles.extend(&raw[..raw.len() / 3 * 3]),
+        }
+        for i in triangles {
+            out.indices.push(index(i)?);
+        }
+        out.meshes.push(Mesh { name: name.to_owned(), material, indices: start..out.indices.len() as u32 });
+        Ok(())
+    }
+}
+
 fn set(v: &mut Vertex, skin: &mut [usize; 4], name: u64, e: [f32; 4], n: usize) {
     match name {
         0 => v.pos = [e[0], e[1], e[2]],
@@ -750,7 +786,7 @@ fn set(v: &mut Vertex, skin: &mut [usize; 4], name: u64, e: [f32; 4], n: usize) 
 
 /// Flattens a PICA200 command list into (register, value) pairs. Repeated
 /// writes to one register appear once per value.
-fn commands(d: &[u8]) -> Result<Vec<(u32, u32)>> {
+pub fn commands(d: &[u8]) -> Result<Vec<(u32, u32)>> {
     let words = d.len() / 4;
     let mut out = Vec::with_capacity(words / 2);
     let mut i = 0;
@@ -1015,9 +1051,67 @@ struct Dense {
 /// Texture unit with the eyelids in iris materials.
 const IRIS_MASK: usize = 2;
 
+/// Last steps for a model with all its materials and meshes. `colored` says for
+/// which materials vertex colors count, `make` bakes one of them again.
+pub fn finish(out: &mut Model, colored: &[bool], make: &mut dyn FnMut(usize, Look) -> Result<Option<Texture>>) -> Result<()> {
+    for m in &out.meshes {
+        if colored.get(m.material) == Some(&false) {
+            for &i in &out.indices[m.indices.start as usize..m.indices.end as usize] {
+                out.vertices[i as usize].color = [1.0; 4];
+            }
+        }
+    }
+    for k in 0..out.materials.len() {
+        if let Some(e) = expressions(k, make, out)? {
+            out.materials[k].texture = Some(e.textures[0]);
+            out.materials[k].expressions = Some(e);
+        }
+    }
+    // Fully solid textures need no blending.
+    for m in &mut out.materials {
+        let clear = |t: usize| out.textures[t].rgba.chunks_exact(4).any(|p| p[3] < 250);
+        if m.alpha != Alpha::Opaque && !m.texture.is_some_and(clear) && m.color[3] > 0.99 {
+            m.alpha = Alpha::Opaque;
+        }
+    }
+    Ok(())
+}
+
+/// Bakes an iris once per facial expression. The eyelids hide parts of it
+/// through the alpha channel of another texture, a sheet of expressions.
+fn expressions(k: usize, make: &mut dyn FnMut(usize, Look) -> Result<Option<Texture>>, out: &mut Model) -> Result<Option<Expressions>> {
+    let m = &out.materials[k];
+    if m.alpha == Alpha::Opaque || !m.name.contains("Iris") || m.unit == IRIS_MASK {
+        return Ok(None);
+    }
+    // The sheet is laid out for the part of the texture space in use.
+    let used = out.meshes.iter().filter(|x| x.material == k);
+    let used = used.flat_map(|x| &out.indices[x.indices.start as usize..x.indices.end as usize]);
+    let (mut sum, mut n) = ([0.0; 2], 0.0f32);
+    for &i in used {
+        let [u, v] = out.vertices[i as usize].uv;
+        sum[0] += m.uv.x[0] * u + m.uv.x[1] * v + m.uv.x[2];
+        sum[1] += m.uv.y[0] * u + m.uv.y[1] * v + m.uv.y[2];
+        n += 1.0;
+    }
+    let tile = sum.map(|s| (s / n.max(1.0)).floor() as i32);
+    let mut textures = [0; 8];
+    for (i, slot) in textures.iter_mut().enumerate() {
+        let cell = [(i % 2) as f32, (i / 2) as f32];
+        let look = Look { tile, mask: [0, 1].map(|a| cell[a] * Expressions::STEP[a]) };
+        let Some(t) = make(k, look)? else { return Ok(None) };
+        *slot = out.textures.iter().position(|x| x.name == t.name && x.rgba == t.rgba).unwrap_or_else(|| {
+            out.textures.push(t);
+            out.textures.len() - 1
+        });
+    }
+    let rest = texture_matrix(&out.materials[k].placements[IRIS_MASK]);
+    Ok(Some(Expressions { unit: IRIS_MASK, rest: [rest.x[2], rest.y[2]], textures }))
+}
+
 /// Which part of its textures a material shows.
 #[derive(Clone, Copy, Default)]
-struct Look {
+pub struct Look {
     tile: [i32; 2],
     /// Offset of the eyelids
     mask: [f32; 2],

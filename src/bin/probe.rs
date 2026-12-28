@@ -798,6 +798,24 @@ fn main() -> Result<()> {
                 println!("#{i}\n{}", n3ds::source::describe(&g.get(i.parse()?), 0));
             }
         }
+        // gf <rom> <archive> <member>...: models, textures and shaders in Game Freak's format
+        "gf" => {
+            let rom = n3ds::rom::Rom::open(Path::new(arg(1)?))?;
+            let g = n3ds::rom::Garc::parse(rom.data(rom.find(arg(2)?).context("no such file")?))?;
+            for m in &args[3..] {
+                let d = g.get(m.parse()?);
+                let mut parts = n3ds::gf::Parts::default();
+                n3ds::gf::collect(&d, &mut parts);
+                let shaders: Vec<_> = parts.shaders.iter().collect();
+                println!("#{m} models {:?} textures {:?} shaders {}", parts.models.iter().map(|x| x.name()).collect::<Vec<_>>(), parts.textures.iter().map(|t| &t.name).collect::<Vec<_>>(), shaders.len());
+                for x in &parts.models {
+                    match x.model(&shaders, &mut |n| parts.textures.iter().find(|t| t.name == n)?.decode().ok()) {
+                        Ok(m) => println!("  {} joints {} meshes {} vertices {} triangles {} materials {:?}", m.name, m.joint_names.len(), m.meshes.len(), m.vertices.len(), m.indices.len() / 3, m.materials.iter().map(|x| (&x.name, x.alpha, x.texture.is_some())).collect::<Vec<_>>()),
+                        Err(e) => println!("  ERR {e:#}"),
+                    }
+                }
+            }
+        }
         // ctr-materials <rom> <archive#member>: settings of the materials of all models in it
         "ctr-materials" => {
             let rom = n3ds::rom::Rom::open(Path::new(arg(1)?))?;

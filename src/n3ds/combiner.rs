@@ -17,6 +17,7 @@ struct Stage {
 /// Passes the previous stage through.
 const PASS: Stage = Stage { source: 0x0F_000F, operand: 0, mode: 0, color: [1.0; 4], scale: 0 };
 
+#[derive(Clone)]
 pub struct Combiner {
     stages: [Stage; 6],
     buffer: [f32; 4],
