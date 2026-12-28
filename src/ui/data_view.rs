@@ -209,19 +209,22 @@ impl DataView {
         if self.dirty {
             self.refresh();
         }
-        ui.spacing_mut().item_spacing.y = 0.0;
-        for (id, title, list) in d.tables() {
-            let hits = self.hits.get(id).copied().unwrap_or(0);
-            let count = if hits == list.len() { hits.to_string() } else { format!("{hits} von {}", list.len()) };
-            if theme::row(ui, id == self.at.table, title, &count, 0.0).clicked() {
-                self.show_table(id);
+        // With many tables the notes would end up below the button.
+        egui::ScrollArea::vertical().id_salt("data_tables").auto_shrink(false).show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            for (id, title, list) in d.tables() {
+                let hits = self.hits.get(id).copied().unwrap_or(0);
+                let count = if hits == list.len() { hits.to_string() } else { format!("{hits} von {}", list.len()) };
+                if theme::row(ui, id == self.at.table, title, &count, 0.0).clicked() {
+                    self.show_table(id);
+                }
             }
-        }
-        if !d.notes.is_empty() {
-            ui.add_space(14.0);
-            ui.spacing_mut().item_spacing.y = 4.0;
-            d.notes.iter().for_each(|n| _ = ui.label(theme::muted(n)));
-        }
+            if !d.notes.is_empty() {
+                ui.add_space(14.0);
+                ui.spacing_mut().item_spacing.y = 4.0;
+                d.notes.iter().for_each(|n| _ = ui.label(theme::muted(n)));
+            }
+        });
         action
     }
 
