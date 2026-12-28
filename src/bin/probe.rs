@@ -1314,6 +1314,23 @@ fn main() -> Result<()> {
                 let counts: Vec<(String, Result<usize, String>)> = all.par_iter().map(|(p, f)| (p.clone(), flow::steps(f, &[], false).map(|s| s.len()).map_err(|e| format!("{e:#}")))).collect();
                 println!("{} functions, {} steps in {:?}", counts.len(), counts.iter().filter_map(|c| c.1.as_ref().ok()).sum::<usize>(), t.elapsed());
                 counts.iter().filter_map(|c| Some((&c.0, c.1.as_ref().err()?))).take(20).for_each(|e| println!("ERR {e:?}"));
+                // CALLS: how often each function is called, with an example
+                if std::env::var("CALLS").is_ok() {
+                    let mut calls = std::collections::HashMap::<String, (usize, String)>::new();
+                    let show = |e: &std::rc::Rc<flow::Expr>| e.show(&|n| words.get(n).cloned().unwrap_or_else(|| n.to_owned()), &Default::default());
+                    for (_, f) in &all {
+                        for s in flow::steps(f, &["_G".to_owned()], false).unwrap_or_default() {
+                            let Action::Call { function, arguments, .. } = &s.action else { continue };
+                            let e = calls.entry(show(function)).or_insert_with(|| (0, String::new()));
+                            e.0 += 1;
+                            let given = arguments.iter().map(show).collect::<Vec<_>>().join(", ");
+                            if given.matches('"').count() > e.1.matches('"').count() && given.len() < 200 { e.1 = given; }
+                        }
+                    }
+                    let mut calls: Vec<_> = calls.into_iter().collect();
+                    calls.sort_by_key(|c| std::cmp::Reverse(c.1.0));
+                    calls.iter().for_each(|c| println!("{} {}({})", c.1.0, c.0, c.1.1));
+                }
                 return Ok(());
             }
             let mut f = &main;
@@ -1333,6 +1350,68 @@ fn main() -> Result<()> {
                     Action::For { variable, from, to, step, end } => format!("for {} = {}, {}, {} else {end}", e(variable), e(from), e(to), e(step)),
                     Action::Each { variables, function, arguments, end } => format!("each {} in {}({}) else {end}", list(variables), e(function), list(arguments)),
                 });
+            }
+        }
+        // text-codes <folder with .dat files> or <arc> <language>: control codes of all texts with their amount and arguments
+        "text-codes" => {
+            let mut files: Vec<(String, Vec<u8>)> = Vec::new();
+            if let Some(language) = args.get(2) {
+                let fs = Trpfs::open(Path::new(arg(1)?))?;
+                for (i, p) in fs.packs.iter().enumerate().filter(|(_, p)| p.name.starts_with(&format!("arc/messagedat{language}")) && !p.name.contains("JPN_KANJI") ) {
+                    for d in fs.unpack(i as u32)?.values() { files.push((p.name.clone(), d.to_vec())); }
+                }
+            } else {
+                for e in std::fs::read_dir(arg(1)?)?.flatten().filter(|e| e.path().extension().is_some_and(|x| x == "dat")) { files.push((e.path().display().to_string(), std::fs::read(e.path())?)); }
+            }
+            let mut codes = std::collections::BTreeMap::<(u16, usize), (usize, String, std::collections::BTreeSet<Vec<u16>>)>::new();
+            let (mut lines, mut chars) = (0, 0);
+            for (name, d) in &files {
+                for l in pkm_rom_viewer::text::units(d).unwrap_or_default() {
+                    (lines, chars) = (lines + 1, chars + l.len());
+                    let mut i = 0;
+                    while i < l.len() {
+                        if l[i] == 0x10 && i + 2 < l.len() {
+                            let n = l[i + 1] as usize;
+                            let given = l.get(i + 3..i + 2 + n).unwrap_or_default().to_vec();
+                            let e = codes.entry((l[i + 2], given.len())).or_insert_with(|| (0, name.clone(), Default::default()));
+                            e.0 += 1;
+                            if e.2.len() < 6 { e.2.insert(given); }
+                            i += 2 + n;
+                        } else {
+                            if l[i] < 0x20 || (0xE000..0xF900).contains(&l[i]) { codes.entry((l[i], 99)).or_insert_with(|| (0, name.clone(), Default::default())).0 += 1; }
+                            i += 1;
+                        }
+                    }
+                }
+            }
+            println!("{} files, {lines} lines, {chars} characters", files.len());
+            // SHOW=<code in hex>: a few short texts with it, codes in brackets
+            if let Some(wanted) = std::env::var("SHOW").ok().and_then(|c| u16::from_str_radix(&c, 16).ok()) {
+                let all = files.iter().flat_map(|(n, d)| pkm_rom_viewer::text::units(d).unwrap_or_default().into_iter().map(move |l| (n, l)));
+                for (n, l) in all.filter(|(_, l)| l.len() < 90 && l.windows(3).any(|w| w[0] == 0x10 && w[2] == wanted)).step_by(7).take(6) {
+                    let shown: String = l.iter().map(|u| if *u < 0x20 || *u >= 0xE000 { format!("[{u:x}]") } else { char::from_u32(*u as u32).unwrap_or('?').to_string() }).collect();
+                    println!("{} {shown}", n.rsplit("German").next().unwrap_or(n));
+                }
+                return Ok(());
+            }
+            for ((code, n), (count, name, given)) in codes { println!("{code:04X} args {n} x{count} {name} {given:x?}"); }
+        }
+        // tr-row <arc> <path or #hash> <row>,...: fields of single rows of a list without a schema
+        "tr-row" => {
+            let fs = Trpfs::open(Path::new(arg(1)?))?;
+            let d = match arg(2)?.strip_prefix('#') { Some(h) => fs.read_hash(u64::from_str_radix(h, 16)?)?, None => fs.read(arg(2)?)? };
+            let list = flat::root(&d)?.vec(0);
+            println!("{} rows", list.len);
+            for i in arg(3)?.split(',') {
+                let Some(t) = list.table(i.parse()?) else { continue };
+                println!("== {i}: {} fields", t.field_count());
+                for k in 0..t.field_count() {
+                    let Some(p) = t.field(k) else { continue };
+                    let end = (k + 1..t.field_count()).chain(0..k).filter_map(|j| t.field(j)).filter(|q| *q > p).min().unwrap_or(p + 8).min(p + 32);
+                    let v = t.vec(k);
+                    let extra = if v.len > 0 && v.len < 300 && v.pos + v.len <= d.len() { format!("  vec {} {:02x?}", v.len, &d[v.pos..(v.pos + 48).min(d.len())]) } else { String::new() };
+                    println!("  [{k}] {:02x?}{extra}", &d[p..end.min(d.len())]);
+                }
             }
         }
         // tr-packs <arc>: names and sizes of all packs

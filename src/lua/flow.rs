@@ -8,7 +8,6 @@
 use super::chunk::{Constant, Function};
 use anyhow::{Result, bail};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::fmt::Write;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -946,6 +945,7 @@ pub fn results(steps: &[Step]) -> HashMap<usize, usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fmt::Write;
 
     fn abc(op: u32, a: u32, b: u32, c: u32, k: bool) -> u32 {
         op | a << 7 | (k as u32) << 15 | b << 16 | c << 24

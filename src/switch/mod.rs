@@ -9,6 +9,7 @@ pub mod look;
 pub mod lumiose;
 pub mod model;
 pub mod people;
+pub mod program;
 pub mod sarc;
 pub mod scene;
 pub mod schema;
