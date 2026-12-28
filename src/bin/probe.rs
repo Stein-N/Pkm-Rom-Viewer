@@ -729,7 +729,7 @@ fn main() -> Result<()> {
                 for c in checked.iter().filter(|c| c.1 == Some(None)).step_by(bare / 12 + 1) { println!("  {:.1} {:?}", c.0, solid(Vec2::new(c.0.x, c.0.z)).iter().map(|h| format!("{:.1}", h.0)).take(8).collect::<Vec<_>>()); }
             }
             // Where most of them are
-            for (what, list) in [("bare", checked.iter().filter(|c| c.1 == Some(None)).map(|c| (c.0, String::new())).collect::<Vec<_>>()), ("thin", checked.iter().filter_map(|c| c.1.flatten().map(|m| (Vec3::ZERO, w.materials[m].name.clone()))).collect()), ("below", checked.iter().filter_map(|c| c.2.map(|a| (c.0, w.materials[a.1].name.clone()))).collect())] {
+            for (what, list) in [("bare", checked.iter().filter(|c| c.1 == Some(None)).map(|c| (c.0, String::new())).collect::<Vec<_>>()), ("thin", checked.iter().filter_map(|c| c.1.flatten().map(|m| (Vec3::ZERO, w.materials[m].texture.map_or(String::new(), |t| w.textures[t].name.clone())))).collect()), ("below", checked.iter().filter_map(|c| c.2.map(|a| (c.0, w.materials[a.1].texture.map_or(String::new(), |t| w.textures[t].name.clone())))).collect())] {
                 let mut by: std::collections::BTreeMap<(i32, i32, String), usize> = Default::default();
                 for (p, m) in list { *by.entry(((p.x / 20.0).floor() as i32, (p.z / 20.0).floor() as i32, m)).or_default() += 1; }
                 let mut l: Vec<_> = by.into_iter().collect();
@@ -782,6 +782,21 @@ fn main() -> Result<()> {
                 for b in c.batches.iter().filter(|b| w.materials[b.material].texture.is_none()) {
                     let at = c.vertices[c.indices[b.indices.start as usize] as usize].pos;
                     println!("  untextured {:?} {} triangles at {at:?} color {:?}", b.layer, b.indices.len() / 3, w.materials[b.material].color);
+                }
+            }
+            // "at:x,z": every surface exactly there, with its coordinates and colors
+            if let Some((x, z)) = args.get(5).and_then(|n| n.strip_prefix("at:")).and_then(|n| n.split_once(',')) {
+                let p = glam::Vec2::new(x.parse()?, z.parse()?);
+                for (c, b) in w.cells.iter().flat_map(|c| c.batches.iter().map(move |b| (c, b))) {
+                    for t in c.indices[b.indices.start as usize..b.indices.end as usize].as_chunks::<3>().0 {
+                        let v = t.map(|i| c.vertices[i as usize]);
+                        let f = v.map(|v| glam::Vec2::new(v.pos[0], v.pos[2]));
+                        let area = (f[1] - f[0]).perp_dot(f[2] - f[0]);
+                        let s = [1, 2, 0].map(|i| (f[(i + 1) % 3] - f[i]).perp_dot(p - f[i]) / area);
+                        if area.abs() < 1e-6 || s.iter().any(|v| *v < 0.0) { continue; }
+                        let m = &w.materials[b.material];
+                        println!("  y {:.2} {:?} {:?} {} uv {:.2?} color {:.2?}", (0..3).map(|i| s[i] * v[i].pos[1]).sum::<f32>(), b.layer, m.alpha, m.texture.map_or("-", |t| &w.textures[t].name), v.map(|v| v.uv), v.map(|v| v.color));
+                    }
                 }
             }
             // "near:x,z": ground and models around a position

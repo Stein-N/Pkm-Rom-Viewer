@@ -553,7 +553,9 @@ fn split(out: &mut Model, layers: &[Layered], colored: &mut [Colors], mut uvs: V
             }
             let alpha = |t: &[u32; 3]| t.map(|i| out.vertices[i as usize].color[3]);
             let all = list.as_chunks::<3>().0;
-            let below: Vec<u32> = all.iter().filter(|t| alpha(t).iter().any(|a| *a < 0.99)).flatten().copied().collect();
+            // The lower one stays below all of it. Only it is solid: where it is missing, water
+            // that is drawn later covers the upper one.
+            let below: Vec<u32> = list.clone();
             let above: Vec<u32> = all.iter().filter(|t| alpha(t).iter().any(|a| *a > 0.01)).flatten().copied().collect();
             // The upper one has vertices of its own, as only they fade out.
             let unit = out.materials[upper].unit;
