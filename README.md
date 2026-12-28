@@ -8,6 +8,7 @@ Sounds aus eigenen Spiel-Dumps. Es läuft kein Browser und kein Webserver mit.
 | Plattform | Eingabe | Inhalt |
 | --- | --- | --- |
 | Game Boy | `.gb`, `.gbc` | Sprites, Trainer, Karten, Kacheln, Musik, Effekte und Rufe von Rot bis Kristall |
+| Game Boy Advance | `.gba` | Sprites, Icons, Trainer, Items, Figuren, Karten, Kacheln, Menüs, Musik, Effekte und Rufe von Rubin, Saphir, Smaragd, Feuerrot und Blattgrün |
 | Nintendo DS | `.nds` | Nitro-3D-Modelle, Texturen, 5 Animationstypen, 2D-Grafiken, SDAT-Sound |
 | Nintendo 3DS | entschlüsselte `.cia`, `.3ds`, `.cci`, `.cxi` | BCH-Modelle, PICA-Texturen, CLIM-Menübilder, Skelett-, Material- und Sichtbarkeitsanimationen, CSTM-, CWAV- und CSAR-Sound |
 | Switch | entpackter Spielordner mit `romfs/arc/data.trpfd` | Trinity-Modelle, BNTX-Texturen, Skelett- und Materialanimationen, Wwise-Sound |
@@ -112,6 +113,20 @@ nur die Klasse, etwa `(Käfersammler)`. Modelle ohne Eintrag in diesen Tabellen
   Viewer, einzelne Einträge ohne Ton meldet er beim Öffnen.
 - Pokémon tragen deutsche Namen, alle anderen Namen stehen in der Sprache der ROM.
 - 3D-Modelle gibt es in diesen Spielen nicht.
+
+## Rubin bis Blattgrün (Game Boy Advance)
+
+- Pokémon gibt es von vorne und hinten, normal und schillernd, dazu Formen, Icons und Fußabdrücke.
+  Itembilder haben nur Smaragd, Feuerrot und Blattgrün.
+- Orte, Routen, Höhlen und Innenräume sind fertig zusammengesetzte Karten mit den Ortsnamen des
+  Spiels. Unter „Karten · Weitere“ stehen ungenutzte Reste, in Feuerrot und Blattgrün viele davon
+  durcheinander.
+- Musik, Jingles, Effekte und Rufe spielt ein eigener Player. Endlose Stücke laufen zweimal und
+  blenden dann aus.
+- Menüs, Minispiele, Titelbild und Vorspann findet der Viewer über den Programmcode. Bei einigen
+  stimmen Farben oder Anordnung nicht, gut 100 Grafiken je Spiel bleiben unter „Weitere …“ unsortiert.
+- Geprüft sind die amerikanischen Fassungen. Tabellen findet der Viewer über ihren Inhalt, andere
+  Sprachen sollten deshalb gehen, sind aber nicht getestet.
 
 ## Diamant/Perl bis Schwarz 2/Weiß 2
 
@@ -535,6 +550,7 @@ git push origin 0.6.0
 ## Aufbau
 
 - `src/gb`: Game Boy mit Prozessor, Soundchip, Bildern und Karten
+- `src/gba`: Game Boy Advance mit Grafiktabellen, Karten, Texten und Klangtechnik
 - `src/nds`: ROM-Dateisystem, Nitro-Formate, SDAT, Namen und Kategorien je Generation
 - `src/n3ds`: CIA und RomFS, GARC, BCH, Texture Combiner, Bewegungen, Sound
 - `src/cast.rs`: Namen der Charaktere
