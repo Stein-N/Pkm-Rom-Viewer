@@ -17,6 +17,8 @@ pub struct Sdat {
 
 pub struct Item {
     pub name: String,
+    /// Number the program uses; the lists leave out missing entries.
+    pub number: usize,
     file: usize,
     /// Bank index and volume, for sequences.
     bank: usize,
@@ -61,6 +63,7 @@ impl Sdat {
                 let name = names.get(i).cloned().flatten().filter(|n| !n.is_empty());
                 let (bank, volume) = if kind == SEQ { (d.u16_at(p + 4)? as usize, d.u8_at(p + 6)?) } else { (0, 127) };
                 out.push(Item {
+                    number: i,
                     name: name.unwrap_or_else(|| format!("{prefix}_{i:04}")),
                     file: d.u16_at(p)? as usize,
                     bank,
@@ -91,7 +94,7 @@ impl Sdat {
         for (i, p) in list(info, WAVEARC)?.into_iter().enumerate() {
             let name = arc_names.get(i).cloned().flatten().unwrap_or_else(|| format!("WAVE_{i:04}"));
             let file = p.map_or(Ok(u16::MAX), |p| d.u16_at(p))? as usize;
-            wave_archives.push(Item { name, file, bank: 0, volume: 127 });
+            wave_archives.push(Item { number: i, name, file, bank: 0, volume: 127 });
         }
         let (sequences, streams) = (items(SEQ, "SEQ")?, items(STRM, "STRM")?);
         Ok(Self { data: d.to_vec(), files, sequences, wave_archives, streams, banks })

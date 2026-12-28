@@ -103,6 +103,26 @@ impl Rom {
         }))
     }
 
+    /// Address of the main program in memory
+    pub fn program_base(&self) -> u32 {
+        self.map.u32_at(0x28).unwrap_or(0)
+    }
+
+    /// Parts of the program that are loaded when needed, unpacked. Several share
+    /// the same place in memory.
+    pub fn overlays(&self) -> Vec<Overlay> {
+        let (Ok(at), Ok(size), Ok(fat)) = (self.map.u32_at(0x50), self.map.u32_at(0x54), self.map.u32_at(0x48)) else { return Vec::new() };
+        let read = |i: usize| -> Result<Overlay> {
+            let e = self.map.sub(at as usize + 32 * i, 32)?;
+            let entry = fat as usize + 8 * e.u32_at(24)? as usize;
+            let d = self.map.get(self.map.u32_at(entry)? as usize..self.map.u32_at(entry + 4)? as usize).context("overlay")?;
+            let packed = e.u32_at(28)?;
+            let data = if packed >> 24 & 1 != 0 { unpack_backwards(d.get(..(packed & 0xFF_FFFF) as usize).context("overlay")?)? } else { d.to_vec() };
+            Ok(Overlay { address: e.u32_at(4)?, data })
+        };
+        (0..(size as usize / 32).min(1024)).filter_map(|i| read(i).ok()).collect()
+    }
+
     /// The main program, unpacked.
     pub fn program(&self) -> Result<Vec<u8>> {
         let (at, base, size) = (self.map.u32_at(0x20)?, self.map.u32_at(0x28)?, self.map.u32_at(0x2C)?);
@@ -116,6 +136,11 @@ impl Rom {
         };
         unpack_backwards(d.get(..end).context("program")?)
     }
+}
+
+pub struct Overlay {
+    pub address: u32,
+    pub data: Vec<u8>,
 }
 
 /// Unpacks code, which is stored so that it can be unpacked in place, from
