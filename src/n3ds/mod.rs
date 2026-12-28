@@ -4,6 +4,7 @@ pub mod combiner;
 pub mod data;
 pub mod gallery;
 pub mod gf;
+pub mod gfmotion;
 pub mod motion;
 pub mod names;
 pub mod rom;

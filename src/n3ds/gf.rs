@@ -2,8 +2,9 @@
 //! Ultra Moon. Shaders lie next to the models and say how a material mixes its
 //! textures. The layout follows the documentation of the public domain SPICA project.
 
-use super::bch::{Layout, Look, Paint, Skin, Slot, commands, decode_texture, finish, wrap};
+use super::bch::{BchClip, Layout, Look, Paint, Skin, Slot, commands, decode_texture, finish, wrap};
 use super::combiner::rgba;
+use super::gfmotion;
 use super::rom::package;
 use crate::bytes::Bytes;
 use crate::scene::*;
@@ -21,6 +22,7 @@ pub struct Parts<'a> {
     pub models: Vec<GfModel<'a>>,
     pub textures: Vec<GfTexture<'a>>,
     pub shaders: Vec<Shader>,
+    pub motions: Vec<BchClip>,
 }
 
 pub struct GfModel<'a> {
@@ -114,6 +116,7 @@ pub fn collect<'a>(d: &'a [u8], out: &mut Parts<'a>) {
             (_, Ok(s)) => out.shaders.push(s),
             _ => {}
         },
+        Ok(gfmotion::MAGIC) => out.motions.extend(gfmotion::parse(d)),
         Ok(PACK) => _ = pack(d, out),
         _ => {
             if let Some((_, parts)) = package(d) {

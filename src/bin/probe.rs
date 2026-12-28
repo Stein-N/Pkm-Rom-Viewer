@@ -863,6 +863,30 @@ fn main() -> Result<()> {
                 }
             }
         }
+        // gf-survey <rom>: what all archives hold in Game Freak's format
+        "gf-survey" => {
+            let rom = n3ds::rom::Rom::open(Path::new(arg(1)?))?;
+            for (i, f) in rom.files.iter().enumerate() {
+                let Ok(g) = n3ds::rom::Garc::parse(rom.data(i)) else { continue };
+                let mut counts = [0; 4];
+                let (mut models, mut textures, mut packs) = (Vec::new(), Vec::new(), std::collections::BTreeMap::<String, usize>::new());
+                for m in 0..g.members.len() {
+                    let d = g.get(m);
+                    let kind = n3ds::rom::package(&d).map_or_else(|| String::from_utf8_lossy(&d[..d.len().min(4)]).into_owned(), |p| p.0.to_owned());
+                    *packs.entry(kind).or_default() += 1;
+                    let mut parts = n3ds::gf::Parts::default();
+                    n3ds::gf::collect(&d, &mut parts);
+                    for (c, n) in counts.iter_mut().zip([parts.models.len(), parts.textures.len(), parts.shaders.len(), parts.motions.len()]) { *c += n; }
+                    models.extend(parts.models.iter().map(|x| x.name()));
+                    textures.extend(parts.textures.iter().map(|t| t.name.clone()));
+                }
+                if counts.iter().sum::<usize>() == 0 { continue; }
+                let some = |l: &[String]| l.iter().step_by((l.len() / 8).max(1)).take(9).cloned().collect::<Vec<_>>().join(" ");
+                let mut kinds: Vec<_> = packs.into_iter().collect();
+                kinds.sort_by_key(|k| std::cmp::Reverse(k.1));
+                println!("{} {} members {:?} models {} textures {} shaders {} motions {}\n    M {}\n    T {}", f.path, g.members.len(), &kinds[..kinds.len().min(3)], counts[0], counts[1], counts[2], counts[3], some(&models), some(&textures));
+            }
+        }
         // ctr-materials <rom> <archive#member>: settings of the materials of all models in it
         "ctr-materials" => {
             let rom = n3ds::rom::Rom::open(Path::new(arg(1)?))?;

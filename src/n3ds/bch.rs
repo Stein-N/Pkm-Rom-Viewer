@@ -1043,10 +1043,10 @@ impl BoneTrack {
 }
 
 #[derive(Clone, Copy, Default)]
-struct Dense {
-    scale: Option<Vec3>,
-    rot: Option<Quat>,
-    trans: Option<Vec3>,
+pub struct Dense {
+    pub scale: Option<Vec3>,
+    pub rot: Option<Quat>,
+    pub trans: Option<Vec3>,
 }
 
 /// Texture unit with the eyelids in iris materials.
@@ -1168,13 +1168,13 @@ pub struct Look {
 
 #[derive(Default)]
 pub struct BchClip {
-    frames: f32,
-    bones: Vec<(String, BoneTrack)>,
-    dense: Vec<(String, Vec<Dense>)>,
-    visible: Vec<(String, Vec<bool>)>,
+    pub frames: f32,
+    pub bones: Vec<(String, BoneTrack)>,
+    pub dense: Vec<(String, Vec<Dense>)>,
+    pub visible: Vec<(String, Vec<bool>)>,
     /// Material, texture unit and curves for scale x, scale y, rotation,
     /// translation x, translation y
-    uv: Vec<(String, usize, [Curve; 5])>,
+    pub uv: Vec<(String, usize, [Curve; 5])>,
     pattern: Vec<(String, Curve)>,
     /// Texture names referred to by `pattern`.
     pub textures: Vec<String>,
