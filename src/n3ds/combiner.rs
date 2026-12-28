@@ -90,7 +90,7 @@ impl Combiner {
     }
 
     /// Reflections and projections depend on the view. They have no effect where
-    /// they only add light or shade, and their mean color where they are what one sees.
+    /// they add light, and their mean color where they are what one sees or shade it.
     fn eval(&self, textures: [Option<[f32; 4]>; 3]) -> [f32; 4] {
         let (mut previous, mut buffer, mut next) = ([0.0; 4], self.buffer, self.buffer);
         // Nothing but reflections
@@ -113,7 +113,7 @@ impl Combiner {
                     2 => [1.0, 0.0, 0.0, 0.0],
                     t @ 3..=5 => {
                         let t = t as usize - 3;
-                        let seen = matches!((mode, k), (4 | 9, 0 | 1));
+                        let seen = matches!((mode, k), (4 | 9, 0 | 1) | (1, _));
                         textures[t].or(self.around[t].filter(|_| seen)).unwrap_or([neutral(mode, k); 4])
                     }
                     13 => buffer,
