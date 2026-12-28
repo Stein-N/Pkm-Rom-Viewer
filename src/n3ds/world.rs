@@ -7,6 +7,8 @@
 //! hides.
 
 use super::bch::{Bch, BchClip};
+use super::data::{Pair, Places, places};
+use super::names::text_archives;
 use super::rom::{Garc, Rom, leaves, package};
 use crate::bytes::Bytes;
 use crate::cast::readable;
@@ -20,11 +22,6 @@ use rayon::prelude::*;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Arc, OnceLock};
 
-const PIECES: &str = "a/0/3/9";
-const GRIDS: &str = "a/0/4/0";
-const ZONES: &str = "a/0/1/3";
-const AREAS: &str = "a/0/1/4";
-const OBJECTS: &str = "a/0/2/3";
 /// Mauville's roof garden
 const ROOF: &str = "c103c";
 /// Parts of the swinging bridges in Fortree City
@@ -66,6 +63,7 @@ struct Grid {
 }
 
 pub struct Atlas {
+    files: Places,
     zones: Vec<Zone>,
     grids: Vec<Grid>,
     names: Vec<String>,
@@ -154,20 +152,21 @@ fn outdoors(piece: &str) -> bool {
     let digits = place.trim_start_matches(|c: char| c.is_ascii_alphabetic());
     let plain = digits.bytes().take_while(u8::is_ascii_digit).count() >= 2 && !digits.contains(['r', 'g', 'p', 'f']);
     let kind = &place[..place.len() - digits.len()];
-    ALSO.contains(&place) || (matches!(kind, "world" | "c" | "t" | "r") && plain && !NOT.iter().any(|n| piece.starts_with(n)))
+    ALSO.contains(&place) || (matches!(kind, "world" | "map" | "c" | "t" | "r") && plain && !NOT.iter().any(|n| piece.starts_with(n)))
 }
 
 impl Atlas {
-    pub fn read(rom: &Rom) -> Result<Self> {
+    pub fn read(rom: &Rom, pair: Pair) -> Result<Self> {
+        let files = places(pair);
         let all = |path| -> Result<Vec<Vec<u8>>> {
             let g = archive(rom, path)?;
             Ok((0..g.members.len()).into_par_iter().map(|i| g.get(i).into_owned()).collect())
         };
         // The last file is a table, not a zone.
-        let zones = all(ZONES)?;
+        let zones = all(files.zones)?;
         let zones: Vec<Zone> = zones.iter().map_while(|z| Zone::parse(z).ok()).collect();
-        let grids = all(GRIDS)?.iter().map(|d| Grid::parse(d)).collect::<Result<_>>()?;
-        let g = archive(rom, PIECES)?;
+        let grids = all(files.grids)?.iter().map(|d| Grid::parse(d)).collect::<Result<_>>()?;
+        let g = archive(rom, files.pieces)?;
         let read = |i: usize| {
             let d = g.get(i);
             let (_, parts) = package(&d)?;
@@ -183,8 +182,13 @@ impl Atlas {
             pieces.push(name);
             tiles.extend(t.map(|t| (i as u16, t)));
         }
-        let names = ["a/0/7/6", "a/0/7/3"].iter().find_map(|p| text::lines(&archive(rom, p).ok()?.get(90)).ok());
-        Ok(Self { zones, grids, names: names.unwrap_or_default(), pieces, tiles, region: OnceLock::new() })
+        // The list of places is the one with the routes.
+        let is_places = |l: &Vec<String>| l.iter().filter(|n| n.starts_with("Route ")).count() > 15 && l.iter().all(|n| n.chars().count() < 40);
+        let names = text_archives(pair).iter().find_map(|p| {
+            let g = archive(rom, p).ok()?;
+            (0..g.members.len()).filter_map(|i| text::lines(&g.get(i)).ok()).find(is_places)
+        });
+        Ok(Self { files, zones, grids, names: names.unwrap_or_default(), pieces, tiles, region: OnceLock::new() })
     }
 
     fn first_piece(&self, grid: usize) -> &str {
@@ -336,8 +340,8 @@ impl Atlas {
     pub fn load(&self, rom: &Rom, grid: usize, only: &(dyn Fn(usize, usize) -> bool + Sync)) -> Result<World> {
         let whole = (grid == REGION).then(|| self.region());
         let grids: Vec<usize> = whole.map_or_else(|| vec![grid], |r| r.grids.keys().copied().collect());
-        let (pieces, objects) = (archive(rom, PIECES)?, archive(rom, OBJECTS)?);
-        let areas = archive(rom, AREAS)?;
+        let (pieces, objects) = (archive(rom, self.files.pieces)?, archive(rom, self.files.objects)?);
+        let areas = archive(rom, self.files.areas)?;
         let mut cells: Vec<(usize, Vec<Piece>)> = grids
             .par_iter()
             .flat_map(|&id| {
@@ -401,7 +405,7 @@ impl Atlas {
 
     /// The game builds these bridges from single logs, one for each tile.
     fn bridges(&self, rom: &Rom, grid: usize) -> Result<Vec<Piece>> {
-        let (pieces, parts) = (archive(rom, PIECES)?, archive(rom, BRIDGES)?.get(0).into_owned());
+        let (pieces, parts) = (archive(rom, self.files.pieces)?, archive(rom, BRIDGES)?.get(0).into_owned());
         let (_, parts) = package(&parts).context("bridge parts")?;
         let part = |i: usize, at: Vec3| {
             let model = Area::default().object(parts.get(i)?, Mat4::from_translation(at))?;

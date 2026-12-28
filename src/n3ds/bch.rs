@@ -14,6 +14,8 @@ pub struct Bch {
     d: Vec<u8>,
     contents: usize,
     commands: std::ops::Range<usize>,
+    /// X and Y keep the settings of the textures inside of a material.
+    old: bool,
 }
 
 /// Content tables in file order.
@@ -33,7 +35,7 @@ impl Bch {
         }
         let version = src.u8_at(4)?;
         let ext = version >= 0x21;
-        if version < 0x20 {
+        if version < 7 {
             bail!("BCH version {version:#x} is not supported");
         }
         let at = |i: usize| src.u32_at(8 + 4 * i).map(|v| v as usize);
@@ -69,7 +71,7 @@ impl Bch {
             let new = (d.u32_at(p)?.wrapping_add(add as u32)) | if wide { 1 << 31 } else { 0 };
             d[p..p + 4].copy_from_slice(&new.to_le_bytes());
         }
-        Ok(Self { d, contents, commands: commands..commands + command_len })
+        Ok(Self { d, contents, commands: commands..commands + command_len, old: !ext })
     }
 
     fn ptr(&self, p: usize) -> Result<usize> {
@@ -165,7 +167,7 @@ impl Bch {
         let (mut materials, mut textures) = (Vec::new(), Vec::new());
         let mut vertex_colors = Vec::new();
         for k in 0..count {
-            let (mut material, image, colored) = self.material(list + 44 * k, &mut get, Look::default())?;
+            let (mut material, image, colored) = self.material(list + self.material_size() * k, &mut get, Look::default())?;
             if let Some(t) = image {
                 // Materials often differ only in their lighting.
                 let same = |x: &Texture| x.name == t.name && x.rgba == t.rgba;
@@ -198,7 +200,7 @@ impl Bch {
             }
         }
         for k in 0..count_materials {
-            if let Some(e) = self.expressions(materials_at + 44 * k, k, &mut get, &mut out)? {
+            if let Some(e) = self.expressions(materials_at + self.material_size() * k, k, &mut get, &mut out)? {
                 out.materials[k].texture = Some(e.textures[0]);
                 out.materials[k].expressions = Some(e);
             }
@@ -263,6 +265,10 @@ impl Bch {
         Ok(Some(Expressions { unit: IRIS_MASK, rest: [rest.x[2], rest.y[2]], textures }))
     }
 
+    fn material_size(&self) -> usize {
+        if self.old { 88 } else { 44 }
+    }
+
     fn placement(&self, c: usize) -> Result<Placement> {
         Ok(Placement {
             tool: self.d.u8_at(c + 1)?,
@@ -276,7 +282,8 @@ impl Bch {
         &self, p: usize, get: &mut dyn FnMut(&str) -> Option<Texture>, look: Look,
     ) -> Result<(Material, Option<Texture>, bool)> {
         let params = self.ptr(p)?;
-        let mapper = self.ptr(p + 24)?;
+        // Settings of the textures, then the names
+        let (mapper, names) = if self.old { (p + 24, p + 72) } else { (self.ptr(p + 24)?, p + 28) };
         let wrap = |v: u8| match v {
             0 | 1 => Wrap::Clamp,
             2 => Wrap::Repeat,
@@ -286,7 +293,7 @@ impl Bch {
         let mut placements = [Placement::default(); 3];
         let (mut uvs, mut wraps) = ([UvTransform::default(); 3], [[Wrap::Repeat; 2]; 3]);
         for i in 0..3 {
-            let name = self.string(p + 28 + 4 * i)?;
+            let name = self.string(names + 4 * i)?;
             let c = params + 12 + 24 * i;
             placements[i] = self.placement(c)?;
             uvs[i] = texture_matrix(&placements[i]);
@@ -301,7 +308,7 @@ impl Bch {
                 images[i] = get(&name);
             }
         }
-        let mut m = Material { name: self.string(p + 40)?, cull: Cull::None, placements, ..Default::default() };
+        let mut m = Material { name: self.string(names + 12)?, cull: Cull::None, placements, ..Default::default() };
         let mut combiner = Combiner::default();
         // The render state is a command list whose position depends on the
         // converter version, so look for the first pointer to one.

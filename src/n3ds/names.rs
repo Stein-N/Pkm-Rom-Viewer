@@ -1,14 +1,22 @@
 //! Names from the texts and tables of Pokémon Omega Ruby and Alpha Sapphire.
 
+use super::data::Pair;
 use super::rom::{Garc, Rom};
 use crate::bytes::Bytes;
 use crate::cast::{Cast, readable};
 use crate::text;
 use std::collections::HashMap;
 
-/// Base values of all Pokémon; the last member holds them in one piece.
-const PERSONAL: &str = "a/1/9/5";
-const PERSONAL_SIZE: usize = 80;
+/// Base values of all Pokémon, and their size; the last member holds them in one piece.
+fn personal(pair: Pair) -> (&'static str, usize) {
+    if pair == Pair::XY { ("a/2/1/8", 64) } else { ("a/1/9/5", 80) }
+}
+
+/// Texts in German, or in English if there are none
+pub fn text_archives(pair: Pair) -> [&'static str; 2] {
+    if pair == Pair::XY { ["a/0/7/7", "a/0/7/4"] } else { ["a/0/7/6", "a/0/7/3"] }
+}
+
 /// Species of the sixth generation, with the egg at the start
 const SPECIES: usize = 722;
 /// Not part of the table
@@ -35,9 +43,9 @@ pub struct Names {
 }
 
 impl Names {
-    pub fn read(rom: &Rom) -> Self {
+    pub fn read(rom: &Rom, pair: Pair) -> Self {
         let mut out = Self::default();
-        for l in text_lists(rom) {
+        for l in text_lists(rom, pair) {
             let start = (l.get(1).map(String::as_str), l.get(2).map(String::as_str));
             match start {
                 (Some("Bisasam"), Some("Bisaknosp")) | (Some("Bulbasaur"), Some("Ivysaur")) if l.len() > 700 && out.species.is_empty() => {
@@ -50,7 +58,7 @@ impl Names {
         }
         // The list goes on with unused entries.
         let count = out.species.len().min(SPECIES);
-        out.forms = form_names(rom, count).unwrap_or_default();
+        out.forms = form_names(rom, pair, count).unwrap_or_default();
         if let Some(table) = rom.program().ok().and_then(|p| icon_table(&p, count)) {
             out.name_icons(&table);
         }
@@ -119,8 +127,8 @@ impl Names {
 
 /// All texts. There is one archive per language; German comes first if it is
 /// present.
-pub fn text_lists(rom: &Rom) -> impl Iterator<Item = Vec<String>> {
-    ["a/0/7/6", "a/0/7/3"].iter().filter_map(|p| rom.find(p)).flat_map(|f| {
+pub fn text_lists(rom: &Rom, pair: Pair) -> impl Iterator<Item = Vec<String>> {
+    text_archives(pair).into_iter().filter_map(|p| rom.find(p)).flat_map(|f| {
         let g = Garc::parse(rom.data(f)).ok();
         (0..g.as_ref().map_or(0, |g| g.members.len())).filter_map(move |i| text::lines(&g.as_ref()?.get(i)).ok())
     })
@@ -128,14 +136,15 @@ pub fn text_lists(rom: &Rom) -> impl Iterator<Item = Vec<String>> {
 
 /// The list starts with the usual form of every species. All others follow,
 /// as many as the base values say.
-fn form_names(rom: &Rom, species: usize) -> Option<Vec<Vec<String>>> {
-    let g = Garc::parse(rom.data(rom.find(PERSONAL)?)).ok()?;
+fn form_names(rom: &Rom, pair: Pair, species: usize) -> Option<Vec<Vec<String>>> {
+    let (path, size) = personal(pair);
+    let g = Garc::parse(rom.data(rom.find(path)?)).ok()?;
     let personal = g.get(g.members.len().checked_sub(1)?);
     let counts: Vec<usize> =
-        (0..species).map(|i| personal.u8_at(i * PERSONAL_SIZE + 0x20).map_or(1, |n| n.max(1) as usize)).collect();
+        (0..species).map(|i| personal.u8_at(i * size + 0x20).map_or(1, |n| n.max(1) as usize)).collect();
     let extra: usize = counts.iter().sum::<usize>() - species;
     // Weights and heights have as many entries, but no gaps.
-    let list = text_lists(rom).find(|l| {
+    let list = text_lists(rom, pair).find(|l| {
         l.len() == species + 1 + extra && l[1].is_empty() && l[species].is_empty() && !l[species + 1].is_empty()
     })?;
     Some(split_forms(&list, &counts))

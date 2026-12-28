@@ -17,10 +17,14 @@ use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 /// Archives with the maps
+#[derive(Clone, Copy)]
 pub struct Places {
     pub zones: &'static str,
     pub grids: &'static str,
     pub pieces: &'static str,
+    /// Textures and animations of a region, and models that stand on the pieces
+    pub areas: &'static str,
+    pub objects: &'static str,
     /// Models of people, and the list that says which one a number means
     pub models: &'static str,
     pub people: &'static str,
@@ -28,8 +32,8 @@ pub struct Places {
 
 pub fn places(pair: Pair) -> Places {
     match pair {
-        Pair::XY => Places { zones: "a/0/1/2", grids: "a/0/4/2", pieces: "a/0/4/1", models: "a/0/2/1", people: "a/0/2/2" },
-        _ => Places { zones: "a/0/1/3", grids: "a/0/4/0", pieces: "a/0/3/9", models: "a/0/2/1", people: "a/0/2/2" },
+        Pair::XY => Places { zones: "a/0/1/2", grids: "a/0/4/2", pieces: "a/0/4/1", areas: "a/0/1/3", objects: "a/0/2/4", models: "a/0/2/1", people: "a/0/2/2" },
+        _ => Places { zones: "a/0/1/3", grids: "a/0/4/0", pieces: "a/0/3/9", areas: "a/0/1/4", objects: "a/0/2/3", models: "a/0/2/1", people: "a/0/2/2" },
     }
 }
 

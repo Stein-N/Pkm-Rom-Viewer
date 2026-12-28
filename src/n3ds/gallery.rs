@@ -5,6 +5,32 @@ use super::names::Names;
 use crate::cast::readable;
 use crate::sorting::move_label;
 
+/// Archives of X and Y with the ones of Omega Ruby and Alpha Sapphire that hold
+/// the same things
+const XY: [(&str, &str); 32] = [
+    ("a/0/0/7", "a/0/0/8"), ("a/0/0/9", "a/0/1/0"), ("a/0/1/3", "a/0/1/4"), ("a/0/1/5", "a/0/1/6"), ("a/0/1/6", "a/0/1/7"), ("a/0/1/7", "a/0/1/8"),
+    ("a/0/2/4", "a/0/2/3"), ("a/0/3/4", "a/0/3/2"), ("a/0/4/1", "a/0/3/9"), ("a/0/6/2", "a/0/6/0"), ("a/0/6/6", "a/0/6/4"), ("a/0/8/9", "a/0/8/8"),
+    ("a/0/9/3", "a/0/9/1"), ("a/0/9/4", "a/0/9/2"), ("a/1/0/1", "a/1/0/0"), ("a/1/0/6", "a/1/0/5"), ("a/1/0/9", "a/1/0/6"), ("a/1/1/2", "a/1/0/8"),
+    ("a/1/2/0", "a/1/1/4"), ("a/1/4/0", "a/1/3/3"), ("a/1/4/6", "a/1/3/6"), ("a/1/5/2", "a/1/4/0"), ("a/1/5/9", "a/1/4/5"), ("a/1/6/0", "a/1/4/6"),
+    ("a/1/6/5", "a/1/5/2"), ("a/1/7/3", "a/1/5/8"), ("a/1/7/8", "a/1/6/0"), ("a/1/8/8", "a/1/6/9"), ("a/2/0/1", "a/1/8/0"), ("a/2/3/8", "a/2/1/1"),
+    ("a/2/4/8", "a/2/2/1"), ("a/2/6/6", "a/2/3/7"),
+];
+/// These are the same in both pairs, all other numbers mean something else.
+const SAME: [&str; 5] = ["a/0/0/0", "a/0/0/2", "a/0/0/3", "a/0/0/5", "a/0/2/1"];
+
+/// The archive of Omega Ruby that an archive of X and Y corresponds to
+pub fn role(path: &str, xy: bool) -> &str {
+    if !xy || SAME.contains(&path) {
+        return path;
+    }
+    XY.iter().find(|r| r.0 == path).map_or("", |r| r.1)
+}
+
+/// The other way round
+pub fn archive(role: &'static str, xy: bool) -> &'static str {
+    if xy { XY.iter().find(|r| r.1 == role).map_or(role, |r| r.0) } else { role }
+}
+
 /// Archives with one picture per file: category and what to call them.
 const PICTURES: [(&str, &str, &str); 9] = [
     (ICONS, "Pokémon-Icons", "Icon"),
@@ -50,7 +76,7 @@ pub const ITEMS: &str = "a/0/9/2";
 /// Large pictures of all Pokémon
 pub const POKEMON: &str = "a/2/6/3";
 const ICONS: &str = "a/0/9/1";
-const PORTRAITS: &str = "a/1/6/0";
+pub const PORTRAITS: &str = "a/1/6/0";
 /// Each trainer has three pictures.
 const POSES: [&str; 3] = ["Ganzkörper", "Porträt", "Schatten"];
 
@@ -192,6 +218,7 @@ pub fn picture(path: &str, member: usize, names: &Names) -> (String, String) {
         return match path {
             // Backgrounds with and without buttons, one for each theme
             "a/0/0/5" => ("Overlay · Kampf".into(), format!("Hintergrund {member:04}")),
+            "" => ("Overlay · Weitere".into(), format!("Bild {member:04}")),
             _ => ("Overlay · Weitere".into(), format!("Bild {} · {member:04}", &path[path.len().min(2)..])),
         };
     };

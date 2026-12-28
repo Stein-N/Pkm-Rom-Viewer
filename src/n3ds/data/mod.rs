@@ -17,7 +17,7 @@ use crate::gamedata::Dataset;
 use crate::library::{Asset, Kind};
 use files::{Files, Members, members};
 pub use files::Pair;
-pub(in crate::n3ds) use maps::Plan;
+pub(in crate::n3ds) use maps::{Places, Plan, places};
 use rayon::prelude::*;
 use scripts::{Scripts, Source};
 use serde_json::json;
@@ -27,7 +27,7 @@ use texts::{STORY, Texts};
 
 /// Whether `read` knows the game
 pub fn known(rom: &Rom) -> bool {
-    matches!(Pair::of(&rom.code), Some(Pair::Oras))
+    matches!(Pair::of(&rom.code), Some(Pair::Oras | Pair::XY))
 }
 
 /// Archives with only a few hundred small members, in which tables are looked for
