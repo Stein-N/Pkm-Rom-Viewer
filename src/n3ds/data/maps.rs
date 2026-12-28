@@ -234,12 +234,12 @@ impl Way {
             return Some((Self { zone: e.u16_at(0).ok()? as usize, index: e.u16_at(2).ok()? as usize, open, x, y }, height, size(16)?, size(18)?));
         }
         let (width, depth) = (e.u16_at(14).ok()? as usize, e.u16_at(16).ok()? as usize);
-        // The middle in world units
-        let corner = |at: usize, size: usize| Some((e.i16_at(at).ok()? as f32 / UNIT - size as f32 / 2.0).round() as i64);
+        // The middle of the first field in world units
+        let corner = |at: usize| Some((e.i16_at(at).ok()? as f32 / UNIT).floor() as i64);
         let open = (e[5] == 5).then(|| ["south", "north", "east", "west"].get(e[4] as usize).copied()).flatten();
         let way = Self {
             zone: e.u16_at(0).ok()? as usize, index: e.u16_at(2).ok()? as usize, open,
-            x: corner(8, width)? - (f.x * BLOCK) as i64, y: corner(12, depth)? - (f.y * BLOCK) as i64,
+            x: corner(8)? - (f.x * BLOCK) as i64, y: corner(12)? - (f.y * BLOCK) as i64,
         };
         Some((way, e.i16_at(10).ok()? as f32 / UNIT, width, depth))
     }
