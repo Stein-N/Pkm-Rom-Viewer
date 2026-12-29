@@ -11,6 +11,7 @@ use crate::ui::keyart::Keyarts;
 use crate::ui::model_view::{Action, ModelView};
 use crate::ui::setup::{Answer, Setup};
 use crate::ui::sound_view::SoundView;
+use crate::ui::steps::{Steps, save_window};
 use crate::ui::texture_view::TextureView;
 use crate::ui::theme;
 use crate::ui::update::Update;
@@ -37,7 +38,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::Instant;
 
 /// `pkm-rom-viewer --mcp [--folder <folder>]` or
-/// `pkm-rom-viewer [game] [--select <name>] [--data <table or record>] [--clip <name>] [--place <name>] [--export <group>] [--download] [--agents] [--licenses] [--folder <folder>] [--screenshot <png>]`
+/// `pkm-rom-viewer [game] [--select <name>] [--data <table or record>] [--clip <name>] [--place <name>] [--export <group>] [--download] [--agents] [--licenses] [--folder <folder>] [--screenshot <png>] [--steps <input>]`
 #[derive(Default)]
 #[cfg_attr(test, derive(Debug, PartialEq))]
 pub struct Args {
@@ -59,6 +60,8 @@ pub struct Args {
     /// Serves AI agents instead of opening a window
     pub mcp: bool,
     screenshot: Option<PathBuf>,
+    /// Input to try the window out with, see [`Steps`]
+    steps: Option<String>,
 }
 
 impl Args {
@@ -77,6 +80,7 @@ impl Args {
                 "--mcp" => a.mcp = true,
                 "--folder" => a.folder = it.next().map(Into::into),
                 "--screenshot" => a.screenshot = it.next().map(Into::into),
+                "--steps" => a.steps = it.next(),
                 _ => a.game = Some(s.into()),
             }
         }
@@ -178,6 +182,7 @@ pub struct App {
     licenses: Licenses,
     args: Args,
     frames_idle: u32,
+    steps: Option<Steps>,
 }
 
 impl App {
@@ -221,6 +226,7 @@ impl App {
             licenses: Licenses::default(),
             args,
             frames_idle: 0,
+            steps: None,
         };
         let stored = match &app.args.folder {
             Some(place) => {
@@ -248,6 +254,11 @@ impl App {
         }
         if app.args.licenses {
             app.licenses.ask();
+        }
+        match app.args.steps.as_deref().map(Steps::parse) {
+            Some(Ok(s)) => app.steps = Some(s),
+            Some(Err(e)) => app.fail(format!("Unbekannter Schritt: {e}")),
+            None => {}
         }
         app
     }
@@ -872,28 +883,33 @@ impl App {
         ui.ctx().request_repaint_after(std::time::Duration::from_millis(500));
     }
 
+    fn is_loading(&mut self, ctx: &egui::Context) -> bool {
+        let exporting = self.batch.as_ref().is_some_and(|b| b.result.is_none());
+        self.busy.is_some() || self.searching || self.keyarts.is_loading() || self.worlds.is_loading() || self.data.is_loading(ctx) || exporting
+    }
+
     /// Saves the window to a file once everything has loaded, then exits.
     fn screenshot(&mut self, ctx: &egui::Context) {
         let Some(path) = self.args.screenshot.clone() else { return };
         ctx.request_repaint();
-        if self.busy.is_none() && !self.searching && !self.keyarts.is_loading() && !self.worlds.is_loading() && !self.data.is_loading(ctx) && self.batch.as_ref().is_none_or(|b| b.result.is_some()) {
+        if !self.is_loading(ctx) {
             self.frames_idle += 1;
             if self.frames_idle == 60 {
                 let close = ctx.clone();
-                ctx.request_screenshot(move |img| {
-                    let px = img.pixels().iter().flat_map(|c| c.to_array()).collect();
-                    let [w, h] = img.resolution().map(|v| v as u32);
-                    if let Some(i) = image::RgbaImage::from_raw(w, h, px) {
-                        let _ = i.save(&path);
-                    }
-                    close.send_viewport_cmd(egui::ViewportCommand::Close);
-                });
+                save_window(ctx, path, move || close.send_viewport_cmd(egui::ViewportCommand::Close));
             }
         }
     }
 }
 
 impl eframe::App for App {
+    fn raw_input_hook(&mut self, ctx: &egui::Context, input: &mut egui::RawInput) {
+        if self.steps.is_some() {
+            let busy = self.is_loading(ctx);
+            self.steps.as_mut().unwrap().play(ctx, input, busy);
+        }
+    }
+
     fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.receive(&ctx);

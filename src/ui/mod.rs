@@ -10,6 +10,7 @@ pub mod model_view;
 pub mod pictures;
 pub mod setup;
 pub mod sound_view;
+pub mod steps;
 pub mod texture_view;
 pub mod theme;
 pub mod update;
