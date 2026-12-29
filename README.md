@@ -965,7 +965,7 @@ Tabellen über ihren Namen.
 - Wilde Pokémon: `swarm`, `poke_radar` und `game_in_second_slot` heißen wie bei den DS-Spielen. Letztere stehen noch in den Tabellen, das Spiel
   hat aber keinen zweiten Schacht. Räume des Untergrunds haben `method: underground`: `levels` nennt die Level je Zahl der Orden, `story_step` die Stufe
   der Geschichte, ab der ein Pokémon vorkommt. Was die Stufen bedeuten, steht nicht in den Tabellen.
-  Bei `underground_rare` ist `chance` ein Gewicht: In neun Räumen ergeben die Werte im Spiel zusammen 105 statt 100.
+  Bei `underground_rare` ist `chance` ein Gewicht: In acht Räumen ergeben die Werte im Spiel zusammen 105 statt 100.
 - Tabelle `goods`: Waren des Untergrunds und Sammelstücke, die keine Items sind. Statuen nennen Pokémon, Größe in Feldern, Seltenheit und die Punkte, um die
   sie Typen häufiger machen, dazu Sockel, Sphären, Schätze, Sticker und Kleidung.
 - Trainer des Kampfturms heißen `trainer/tower.<Nr>`. Sie haben statt `party` eine Liste `teams`.
