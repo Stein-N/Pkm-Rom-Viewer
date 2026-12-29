@@ -7,6 +7,7 @@ pub mod folders;
 pub mod gb;
 pub mod gba;
 pub mod gfpak;
+pub mod hashing;
 pub mod icon;
 pub mod katana;
 pub mod gamedata;
