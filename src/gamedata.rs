@@ -196,7 +196,7 @@ impl Dataset {
     pub fn find(&self, table: &str, query: &str) -> Vec<(usize, bool)> {
         let query = query.to_lowercase();
         let words: Vec<&str> = query.split_whitespace().collect();
-        let list = self.words.get_or_init(|| self.collect_words()).get(table);
+        let list = crate::once::once(&self.words, || self.collect_words()).get(table);
         let fits = |(i, (name, all)): (usize, &(String, String))| {
             let in_name = words.iter().all(|w| name.contains(w));
             (in_name || words.iter().all(|w| name.contains(w) || all.contains(w))).then_some((i, in_name))

@@ -15,6 +15,7 @@ use crate::library::{Asset, Kind, LoadedModel, Source};
 use crate::scene::{Clip, Model, NamedClip, Pose, Texture};
 use crate::{sorting, text, topview};
 use crate::world::{Collision, World};
+use crate::once::once;
 use anyhow::{Context, Result, bail};
 use rayon::prelude::*;
 use std::collections::HashMap;
@@ -704,10 +705,10 @@ impl Source for N3dsSource {
     }
     fn data(&self) -> Option<Arc<Dataset>> {
         if let Some(i) = self.islands.as_ref().filter(|_| self.has_data()) {
-            return Some(self.data.get_or_init(|| Arc::new(data::read_alola(&self.rom, &self.assets, &self.stock.same, i))).clone());
+            return Some(once(&self.data, || Arc::new(data::read_alola(&self.rom, &self.assets, &self.stock.same, i))).clone());
         }
         let plan = self.plan.as_ref().filter(|_| self.has_data())?;
-        Some(self.data.get_or_init(|| Arc::new(data::read(&self.rom, &self.assets, plan))).clone())
+        Some(once(&self.data, || Arc::new(data::read(&self.rom, &self.assets, plan))).clone())
     }
 
     fn load_model(&self, asset: usize, variant: usize) -> Result<LoadedModel> {

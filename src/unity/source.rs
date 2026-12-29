@@ -14,6 +14,7 @@ use crate::scene::Texture;
 use crate::sorting;
 use crate::topview;
 use crate::world::{Place as Town, World};
+use crate::once::once;
 use anyhow::{Context, Result, bail};
 use rayon::prelude::*;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -531,7 +532,7 @@ impl Source for UnitySource {
             }));
             Some(data::read(&self.library, &self.romfs, &self.assets, &songs)).filter(|d| !d.is_empty()).map(Arc::new)
         };
-        self.data.get_or_init(read).clone()
+        once(&self.data, read).clone()
     }
 
     fn load_sound(&self, asset: usize) -> Result<Sound> {

@@ -13,6 +13,7 @@ use crate::scene::{NamedClip, Texture};
 use crate::sorting;
 use crate::topview;
 use crate::world::World;
+use crate::once::once;
 use anyhow::{Context, Result, bail};
 use rayon::prelude::*;
 use std::collections::{HashMap, HashSet};
@@ -517,7 +518,7 @@ impl Source for NdsSource {
         data::known(&self.rom)
     }
     fn data(&self) -> Option<Arc<Dataset>> {
-        self.has_data().then(|| self.data.get_or_init(|| Arc::new(data::read(&self.rom, self.data_assets()))).clone())
+        self.has_data().then(|| once(&self.data, || Arc::new(data::read(&self.rom, self.data_assets()))).clone())
     }
 
     fn load_model(&self, asset: usize, _variant: usize) -> Result<LoadedModel> {

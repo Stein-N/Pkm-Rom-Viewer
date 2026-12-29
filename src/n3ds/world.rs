@@ -17,6 +17,7 @@ use crate::scene::{Clip, Model, Texture};
 use crate::text;
 use crate::seam::{Claim, Ground, Owners, Sheet};
 use crate::world::{Builder, FieldGrid, Layer, Motion, Piece, Place, World};
+use crate::once::once;
 use anyhow::{Context, Result};
 use glam::{EulerRot, Mat4, Quat, Vec3};
 use rayon::prelude::*;
@@ -303,7 +304,7 @@ impl Atlas {
     }
 
     fn region(&self) -> &Region {
-        self.region.get_or_init(|| self.join())
+        once(&self.region, || self.join())
     }
 
     /// Puts the outdoor grids together.

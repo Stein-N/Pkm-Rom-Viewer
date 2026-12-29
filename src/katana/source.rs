@@ -16,6 +16,7 @@ use crate::scene::*;
 use crate::switch::bntx;
 use crate::topview;
 use crate::world::{Collision, World};
+use crate::once::once;
 use anyhow::{Context, Result, bail};
 use rayon::prelude::*;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -267,7 +268,7 @@ impl KatanaSource {
     }
 
     fn basics(&self) -> Option<&data::Basics> {
-        self.basics.get_or_init(|| self.tables.as_ref().map(data::Basics::read)).as_ref()
+        once(&self.basics, || self.tables.as_ref().map(data::Basics::read)).as_ref()
     }
 
     /// A model with its textures and what else there is to choose
@@ -399,7 +400,7 @@ impl Source for KatanaSource {
 
     fn data(&self) -> Option<Arc<Dataset>> {
         let read = || Some(data::read(self.basics()?, self.tables.as_ref()?, &self.plans, &self.seams, &self.assets, &self.species, species_of_icon)).filter(|d| !d.is_empty()).map(Arc::new);
-        self.data.get_or_init(read).clone()
+        once(&self.data, read).clone()
     }
 
     fn world_unit(&self) -> f32 {

@@ -14,6 +14,7 @@ use crate::library::{Asset, Kind, LoadedModel, Source};
 use crate::scene::*;
 use crate::{sorting, text, topview};
 use crate::world::{Collision, World};
+use crate::once::once;
 use anyhow::{Context, Result};
 use rayon::prelude::*;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -527,7 +528,7 @@ impl Source for SwitchSource {
 
     fn data(&self) -> Option<Arc<Dataset>> {
         let read = || Arc::new(data::read(&self.fs, &self.game, &self.assets));
-        self.has_data().then(|| self.data.get_or_init(read).clone())
+        self.has_data().then(|| once(&self.data, read).clone())
     }
 
     fn load_world(&self, asset: usize, _variant: usize) -> Result<World> {

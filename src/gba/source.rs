@@ -11,6 +11,7 @@ use crate::library::{Asset, Kind, LoadedModel, Source};
 use crate::scene::Texture;
 use crate::species;
 use crate::bytes::Bytes;
+use crate::once::once;
 use anyhow::{Context, Result, bail};
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, OnceLock};
@@ -154,7 +155,7 @@ impl Source for GbaSource {
         true
     }
     fn data(&self) -> Option<Arc<Dataset>> {
-        Some(self.data.get_or_init(|| Arc::new(data::read(&self.rom, self.atlas.as_ref(), self.same_songs()))).clone())
+        Some(once(&self.data, || Arc::new(data::read(&self.rom, self.atlas.as_ref(), self.same_songs()))).clone())
     }
     fn load_model(&self, _asset: usize, _variant: usize) -> Result<LoadedModel> {
         bail!("not a model")
