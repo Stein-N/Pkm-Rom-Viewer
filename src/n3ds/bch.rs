@@ -608,10 +608,10 @@ impl Paint {
             main
         };
         // What has other coordinates than the main picture has no fixed place in it. Its mean
-        // stands for it.
+        // stands for it. One with a single color is the same everywhere.
         if let (Some(i), Some(sets)) = (main, self.sets) {
             for o in (0..3).filter(|&o| sets[o] != sets[i]) {
-                if let Some(t) = images[o].take() {
+                if let Some(t) = images[o].take_if(|t| t.rgba.as_chunks::<4>().0.windows(2).any(|p| p[0] != p[1])) {
                     around[o] = Some(combiner::mean(&t));
                 }
             }

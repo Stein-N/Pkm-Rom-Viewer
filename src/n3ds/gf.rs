@@ -431,7 +431,8 @@ fn has_waves_apart(sets: [usize; 3], [color, waves]: [&str; 2]) -> bool {
     let water = color.contains("water") || color.starts_with("com_sea_");
     // Rivers in Ultra Space, whose maps are number 7, have the waves of the sea.
     let river = color.starts_with("f07") && waves == "com_seabase";
-    sets == [1, 0, 1] && water || sets[..2] == [1, 0] && river
+    let sea = color == "com_seacolor" && waves == "com_seabase";
+    sets == [1, 0, 1] && (water || sea) || sets[..2] == [1, 0] && river
 }
 
 /// The color of the sea is a picture of a whole day, from noon to noon, and from deep
@@ -730,6 +731,8 @@ mod tests {
         assert_eq!(coordinate_sets(&value([0.0; 4])[..3]), None);
         assert!(has_waves_apart([1, 0, 1], ["f9_water02", "x"]) && !has_waves_apart([0, 1, 2], ["f9_water02", "x"]) && !has_waves_apart([1, 0, 1], ["f9_rock01", "x"]));
         assert!(has_waves_apart([1, 0, 0], ["f0701_gr06", "com_seabase"]) && !has_waves_apart([1, 0, 1], ["sea_m", "com_seabase"]));
+        // The sea of Sun and Moon, but not another picture with its color
+        assert_eq!(["com_seabase", "x"].map(|waves| has_waves_apart([1, 0, 1], ["com_seacolor", waves])), [true, false]);
         // The color comes from the first picture, and the waves are its mean in all places.
         let image = |name: &str, p: [[u8; 4]; 2]| Texture { name: name.into(), width: 2, height: 1, rgba: p.concat(), ..Default::default() };
         let mut paint = Paint { exact: true, sets, ..Default::default() };
@@ -740,9 +743,15 @@ mod tests {
         paint.command(0xC0, 0x000F_0043);
         paint.command(0xC2, 1);
         let mut get = |n: &str| Some(if n == "color" { image(n, [[200, 0, 0, 255], [0, 200, 0, 255]]) } else { image(n, [[255; 4], [1, 1, 1, 255]]) });
-        let (m, baked, _) = paint.bake(&mut get, Look::default());
+        let (m, baked, _) = paint.clone().bake(&mut get, Look::default());
         let p = baked.unwrap().rgba;
         assert_eq!(m.unit, 0);
+        // Where the color is the same everywhere, the picture is the one of the waves with
+        // their coordinates.
+        let mut get = |n: &str| Some(if n == "color" { Texture { width: 8, height: 8, rgba: [0, 0, 255, 255].repeat(64), ..image(n, [[0; 4]; 2]) } } else { Texture { width: 16, height: 1, rgba: [[255; 4], [51, 51, 51, 255]].concat().repeat(8), ..image(n, [[0; 4]; 2]) } });
+        let (sea, waves, _) = paint.clone().bake(&mut get, Look::default());
+        let waves = waves.unwrap();
+        assert_eq!((sea.unit, waves.width, waves.rgba[2], waves.rgba[6]), (1, 16, 255, 51));
         assert!((95..=105).contains(&p[0]) && (95..=105).contains(&p[5]), "{p:?}");
     }
 
