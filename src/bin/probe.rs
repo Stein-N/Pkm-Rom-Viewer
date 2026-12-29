@@ -653,6 +653,31 @@ fn main() -> Result<()> {
                     Some((mix(s, t.map(|c| c.y)), *layer == Layer::Ground, *m, material.alpha != Alpha::Blend))
                 }).collect()
             };
+            // SEA: also how much of the ground and the sea around has nothing at all, whatever one can reach
+            if std::env::var("SEA").is_ok() {
+                let seen = |p: Vec2| faces.get(&(square(p.x), square(p.y))).into_iter().flatten().any(|(t, _, alpha, m, _)| parts(t, p).is_some_and(|s| w.materials[*m].alpha != Alpha::Blend || mix(s, *alpha) > 0.3));
+                let (lo, hi) = w.bounds();
+                let (mid, radius) = ((lo + hi) / 2.0, (hi.x - lo.x).min(hi.z - lo.z) / 2.0 * 0.8);
+                // CIRCLE="x,z,radius": always the same, as the bounds depend on the sea
+                let circle = std::env::var("CIRCLE").ok().map(|b| b.split(',').filter_map(|v| v.parse::<f32>().ok()).collect::<Vec<_>>()).filter(|b| b.len() == 3);
+                let (mid, radius) = circle.map_or((mid, radius), |c| (Vec3::new(c[0], 0.0, c[1]), c[2]));
+                let n = (radius / step) as i32;
+                let spots: Vec<Vec2> = (-n..=n).flat_map(|x| (-n..=n).map(move |z| Vec2::new(x as f32, z as f32) * step)).filter(|p| p.length() < radius).map(|p| p + Vec2::new(mid.x, mid.z)).collect();
+                let bare: Vec<&Vec2> = spots.par_iter().filter(|p| !seen(**p)).collect();
+                println!("{}: {} of {} points within {radius:.0} m of {:.0},{:.0} have nothing at all ({:.2} %)", w.map.as_deref().unwrap_or("-"), bare.len(), spots.len(), mid.x, mid.z, 100.0 * bare.len() as f32 / spots.len() as f32);
+                // BOX="x,z,x,z": those within, as a map of signs
+                if let Some(b) = std::env::var("BOX").ok().map(|b| b.split(',').filter_map(|v| v.parse::<f32>().ok()).collect::<Vec<_>>()).filter(|b| b.len() == 4) {
+                    let mut z = b[1];
+                    while z <= b[3] {
+                        let mut line = String::new();
+                        let mut x = b[0];
+                        while x <= b[2] { line.push(if seen(Vec2::new(x, z)) { '.' } else { '#' }); x += step; }
+                        println!("{z:6.1} {line}");
+                        z += step;
+                    }
+                }
+                return Ok(());
+            }
             let mut points: Vec<Vec3> = Vec::new();
             let is_wall = |t: &&[Vec3; 3]| (t[1] - t[0]).cross(t[2] - t[0]).normalize_or_zero().y.abs() < 0.2;
             for t in floor.near(Vec3::ZERO, 3000.0).filter(|t| !is_wall(t)) {
