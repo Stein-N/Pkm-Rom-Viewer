@@ -224,9 +224,9 @@ pub fn layers(s: &Surface, all: &[Surface], found: &HashMap<&str, Texture>) -> V
 /// Geometry that is not meant to be seen, such as casters of shadows
 pub fn is_hidden(s: &Surface, all: &[Surface]) -> bool {
     // The inside of a flame is a surface that only shows through its mask.
-    let helper = ["ShadowOnly", "LocalLight", "FireCore"].iter().any(|n| s.shader.contains(n)) || s.on("SkipMainRendering");
+    let helper = ["ShadowOnly", "ForestShadow", "LocalLight", "FireCore"].iter().any(|n| s.shader.contains(n)) || s.on("SkipMainRendering");
     // Plants have a flat picture for the distance beside their real shape.
-    let far = |s: &Surface| s.late && s.shader.contains("Billboard");
+    let far = |s: &Surface| s.shader.contains("Billboard");
     helper || far(s) && !all.iter().all(far)
 }
 
