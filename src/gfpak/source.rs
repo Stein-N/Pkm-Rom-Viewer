@@ -584,7 +584,12 @@ impl Source for GfpakSource {
     }
 
     fn data(&self) -> Option<Arc<Dataset>> {
-        self.has_data().then(|| self.data.get_or_init(|| Arc::new(crate::switch::data::read_galar(&self.files, &self.root, &self.assets, &self.areas))).clone())
+        let read = || {
+            let states = events::by_state(self.audio.files().map(|f| f.1));
+            let music = |state: u32| states.get(&state).and_then(|l| l.iter().map(|s| format!("wwise#{s}")).find(|p| self.assets.iter().any(|a| a.path == *p)));
+            Arc::new(crate::switch::data::read_galar(&self.files, &self.root, &self.assets, &self.areas, &music))
+        };
+        self.has_data().then(|| self.data.get_or_init(read).clone())
     }
 
     fn load_textures(&self, asset: usize) -> Result<Vec<Texture>> {

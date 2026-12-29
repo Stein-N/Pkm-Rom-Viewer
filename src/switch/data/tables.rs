@@ -78,9 +78,9 @@ pub(super) const EGG_GROUPS: [&str; 16] = [
     "", "monster", "water_1", "bug", "flying", "ground", "fairy", "plant", "humanshape", "water_3", "mineral", "indeterminate", "water_2",
     "ditto", "dragon", "none",
 ];
-const COLORS: [&str; 10] = ["red", "blue", "yellow", "green", "black", "brown", "purple", "gray", "white", "pink"];
+pub(super) const COLORS: [&str; 10] = ["red", "blue", "yellow", "green", "black", "brown", "purple", "gray", "white", "pink"];
 /// In the order of the values: the special ones come before speed here
-const STATS: [&str; 6] = ["hp", "attack", "defense", "special_attack", "special_defense", "speed"];
+pub(super) const STATS: [&str; 6] = ["hp", "attack", "defense", "special_attack", "special_defense", "speed"];
 
 pub fn stats(v: impl IntoIterator<Item = i64>, all: bool) -> Value {
     STATS.iter().zip(v).filter(|(_, v)| all || *v != 0).map(|(n, v)| ((*n).to_owned(), json!(v))).collect::<Map<_, _>>().into()
