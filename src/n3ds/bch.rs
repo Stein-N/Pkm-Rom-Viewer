@@ -610,9 +610,9 @@ impl Paint {
         // What has other coordinates than the main picture has no fixed place in it. Its mean
         // stands for it.
         if let (Some(i), Some(sets)) = (main, self.sets) {
-            for o in 0..3 {
-                if sets[o] != sets[i] && images[o].as_ref().is_some_and(|t| t.name.starts_with("com_seabase")) {
-                    around[o] = images[o].take().map(|t| combiner::mean(&t));
+            for o in (0..3).filter(|&o| sets[o] != sets[i]) {
+                if let Some(t) = images[o].take() {
+                    around[o] = Some(combiner::mean(&t));
                 }
             }
             self.combiner.around = around;

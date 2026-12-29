@@ -396,10 +396,8 @@ impl GfModel<'_> {
         shader.commands.iter().for_each(|&(reg, v)| out.command(reg, v));
         let own = commands(r.bytes(length)?)?;
         // The first value of the program for vertices tells the coordinates of each unit, the
-        // first unit last. Other numbers stand for reflections. The sea of Ultra Sun and Ultra
-        // Moon needs them, as its color depends on how deep it is. Others look right without.
-        let by_depth = out.units.iter().any(|u| u.texture.starts_with("com_sea_momiji"));
-        if by_depth && let Some(i) = own.iter().position(|c| *c == (0x2C0, 1 << 31)) && let Some([_, z, y, x]) = own.get(i + 1..i + 5) {
+        // first unit last. Other numbers stand for reflections.
+        if let Some(i) = own.iter().position(|c| *c == (0x2C0, 1 << 31)) && let Some([_, z, y, x]) = own.get(i + 1..i + 5) {
             let sets = [x, y, z].map(|c| f32::from_bits(c.1) as usize);
             out.sets = sets.iter().all(|s| *s < 3).then_some(sets);
         }
@@ -418,6 +416,10 @@ impl GfModel<'_> {
             out.combiner.set_constant(stage, rgba(color));
         }
         out.combiner.follows_rim = true;
+        // Water needs them, as one picture has its color by depth and another one its waves.
+        // Others look right without. Brooklet Hill is as in Sun and Moon.
+        let water = |t: &str| (t.contains("water") || t.starts_with("com_sea_")) && !t.starts_with("f0201h030");
+        out.sets = out.sets.filter(|s| *s == [1, 0, 1] && water(&out.units[0].texture));
         out.diffuse = colors[11].to_le_bytes();
         Ok(out)
     }
