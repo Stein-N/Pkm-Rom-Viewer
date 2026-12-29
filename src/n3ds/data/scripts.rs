@@ -21,15 +21,21 @@ type E = Rc<Expr>;
 
 /// Files that need to have a function for it to count as one of the library
 const COMMON: usize = 6;
-/// Scripts from this number on are shared.
-pub const SHARED: u16 = 2000;
-/// Every trainer has a script, and once more for the second one of a pair.
-const TRAINERS: std::ops::Range<u16> = 3000..5000;
-const PARTNERS: std::ops::Range<u16> = 5000..7000;
-/// Items lying around
-const ITEMS: std::ops::Range<u16> = 7000..7999;
-/// The script for the hidden ones of X and Y
-const HIDDEN: u16 = 8000;
+/// What the numbers of scripts mean
+struct Numbers {
+    /// Scripts from this number on are shared.
+    shared: u16,
+    /// Every trainer has a script, and once more for the second one of a pair.
+    trainers: std::ops::Range<u16>,
+    partners: std::ops::Range<u16>,
+    /// Items lying around
+    items: std::ops::Range<u16>,
+    /// The script for the hidden ones of X and Y
+    hidden: u16,
+}
+const SIXTH: Numbers = Numbers { shared: 2000, trainers: 3000..5000, partners: 5000..7000, items: 7000..7999, hidden: 8000 };
+/// Items have no scripts in the seventh generation.
+const SEVENTH: Numbers = Numbers { shared: 1000, trainers: 1000..3000, partners: 3000..5000, items: 0..0, hidden: 0 };
 /// The flag of a trainer who was beaten comes this much behind his number.
 const TRAINER_FLAGS: i64 = 1740;
 /// Bit of the numbers of songs
@@ -98,6 +104,12 @@ const NATIVES: &[(u32, &str, &[(usize, Kind)])] = &[
     (0x74D7_8DAD, "run_script", &[(0, Kind::Script)]),
     (0x2BA0_CB46, "set_script_argument", &[]),
     (0x78E0_CF3A, "get_script_argument", &[]),
+    // Sun, Moon, Ultra Sun and Ultra Moon
+    (0xFD1C_F919, "show_message", &[(2, Kind::Line)]),
+    (0x549E_EC84, "start_trainer_battle", &[(1, Kind::Trainer), (2, Kind::Trainer)]),
+    (0xBA98_491B, "start_fixed_battle", &[(0, Kind::Battle)]),
+    (0xD0AC_C2F8, "give_pokemon", &[(0, Kind::Gift)]),
+    (0xFC69_6F0E, "open_shop", &[(0, Kind::Shop)]),
 ];
 
 /// Scripts with numbers from the first to the last are in one file.
@@ -110,12 +122,22 @@ pub struct Range {
     pub texts: (usize, usize),
 }
 
+/// The ranges of the seventh generation, a file of their own: first and last number, which
+/// texts, their file, and the file with the scripts
+pub fn listed(d: &[u8]) -> Vec<Range> {
+    let rows = d.as_chunks::<10>().0.iter().map(|e| -> [u16; 5] { std::array::from_fn(|k| u16::from_le_bytes([e[2 * k], e[2 * k + 1]])) });
+    rows.filter(|r| r[0] <= r[1] && r[2] < 2).map(|r| Range { first: r[0], last: r[1], file: r[4] as usize, texts: (if r[2] == 0 { SYSTEM } else { STORY }, r[3] as usize) }).collect()
+}
+
 /// The program lists the ranges, the highest numbers first.
 pub fn ranges(files: &Files) -> Vec<Range> {
+    if files.pair.seventh() {
+        return files.ranges.clone();
+    }
     let read = |d: &[u8], at: usize| -> Option<Range> {
         let e = d.get(at..at + 16)?;
         let word = |k: usize| u16::from_le_bytes([e[2 * k], e[2 * k + 1]]);
-        let fits = word(0) >= SHARED && word(0) <= word(1) && word(2) < 400 && word(3) < 2 && word(4) < 2000 && e[10..] == [0; 6];
+        let fits = word(0) >= SIXTH.shared && word(0) <= word(1) && word(2) < 400 && word(3) < 2 && word(4) < 2000 && e[10..] == [0; 6];
         fits.then(|| Range { first: word(0), last: word(1), file: word(2) as usize, texts: (if word(3) == 0 { SYSTEM } else { STORY }, word(4) as usize) })
     };
     for (_, d) in &files.code {
@@ -183,6 +205,7 @@ struct Node {
 }
 
 pub struct Scripts {
+    numbers: &'static Numbers,
     ranges: Vec<Range>,
     files: Vec<File>,
     nodes: Vec<Node>,
@@ -267,10 +290,11 @@ pub struct Source {
 }
 
 impl Scripts {
-    pub fn new(sources: Vec<Source>, ranges: Vec<Range>, trainers: Vec<Option<String>>, songs: Vec<Option<String>>) -> Self {
+    pub fn new(seventh: bool, sources: Vec<Source>, ranges: Vec<Range>, trainers: Vec<Option<String>>, songs: Vec<Option<String>>) -> Self {
         let native = |h: u32| format!("native_{h:08x}");
+        let numbers = if seventh { &SEVENTH } else { &SIXTH };
         let mut out = Self {
-            ranges, files: Vec::new(), nodes: Vec::new(), names: HashMap::new(), shared: HashMap::new(), users: BTreeMap::new(), trainers, songs, items: Vec::new(), hidden: Vec::new(),
+            numbers, ranges, files: Vec::new(), nodes: Vec::new(), names: HashMap::new(), shared: HashMap::new(), users: BTreeMap::new(), trainers, songs, items: Vec::new(), hidden: Vec::new(),
         };
         let mut all = Vec::new();
         for s in sources {
@@ -308,8 +332,8 @@ impl Scripts {
             out.files.push(File { name: source.name, title: source.title, texts: source.texts, script, nodes, cases, entry, first: source.first });
         }
         out.find_kinds();
-        out.items = out.read_items(ITEMS.start);
-        out.hidden = out.read_items(HIDDEN);
+        out.items = out.read_items(numbers.items.start);
+        out.hidden = out.read_items(numbers.hidden);
         out
     }
 
@@ -400,7 +424,7 @@ impl Scripts {
 
     /// Item and quantity behind the number of a script
     pub fn item(&self, number: u16) -> Option<(u16, i64)> {
-        let i = ITEMS.contains(&number).then(|| (number - ITEMS.start) as usize)?;
+        let i = self.numbers.items.contains(&number).then(|| (number - self.numbers.items.start) as usize)?;
         self.items.get(i).filter(|e| e[0] > 0).map(|e| (e[0] as u16, e[1]))
     }
 
@@ -411,13 +435,13 @@ impl Scripts {
 
     /// Trainer behind the number of a script
     pub fn trainer(&self, number: u16) -> Option<Value> {
-        let range = [TRAINERS, PARTNERS].into_iter().find(|r| r.contains(&number))?;
+        let range = [&self.numbers.trainers, &self.numbers.partners].into_iter().find(|r| r.contains(&number))?;
         Some(json!(self.trainers.get((number - range.start) as usize).cloned().flatten()))
     }
 
     /// File and function of a script by its number
     fn place(&self, number: u16, zone: usize) -> Option<(usize, usize, String)> {
-        if number < SHARED {
+        if number < self.numbers.shared {
             let file = *self.names.get(&zone.to_string())?;
             let f = &self.files[file];
             return Some((file, *f.cases.get(&number.into())?, format!("script/{zone}.{number}")));
@@ -474,7 +498,7 @@ impl Scripts {
             Kind::TutorShop => ("shop", known(json!(format!("shop/tutor.{n}")))?),
             Kind::Trade => ("gift", known(json!(format!("gift/trade.{n}")))?),
             // Those of a map have lower numbers, which several maps share.
-            Kind::Script => ("script", json!(format!("script/{}", self.common(word.filter(|w| *w >= 2000)?)?))),
+            Kind::Script => ("script", json!(format!("script/{}", self.common(word.filter(|w| *w >= self.numbers.shared)?)?))),
             Kind::Source => return None,
         })
     }
@@ -511,7 +535,7 @@ impl Scripts {
 
     /// Whether a shared script gives the Pokémon whose number it is handed
     fn gives(&self, script: u16) -> bool {
-        let Some((file, function, _)) = self.place(script, 0).filter(|_| script >= SHARED) else { return false };
+        let Some((file, function, _)) = self.place(script, 0).filter(|_| script >= self.numbers.shared) else { return false };
         let steps = self.files[file].nodes.get(&function).and_then(|n| self.nodes[*n].steps.as_ref().ok());
         let calls = |what: &str| steps.into_iter().flatten().any(|s| matches!(&s.action, Action::Call { function, .. } if matches!(&**function, Expr::Name(n) if n == what)));
         calls(GIVE) && calls(HANDED)
@@ -760,6 +784,13 @@ mod tests {
     }
 
     #[test]
+    fn ranges_may_have_a_file() {
+        let d: Vec<u8> = [1000u16, 2999, 1, 9, 0, 5000, 5009, 0, 7, 1, 60000, 60099, 2, 40, 500].iter().flat_map(|v| v.to_le_bytes()).collect();
+        let l = listed(&d);
+        assert_eq!((l.len(), l[0], l[1].texts), (2, Range { first: 1000, last: 2999, file: 0, texts: (STORY, 9) }, (SYSTEM, 7)));
+    }
+
+    #[test]
     fn tables_with_rows_have_columns() {
         // Two rows of two cells from byte 8 on; each distance counts from its own place.
         let data = [7, 7, 8, 12, 99, 5, 98, 6];
@@ -773,7 +804,7 @@ mod tests {
         let node = |steps| Node { file: 0, start: 0, common: None, steps: Ok(steps), kinds: BTreeMap::new() };
         let flag = Rc::new(Expr::Binary("+", name("a2"), number(TRAINER_FLAGS)));
         let mut s = Scripts {
-            ranges: vec![], names: HashMap::new(), shared: HashMap::new(), users: BTreeMap::new(), trainers: vec![], songs: vec![], items: vec![], hidden: vec![],
+            numbers: &SIXTH, ranges: vec![], names: HashMap::new(), shared: HashMap::new(), users: BTreeMap::new(), trainers: vec![], songs: vec![], items: vec![], hidden: vec![],
             files: vec![File { name: "0".into(), title: String::new(), texts: (1, 0), script: Script::default(), nodes: BTreeMap::from([(10, 0), (20, 1), (30, 2)]), cases: BTreeMap::new(), entry: 0, first: None }],
             nodes: vec![
                 node(vec![step(0, Action::Set { target: name("v1"), value: name("a3") }), call("native_9adf1616", vec![name("v1"), number(0)]), call("native_133daa6a", vec![flag])]),

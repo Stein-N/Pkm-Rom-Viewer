@@ -253,8 +253,39 @@ fn moves(files: &Files, texts: &Texts, index: &Index, out: &mut Dataset) {
                 v[name] = if k >= 18 { json!(at(k) as i8) } else { json!(at(k)) };
             }
         }
+        if files.pair.seventh() {
+            z_power(d, &mut v);
+        }
         v["description"] = json!(sentences.and_then(|f| texts.get((SYSTEM, f, i))));
         out.add("moves", format!("move/{i}"), index.moves[i].clone(), v);
+    }
+}
+
+/// What an attack becomes with a Z-Crystal: another one, or itself with something more
+fn z_power(d: &[u8], v: &mut Value) {
+    if let Some(m) = d.u16_at(30).ok().filter(|m| *m > 0) {
+        v["z_move"] = move_id(m);
+    }
+    match (d.get(32), d.get(33)) {
+        (Some(power), _) if *power > 0 => v["z_power"] = json!(power),
+        (_, Some(effect)) if *effect > 0 => v["z_effect"] = z_effect(*effect),
+        _ => {}
+    }
+}
+
+/// Three numbers for each value: raised by one, two and three stages
+fn z_effect(n: u8) -> Value {
+    const STATS: [&str; 8] = ["attack", "defense", "special_attack", "special_defense", "speed", "accuracy", "evasion", "all"];
+    let change = |stat: &str, stages: u8| json!({"stat_changes": [{"stat": stat, "stages": stages}]});
+    match n {
+        1..=24 => change(STATS[(n as usize - 1) / 3], (n - 1) % 3 + 1),
+        25 => json!({"special": "critical_hits"}),
+        26 => json!({"special": "resets_lowered_stats"}),
+        27 => json!({"special": "heals_user"}),
+        28 => json!({"special": "heals_next_pokemon"}),
+        29 => json!({"special": "draws_attention"}),
+        30 => json!({"special": "depends_on_type"}),
+        n => json!({"number": n}),
     }
 }
 
@@ -275,7 +306,8 @@ fn natures(index: &Index, out: &mut Dataset) {
     }
 }
 
-const POCKETS: [&str; 6] = ["items", "medicine", "machines", "berries", "key_items", "z_crystals"];
+/// Z-Crystals come twice: one to hold and one that stays in the bag.
+const POCKETS: [&str; 7] = ["items", "medicine", "machines", "berries", "key_items", "z_crystals", "z_crystals"];
 
 /// What the program knows of berries that grow: by item how long they take,
 /// and how many there are at least and at most
@@ -376,6 +408,14 @@ const EGG_GROUPS: [&str; 16] = [
 ];
 const COLORS: [&str; 10] = ["red", "blue", "yellow", "green", "black", "brown", "purple", "gray", "white", "pink"];
 
+/// Name of an edition by the number that all games use for it
+fn edition(n: u16) -> Value {
+    match n {
+        30..=33 => json!(["sun", "moon", "ultra_sun", "ultra_moon"][n as usize - 30]),
+        n => json!(n),
+    }
+}
+
 fn evolution(method: u16, parameter: u16) -> Option<Value> {
     let level = |mut v: Value| {
         v["method"] = json!("level");
@@ -418,6 +458,11 @@ fn evolution(method: u16, parameter: u16) -> Option<Value> {
         32 => level(json!({"time": "day"})),
         33 => level(json!({"time": "night"})),
         34 => level(json!({"gender": "female"})),
+        36 => json!({"method": "level", "edition": edition(parameter)}),
+        37 | 38 => json!({"method": "level", "edition": edition(parameter), "time": if method == 37 { "day" } else { "night" }}),
+        39 => json!({"method": "level", "condition": "mount_lanakila"}),
+        40 => json!({"method": "level", "time": "dusk"}),
+        41 | 42 => json!({"method": if method == 41 { "level" } else { "item" }, "condition": "ultra_space", "item": if method == 42 { item() } else { Value::Null }}),
         _ => return None,
     })
 }
@@ -458,8 +503,11 @@ impl Dex {
         let line = |f: usize, n: usize| texts.get((SYSTEM, f, n)).map_or("", str::trim);
         let fits = |f: &usize| *f != names && (last + 1..last + 300).contains(&texts.file(SYSTEM, *f).len());
         let all: Vec<usize> = (0..400).filter(fits).collect();
-        // Nearly all Pokémon have an entry of several lines.
-        let long = |f: &&usize| (1..=last).filter(|n| line(**f, *n).contains('\n')).count() + 20 > last;
+        // Nearly all Pokémon have an entry of several lines. In the seventh generation it
+        // is only those of Alola.
+        let most = if last > 721 { 280 } else { last - 20 };
+        // Texts for forms follow behind an empty line. A list of items may be as long.
+        let long = |f: &&usize| (last <= 721 || line(**f, last + 1).is_empty()) && (1..=last).filter(|n| line(**f, *n).contains('\n')).count() > most;
         let seed = ["Samen", "Seed", "Graine", "Seme", "Semilla"];
         Self { texts: all.iter().filter(long).copied().collect(), category: all.iter().copied().find(|f| seed.iter().any(|s| line(*f, 1).contains(s)) && line(*f, 1).chars().count() < 20) }
     }
@@ -484,8 +532,21 @@ fn regional(files: &Files, small: &[Members]) -> Vec<(&'static str, HashMap<usiz
             let of = |which: u16| l[at].iter().zip(&l[at + 1]).enumerate().filter(|(i, e)| *i > 0 && *e.1 == which && *e.0 != 0xFFFF).map(|(i, e)| (i, *e.0 as usize)).collect();
             Some(vec![("kalos_central", of(1)), ("kalos_coastal", of(2)), ("kalos_mountain", of(3))])
         }).unwrap_or_default(),
-        _ => Vec::new(),
+        // Five lists by Pokémon with the number in each, behind two others: all of Alola
+        // and its islands, the first of which starts with the same ones
+        _ => small.iter().flatten().find_map(|m| {
+            let l: Vec<Vec<u16>> = package(m)?.1.iter().map(|p| words(p, files.pair.last_pokemon() + 1)).collect();
+            let first = l.iter().position(|w| w.len() > files.pair.last_pokemon() && w[722] == 1 && w[725] == 4 && w[728] == 7)?;
+            let names = ["alola", "melemele", "akala", "ulaula", "poni"];
+            Some(names.iter().zip(l.get(first..first + 5)?).map(|(n, w)| (*n, w.iter().enumerate().filter(|(_, v)| **v > 0 && **v < 0xFFFF).map(|(i, v)| (i, *v as usize)).collect())).collect())
+        }).unwrap_or_default(),
     }
+}
+
+/// The attack that only one Pokémon has, with the crystal and the attack it needs
+fn own_z_move(d: &[u8]) -> Option<Value> {
+    let word = |at: usize| d.u16_at(at).unwrap_or(0);
+    (word(0x4C) > 0).then(|| json!({"item": item_id(word(0x4C)), "knows_move": move_id(word(0x4E)), "z_move": move_id(word(0x50))}))
 }
 
 fn pokemon(files: &Files, small: &[Members], texts: &Texts, index: &Index, out: &mut Dataset) {
@@ -533,6 +594,9 @@ fn pokemon(files: &Files, small: &[Members], texts: &Texts, index: &Index, out: 
             "dex": {"height_m": word(0x24) as f64 / 100.0, "weight_kg": word(0x26) as f64 / 10.0},
             "evolutions": files.evolutions.get(row).map(|d| evolutions(d, pair.seventh(), &mut notes)).unwrap_or_default(),
         });
+        if let Some(z) = own_z_move(d).filter(|_| pair.seventh()) {
+            v["own_z_move"] = z;
+        }
         if let Some(n) = index.form_name(species, form).filter(|n| Some(*n) != index.pokemon.get(species)) {
             v["form_name"] = json!(n);
         }
@@ -560,6 +624,9 @@ fn pokemon(files: &Files, small: &[Members], texts: &Texts, index: &Index, out: 
                 f.insert("form_name".into(), json!(name));
             }
             f.insert("form".into(), json!(form));
+            if pair.seventh() {
+                form_extras(files, texts, &dex, (n, form), &mut f);
+            }
             forms.push(Value::Object(f));
         }
         if count > 1 {
@@ -577,6 +644,23 @@ fn pokemon(files: &Files, small: &[Members], texts: &Texts, index: &Index, out: 
     }
     notes.dedup();
     out.notes.extend(notes);
+}
+
+/// Egg moves and the text in the Pokédex of a form. Both follow those of all Pokémon.
+fn form_extras(files: &Files, texts: &Texts, dex: &Dex, (n, form): (usize, usize), f: &mut Map<String, Value>) {
+    let first = files.eggs.get(n).and_then(|d| d.u16_at(0).ok()).map_or(0, usize::from);
+    let own = egg_moves(files, first + form - 1);
+    if first > n && !own.is_empty() {
+        f.insert("egg_moves".into(), own.into());
+    }
+    let last = files.pair.last_pokemon();
+    let before: usize = files.personal[..n].iter().map(|d| d.get(0x20).map_or(0, |c| c.saturating_sub(1) as usize)).sum();
+    let list = dex.texts.get(super::files::edition(&files.game)).or(dex.texts.first());
+    if let Some(t) = list.and_then(|l| texts.get((SYSTEM, *l, last + 1 + before + form))).map(str::trim).filter(|t| !t.is_empty()) {
+        // Height and weight are there if the form has values of its own.
+        let page = f.entry("dex").or_insert_with(|| json!({}));
+        page["text"] = json!(t);
+    }
 }
 
 fn egg_moves(files: &Files, n: usize) -> Vec<Value> {
@@ -633,6 +717,24 @@ mod tests {
         assert_eq!((list.len(), list[2]["number"].as_u64(), notes.len()), (3, Some(99), 1));
         let list = evolutions(&[30, 0, 16, 0, 675u16 as u8, 2, 255, 32], true, &mut notes);
         assert_eq!(list, [json!({"method": "level", "with_type": "type/16", "level": 32, "to": "pokemon/675"})]);
+    }
+
+    #[test]
+    fn crystals_change_attacks() {
+        let mut d = [0u8; 40];
+        d[30..32].copy_from_slice(&622u16.to_le_bytes());
+        d[32] = 100;
+        let of = |d: &[u8]| { let mut v = json!({}); z_power(d, &mut v); v };
+        assert_eq!(of(&d), json!({"z_move": "move/622", "z_power": 100}));
+        (d[30], d[31], d[32], d[33]) = (0, 0, 0, 14);
+        assert_eq!(of(&d), json!({"z_effect": {"stat_changes": [{"stat": "speed", "stages": 2}]}}));
+        assert_eq!((z_effect(1), z_effect(22)["stat_changes"][0]["stat"].clone(), z_effect(27)), (json!({"stat_changes": [{"stat": "attack", "stages": 1}]}), json!("all"), json!({"special": "heals_user"})));
+        let mut own = vec![0u8; 84];
+        own[0x4C..0x52].copy_from_slice(&[26, 3, 88, 1, 146, 2]);
+        assert_eq!(own_z_move(&own), Some(json!({"item": "item/794", "knows_move": "move/344", "z_move": "move/658"})));
+        let list = evolutions(&[37, 0, 30, 0, 233, 2, 0, 25, 39, 0, 0, 0, 228, 2, 255, 0], true, &mut Vec::new());
+        assert_eq!(list[0], json!({"method": "level", "edition": "sun", "time": "day", "level": 25, "to": "pokemon/745"}));
+        assert_eq!(list[1]["condition"], "mount_lanakila");
     }
 
     #[test]

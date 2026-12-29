@@ -5,7 +5,8 @@ use super::rom::{Garc, Rom, leaves, package};
 use super::world::Atlas;
 use super::names::{Names, text_archives};
 use super::data::layout;
-use super::{clim, data, gallery, motion, sound};
+use super::data::islands::Islands;
+use super::{alola, alola_world, clim, data, gallery, motion, sound};
 use crate::audio::Sound;
 use crate::bytes::Bytes;
 use crate::cast::{Cast, readable};
@@ -13,7 +14,7 @@ use crate::gamedata::Dataset;
 use crate::library::{Asset, Kind, LoadedModel, Source};
 use crate::scene::{Clip, Model, NamedClip, Pose, Texture};
 use crate::{sorting, text, topview};
-use crate::world::World;
+use crate::world::{Collision, World};
 use anyhow::{Context, Result, bail};
 use rayon::prelude::*;
 use std::collections::HashMap;
@@ -38,6 +39,11 @@ enum Loc {
     World(usize),
     /// Map seen from above
     TopView(usize),
+    /// Model or textures of the seventh generation
+    Alola(alola::Place),
+    /// World of the seventh generation, and the same seen from above
+    Island(usize),
+    IslandView(usize),
 }
 
 pub struct N3dsSource {
@@ -46,6 +52,9 @@ pub struct N3dsSource {
     locs: Vec<Loc>,
     /// Texture name -> file, member and BCH holding it
     textures: HashMap<String, Vec<(usize, usize, usize)>>,
+    /// The same for the seventh generation
+    stock: alola::Stock,
+    islands: Option<Islands>,
     atlas: Option<Atlas>,
     plan: Option<data::Plan>,
     data: OnceLock<Arc<Dataset>>,
@@ -79,7 +88,10 @@ struct Found {
 impl N3dsSource {
     pub fn open(path: &Path) -> Result<Self> {
         let rom = Arc::new(Rom::open(path)?);
-        let pair = data::Pair::of(&rom.code).filter(|p| !p.seventh());
+        if let Some(pair) = data::Pair::of(&rom.code).filter(|p| p.seventh()) {
+            return Self::alola(rom, pair);
+        }
+        let pair = data::Pair::of(&rom.code);
         let xy = pair == Some(data::Pair::XY);
         let mut names = pair.map(|p| Names::read(&rom, p)).unwrap_or_default();
         let cast = pair.map(|p| trainers(&rom, p, &mut names)).unwrap_or_default();
@@ -112,7 +124,54 @@ impl N3dsSource {
             assets.push(Asset { kind: Kind::Texture, group: TOP_VIEWS.into(), name: name.clone(), path: format!("map/{z}") });
             locs.push(Loc::TopView(z));
         }
-        Ok(Self { rom, assets, locs, textures, atlas, plan, data: OnceLock::new() })
+        Ok(Self { rom, assets, locs, textures, stock: alola::Stock::default(), islands: None, atlas, plan, data: OnceLock::new() })
+    }
+
+    /// Sun, Moon, Ultra Sun and Ultra Moon
+    fn alola(rom: Arc<Rom>, pair: data::Pair) -> Result<Self> {
+        let names = Names::read(&rom, pair);
+        let (sounds, models): (Vec<Found>, Vec<alola::Found>) = (0..rom.files.len()).into_par_iter().map(|i| (scan(&rom, i, Some(pair), &names), alola::scan(&rom, i, &names))).unzip();
+        let islands = text_archives(pair).iter().find_map(|t| Islands::read(&rom, Some(t)).filter(|i| !i.places.is_empty()));
+        let numbers: HashMap<usize, usize> = models.iter().flat_map(|f| f.numbers.iter().copied()).collect();
+        // Several models have the same name in the game, the usual one comes first.
+        let mut labels: HashMap<String, String> = HashMap::new();
+        for (name, label) in models.iter().flat_map(|f| &f.labels) {
+            labels.entry(name.clone()).or_insert_with(|| label.clone());
+            labels.entry(name[..6].to_owned()).or_insert_with(|| label.split(" · ").next().unwrap_or_default().to_owned());
+        }
+        let (models, stock) = alola::join(models, islands.as_ref().map(|i| i.at.areas));
+        let (mut assets, mut locs) = (Vec::new(), Vec::new());
+        for (a, l) in models.into_iter().map(|(a, p)| (a, Loc::Alola(p))).chain(sounds.into_iter().flat_map(|f| f.assets)) {
+            assets.push(a);
+            locs.push(l);
+        }
+        alola::name_cries(&rom, &numbers, &names, &mut assets);
+        let program = rom.program().unwrap_or_default();
+        alola::name_pokemon(&program, &numbers, &labels, &names, &mut assets);
+        alola::name_icons(&mut assets);
+        if let Some(i) = &islands {
+            alola::name_people(&rom, pair, i, &stock.same, &mut assets);
+        }
+        // The pictures of items: the archive that the table in the program fits
+        let archives: Vec<(usize, usize)> = (0..rom.files.len()).filter_map(|i| Some((i, Garc::parse(rom.data(i)).ok()?.members.len()))).filter(|a| (600..1100).contains(&a.1)).collect();
+        for (file, count) in archives {
+            let own = |l: &Loc| matches!(l, Loc::Picture(f, _) if *f == file);
+            if locs.iter().filter(|l| own(l)).count() == count && !assets.iter().zip(&locs).any(|(a, l)| own(l) && a.group == "Pokémon-Icons") {
+                let path = rom.files[file].path.clone();
+                name_items_in(&program, (file, &path, count), true, &names.items, &mut assets, &mut locs);
+            }
+        }
+        for e in islands.iter().flat_map(alola_world::entries_of) {
+            assets.push(Asset { kind: Kind::World, group: e.group.into(), name: e.name, path: format!("world/{}", e.world) });
+            locs.push(Loc::Island(e.world));
+        }
+        for i in islands.iter() {
+            for w in i.used() {
+                assets.push(Asset { kind: Kind::Texture, group: TOP_VIEWS.into(), name: format!("{w:03} {}", i.title(w)).trim_end().to_owned(), path: i.map(w) });
+                locs.push(Loc::IslandView(w));
+            }
+        }
+        Ok(Self { rom, assets, locs, textures: HashMap::new(), stock, islands, atlas: None, plan: None, data: OnceLock::new() })
     }
 
     /// A map from above with sixteen pixels for each field
@@ -310,16 +369,16 @@ fn collect_clips(parts: &[&[u8]], model: &Model, prefix: &str) -> Vec<NamedClip>
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-struct Species {
+pub(super) struct Species {
     /// Number in the Pokédex
-    id: usize,
+    pub id: usize,
     /// There is a model for females.
-    female: bool,
+    pub female: bool,
 }
 
 /// Species of every model, from the table at the start of the archive: first
 /// model, number of models and flags for each species.
-fn species_of_models(table: &[u8], count: usize) -> Vec<Option<Species>> {
+pub(super) fn species_of_models(table: &[u8], count: usize) -> Vec<Option<Species>> {
     let mut out = vec![None; count];
     for (i, row) in table.chunks_exact(4).enumerate() {
         let (first, models) = (u16::from_le_bytes([row[0], row[1]]) as usize, row[2] as usize);
@@ -331,7 +390,7 @@ fn species_of_models(table: &[u8], count: usize) -> Vec<Option<Species>> {
 }
 
 /// Forms count from 11, mega evolutions from 51; 1 is the female model.
-fn form_label(s: Species, form: usize, names: &Names) -> String {
+pub(super) fn form_label(s: Species, form: usize, names: &Names) -> String {
     // Only Charizard and Mewtwo have two mega evolutions.
     let two_megas = matches!(s.id, 6 | 150);
     match form {
@@ -419,7 +478,16 @@ fn name_items(rom: &Rom, xy: bool, names: &[String], assets: &mut Vec<Asset>, lo
     let Some(file) = rom.find(path) else { return };
     let count = Garc::parse(rom.data(file)).map_or(0, |g| g.members.len());
     let Ok(program) = rom.program() else { return };
-    let Some(items) = gallery::items(&program, names, count).filter(|_| !names.is_empty()) else { return };
+    name_items_in(&program, (file, path, count), false, names, assets, locs);
+}
+
+/// The same for an archive with as many pictures as given
+fn name_items_in(program: &[u8], (file, path, count): (usize, &str, usize), exact: bool, names: &[String], assets: &mut Vec<Asset>, locs: &mut Vec<Loc>) {
+    let Some(items) = gallery::items(program, names, count).filter(|_| !names.is_empty()) else { return };
+    // Another archive may be large enough by chance, but would have much that no item uses.
+    if exact && 10 * items.iter().filter(|i| i.0 != "Items").count() > count {
+        return;
+    }
     let old = |l: &Loc| matches!(l, Loc::Picture(f, _) if *f == file);
     let mut keep = locs.iter().map(|l| !old(l)).collect::<Vec<_>>().into_iter();
     assets.retain(|_| keep.next().unwrap_or(true));
@@ -613,6 +681,10 @@ impl Source for N3dsSource {
         // The games work in centimeters.
         0.01
     }
+    fn world_unit(&self) -> f32 {
+        // The islands are in meters already.
+        if self.islands.is_some() { 1.0 } else { self.unit() }
+    }
     fn title(&self) -> String {
         if self.rom.title.is_empty() { self.rom.code.clone() } else { self.rom.title.clone() }
     }
@@ -626,12 +698,16 @@ impl Source for N3dsSource {
         data::known(&self.rom)
     }
     fn data(&self) -> Option<Arc<Dataset>> {
+        if let Some(i) = self.islands.as_ref().filter(|_| self.has_data()) {
+            return Some(self.data.get_or_init(|| Arc::new(data::read_alola(&self.rom, &self.assets, &self.stock.same, i))).clone());
+        }
         let plan = self.plan.as_ref().filter(|_| self.has_data())?;
         Some(self.data.get_or_init(|| Arc::new(data::read(&self.rom, &self.assets, plan))).clone())
     }
 
     fn load_model(&self, asset: usize, variant: usize) -> Result<LoadedModel> {
         match *self.locs.get(asset).context("asset")? {
+            Loc::Alola(place) => self.stock.load(&self.rom, place, variant),
             Loc::Pokemon(file, first) => self.pokemon(file, first, variant),
             Loc::Model(file, member, part, index) => self.member(file, member, |parts| {
                 let own: Vec<Bch> = parts.iter().filter_map(|p| Bch::parse(p).ok()).collect();
@@ -659,7 +735,16 @@ impl Source for N3dsSource {
                 let b = Bch::parse(parts.get(part).context("texture file")?)?;
                 (0..b.count(Table::Texture)).map(|i| b.texture(i)).collect()
             }),
+            Loc::Alola(alola::Place::Textures(file, member)) => self.stock.textures(&self.rom, file, member),
             Loc::TopView(zone) => Ok(vec![self.top_view(zone)?]),
+            Loc::IslandView(world) => {
+                let i = self.islands.as_ref().context("maps")?;
+                let (lo, hi) = alola_world::extent(&self.rom, i, world).context("size of the map")?;
+                let bounds = serde_json::json!({"min": lo.to_array(), "max": hi.to_array()});
+                let mut picture = topview::of_world(&alola_world::load(&self.rom, &self.stock, i, world)?, &bounds)?;
+                picture.name = self.assets[asset].path.trim_start_matches("map/").to_owned();
+                Ok(vec![picture])
+            }
             Loc::Picture(file, member) => Ok(vec![clim::image(&unpacked(file, member)?, &self.assets[asset].name)?]),
             Loc::Pictures(file, member, set) => {
                 let d = unpacked(file, member)?;
@@ -670,7 +755,19 @@ impl Source for N3dsSource {
         }
     }
 
+    fn load_collision(&self, asset: usize) -> Result<Collision> {
+        match (self.locs.get(asset), &self.islands) {
+            (Some(Loc::Island(world)), Some(i)) => alola_world::collision(&self.rom, i, *world),
+            _ => bail!("Für diese Karte gibt es keine Kollisionsdaten."),
+        }
+    }
+
     fn load_world(&self, asset: usize, _variant: usize) -> Result<World> {
+        if let (Some(Loc::Island(world)), Some(i)) = (self.locs.get(asset), &self.islands) {
+            let mut world = alola_world::load(&self.rom, &self.stock, i, *world)?;
+            world.name = self.assets[asset].name.clone();
+            return Ok(world);
+        }
         let (Some(&Loc::World(grid)), Some(atlas)) = (self.locs.get(asset), &self.atlas) else { bail!("not a map") };
         let mut world = atlas.load(&self.rom, grid, &|_, _| true)?;
         world.name = self.assets[asset].name.clone();

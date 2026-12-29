@@ -131,10 +131,11 @@ pub fn names(d: &[u8]) -> Result<HashMap<usize, String>> {
 /// Name of each sound of a CSAR by its number, and the file it streams, if it
 /// is one of the songs next to the archive
 pub fn songs(d: &[u8]) -> Result<Vec<(String, Option<String>)>> {
-    let strings = block(d, b"STRG")? + 8;
-    let table = strings + d.u32_at(strings + 4)? as usize;
-    let count = d.u32_at(table)? as usize;
+    // The seventh generation has no names.
+    let table = block(d, b"STRG").ok().map(|b| b + 8).map(|s| Ok::<_, anyhow::Error>(s + d.u32_at(s + 4)? as usize)).transpose()?;
+    let count = table.map_or(Ok(usize::MAX), |t| d.u32_at(t).map(|n| n as usize))?;
     let string = |i: usize| -> Result<String> {
+        let table = table.context("names")?;
         let e = table + 4 + 12 * i;
         Ok(d.fixed_str(table + d.u32_at(e + 4)? as usize, d.u32_at(e + 8)? as usize)?)
     };

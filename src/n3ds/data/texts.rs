@@ -5,6 +5,7 @@ use super::files::{Members, members};
 use crate::bytes::Bytes;
 use crate::gamedata::languages::{self, Language};
 use crate::gamedata::{Dataset, Users, used_by};
+use crate::n3ds::chinese;
 use crate::n3ds::rom::{Garc, Rom};
 use crate::text;
 use rayon::prelude::*;
@@ -75,6 +76,9 @@ const CODES: [(&str, &str); 25] = [
 /// Replaces codes that only these games have. Some only place the text or
 /// choose an article.
 fn tidy(mut s: String) -> String {
+    if s.chars().any(|c| chinese::plain(c) != c) {
+        s = s.chars().map(chinese::plain).collect();
+    }
     let mut from = 0;
     while let Some(at) = s[from..].find("{CODE:").map(|a| a + from) {
         let Some(end) = s[at..].find('}').map(|e| at + e) else { break };
@@ -160,6 +164,11 @@ impl Texts {
     /// Number of the first list of the menus whose lines fit
     pub fn find(&self, fits: impl Fn(&[String]) -> bool) -> Option<usize> {
         self.lists[SYSTEM].iter().position(|l| fits(l))
+    }
+
+    /// The same among what people say
+    pub fn find_story(&self, fits: impl Fn(&[String]) -> bool) -> Option<usize> {
+        self.lists[STORY].iter().position(|l| fits(l))
     }
 
     /// The list with one of these words at a place

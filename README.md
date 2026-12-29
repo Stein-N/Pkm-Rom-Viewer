@@ -10,7 +10,7 @@ Sounds aus eigenen Spiel-Dumps. Es läuft kein Browser und kein Webserver mit.
 | Game Boy | `.gb`, `.gbc` | Sprites, Trainer, Karten, Kacheln, Musik, Effekte und Rufe von Rot bis Kristall |
 | Game Boy Advance | `.gba` | Sprites, Icons, Trainer, Items, Figuren, Karten, Kacheln, Menüs, Musik, Effekte und Rufe von Rubin, Saphir, Smaragd, Feuerrot und Blattgrün |
 | Nintendo DS | `.nds` | Nitro-3D-Modelle, Texturen, 5 Animationstypen, 2D-Grafiken, SDAT-Sound, zusammengesetzte Karten von Diamant bis Weiß 2 |
-| Nintendo 3DS | entschlüsselte `.cia`, `.3ds`, `.cci`, `.cxi` | BCH-Modelle, PICA-Texturen, CLIM-Menübilder, Skelett-, Material- und Sichtbarkeitsanimationen, CSTM-, CWAV-, CSAR- und AAC-Sound |
+| Nintendo 3DS | entschlüsselte `.cia`, `.3ds`, `.cci`, `.cxi` | BCH-Modelle, die Modelle aus Sonne und Mond, PICA-Texturen, CLIM- und FLIM-Menübilder, Skelett-, Material- und Sichtbarkeitsanimationen, CSTM-, CWAV-, CSAR- und AAC-Sound |
 | Switch | entpackter Spielordner mit `romfs/arc/data.trpfd` | Trinity-Modelle, BNTX-Texturen, Skelett- und Materialanimationen, Wwise-Sound |
 | Switch (Let's Go, Schwert/Schild) | entpackter Spielordner mit `romfs/bin/archive` | GFBMDL-Modelle, GFBANM-Animationen, BNTX-Texturen, Menübilder, Wwise-Sound |
 | Switch (Legenden: Arceus, Legenden: Z-A) | entpackter Spielordner mit `romfs` | Trinity-Modelle, Figuren aus Einzelteilen, Animationen, Texturen, Menübilder, Wwise-Sound |
@@ -96,7 +96,7 @@ Drop öffnen.
 
 ## Namen der Charaktere
 
-In Omega Rubin, X und Karmesin steht hinter Charaktermodellen in Klammern, wen sie
+In Omega Rubin, X, Sonne und Karmesin steht hinter Charaktermodellen in Klammern, wen sie
 zeigen, zum Beispiel `rstr0012_00_fi (Troy, Champ)`. Die Zuordnung stammt aus den
 Trainertabellen des Spiels. Teilen sich mehrere Trainer ein Modell, steht dort
 nur die Klasse, etwa `(Käfersammler)`. Modelle ohne Eintrag in diesen Tabellen
@@ -200,6 +200,9 @@ steht am Ende unter „Weitere“.
 - Attacken-Effekte und ihre Sounds tragen den Namen der Attacke, zum Beispiel
   `0011 Klammer · ew0011_hasami`.
 - Omega Rubin und X: Die Namen der Sound-Effekte stammen aus dem Soundarchiv des Spiels.
+- Sonne und Mond: Sound-Effekte haben im Spiel keinen Namen mehr, nur eine Nummer. Die Rufe tragen die Namen der
+  Pokémon, Mega-Entwicklungen und Formen eingeschlossen. 22 Rufe ohne Namen sind leer oder gleichen dem von Bisasam.
+  Pikachus gesprochene Stimme steht in einer eigenen Gruppe.
 - Karmesin: Welches Pokémon ein Modell zeigt, steht im Katalog des Spiels. Die
   Nummer im Dateinamen (`pm0720`) ist nicht die Pokédex-Nummer.
 - Pokopia: Pokémon tragen ihre deutschen Namen, Möbel und Bauteile nur, wenn das
@@ -228,6 +231,7 @@ Grafik zuordnet.
 - Omega Rubin: Items, Pokémon-Icons, Pokémon-Bilder und Trainer tragen ihre
   deutschen Namen, Formen eingeschlossen. Die Trainer-Avatare haben nur Nummern.
   X und Y enthalten keine gezeichneten Bilder der Pokémon, nur Icons.
+- Sonne und Mond: Items, Pokémon-Icons und Pokémon-Bilder tragen ihre deutschen Namen, auch schillernde und Alola-Formen.
 - Karmesin: Normal-Maps erhalten ihren Blaukanal zurück, Lichtkarten werden so
   weit abgedunkelt, dass ihre Abstufungen sichtbar sind.
 - Karmesin: Items ohne eigenes Bild stehen unter „Items · Nicht im Spiel“. Das
@@ -333,7 +337,7 @@ speichern, Sounds als WAV.
 ## Weltansicht
 
 Der Reiter „Welt“ setzt bei Pokémon Diamant/Perl, Platin, HeartGold/SoulSilver, Schwarz/Weiß,
-Schwarz 2/Weiß 2, X/Y und Omega Rubin/Alpha Saphir die ganze Overworld aus ihren Kartenteilen
+Schwarz 2/Weiß 2, X/Y, Omega Rubin/Alpha Saphir und Sonne/Mond die ganze Overworld aus ihren Kartenteilen
 zusammen, mit Gebäuden, Türen und bewegtem Wasser, in Schwarz/Weiß auch mit den vier
 Jahreszeiten. Höhlen und
 Innenräume sind eigene Karten in derselben Liste. Bei Karmesin/Purpur zeigt er die
@@ -353,6 +357,9 @@ Pokémon-Center, lässt sich in der Leiste wählen, wessen Personen und Warps er
 
 X, Y, Omega Rubin und Alpha Saphir haben dieselben Einblendungen, auch auf der zusammengesetzten Overworld. Personen erscheinen
 dort als Punkt, ihr Modell steht unter „Charaktere“.
+
+Sonne und Mond zeigen die Inseln Mele-Mele, Akala, Ula-Ula und Poni und 208 Räume, Höhlen und Sonderkarten. Dort gibt es kein Raster
+mehr, alles steht frei in Metern. Die Kollision färbt grün, worauf man steht, und rot die Wände bis 2,5 Meter über dem Boden.
 
 Die Spiele für die Switch haben dieselbe Reihe. Dazu kommen Items, wilde Pokémon mit festem Platz,
 Raid-Kristalle, Flugpunkte und die Kollision: grün, worauf man steht, rot, woran man hängen bleibt.
@@ -387,6 +394,10 @@ Die Kollision liest der Viewer erst, wenn man sie einschaltet.
 - X und Y: Zwischen den Teilkarten liegen Torhäuser, sie fehlen in der Overworld und hinterlassen Lücken.
   Cromlexia und Frescora erscheinen so, wie sie am Anfang des Spiels sind, ihre späteren Fassungen sind eigene
   Karten. Schwarze Flächen am Rand einer Karte gehören zur Kulisse.
+- Sonne und Mond: Jedes Gebiet einer Insel bringt sein eigenes Land mit, dazu grob das seiner Nachbarn. Der Viewer schneidet das Land
+  an der Grenze der Gebiete und zeigt dahinter das des Nachbarn. Was von keinem Weg aus zu sehen ist, gibt es im Spiel
+  nicht: Im Inneren von Ula-Ula und Poni und an einigen Stellen im Meer bleiben Lücken. Die Haina-Wüste, der Mount Lanakila und
+  die Städte mit eigenem Eingang sind eigene Karten.
 - „Kulisse“ blendet den gemalten Himmel und die Fernsicht ein.
 - Karmesin: Paldea, Kitakami und das Blaubeer-Terrarium sind je eine große Karte.
   Paldea lädt etwa 10 Sekunden und braucht rund 2 GB Arbeitsspeicher.
@@ -465,7 +476,7 @@ Auswahl der Variante wechselt zwischen zwei Frisuren mit passender Uniform.
 
 ## Reiter „Daten“
 
-Für die Spiele für Game Boy, Game Boy Advance und Nintendo DS sowie für X, Y, Omega Rubin, Alpha Saphir, Karmesin, Purpur, Legenden: Z-A, Legenden: Arceus, Schwert und Schild gibt es
+Für die Spiele für Game Boy, Game Boy Advance und Nintendo DS sowie für X, Y, Omega Rubin, Alpha Saphir, Sonne, Mond, Karmesin, Purpur, Legenden: Z-A, Legenden: Arceus, Schwert und Schild gibt es
 neben Texturen und Sounds den Reiter „Daten“:
 
 - Links stehen die Tabellen. Die Suche darüber gilt für alle zugleich und findet auch, was auf den
@@ -483,7 +494,7 @@ neben Texturen und Sounds den Reiter „Daten“:
 
 ## Spieldaten im JSON-Format
 
-Aus den Pokémon-Spielen für Game Boy, Game Boy Advance und Nintendo DS sowie aus X, Y, Omega Rubin, Alpha Saphir, Karmesin, Purpur und beiden Legenden liest der Viewer auch Werte, Karten, Texte und Skripte. Jeder
+Aus den Pokémon-Spielen für Game Boy, Game Boy Advance und Nintendo DS sowie aus X, Y, Omega Rubin, Alpha Saphir, Sonne, Mond, Karmesin, Purpur und beiden Legenden liest der Viewer auch Werte, Karten, Texte und Skripte. Jeder
 Datensatz ist ein JSON-Objekt mit `id` und `name`. Datensätze verweisen über diese IDs
 aufeinander, zum Beispiel `"move": "move/33"`. Die IDs bleiben gleich, solange sich die ROM nicht
 ändert. Bilder und Sounds nennen ihren Pfad im Viewer (`pokemon/25/front`, `cry/25`,
@@ -701,6 +712,53 @@ Die Archive in der ROM heißen nur `a/<Nr>/<Nr>/<Nr>`. Der Viewer sieht zuerst a
   Richtung, deren Bedeutung nicht geprüft ist. 111 Trainer ohne Namen sind Platzhalter, in X und Y sind es 210. Das Wetter
   fehlt in X und Y, an seiner Stelle steht eine Nummer für die Gegend.
 
+**Zusätzlich in Sonne und Mond**
+
+Beide Spiele haben denselben Aufbau. Auch hier heißen die Archive nur `a/<Nr>/<Nr>/<Nr>`.
+
+| Daten | Ort im Spiel |
+| --- | --- |
+| Pokémon (84 Byte), Attacken nach Level, Entwicklungen, Mega-Entwicklungen, Ei-Attacken | `a/0/1/7`, `a/0/1/3`, `a/0/1/4`, `a/0/1/5`, `a/0/1/2` |
+| Attacken (Paket „WD“, 40 Byte), Items | `a/0/1/1`, `a/0/1/9` |
+| Klassen (20 Byte), Trainer (20 Byte), Teams (32 Byte je Pokémon), Texte im Kampf | `a/1/0/4`, `a/1/0/5`, `a/1/0/6`, `a/1/1/7` und `a/1/1/8` |
+| Kampfbaum: Pokémon und Trainer | `a/2/7/7` bis `a/2/8/0` |
+| Karten: Ort, Musik, Texte, Startpunkt | `a/0/7/7` (84 Byte je Karte) |
+| Welten mit ihren Gebieten und Umrissen (Paket „WD“) | `a/0/9/1` |
+| Gebiete, je 11 Dateien: Einträge der Karten (Paket „ED“, 16 Listen), Gelände, Objekte, wilde Pokémon, Skripte | `a/0/8/2` |
+| Kartenteile von 42 × 42 Metern | `a/0/8/6` |
+| Gemeinsame Skripte (Pawn, 32 Bit) und ihre Nummern | `a/0/9/2`, `a/1/3/9` |
+| Geschenke, feste Kämpfe, Tausche | `a/1/5/5` |
+| Regionale Pokédexe | `a/1/5/2` |
+| Texte: Menüs und Listen, Geschichte, je Sprache eine Datei | `a/0/3/0` bis `a/0/3/9`, `a/0/4/0` bis `a/0/4/9` |
+| Händler, TMs | `Shop.cro`, im Programm (`code.bin`) |
+| Modelle: Pokémon, Personen auf Karten, Trainer im Kampf | `a/0/9/4`, `a/1/9/6`, `a/1/7/0` |
+| Bilder: Pokémon, kleine Bilder, Icons, Items | `a/2/4/0`, `a/2/5/3`, `a/0/6/2`, `a/0/6/1` |
+| Sound | `niji_sound.bcsar`, Rufe `a/0/7/3` |
+
+- Karten haben dieselbe Form wie in Schwert und Schild: `"unit": "meters"`, `position` ist `[x, Höhe, z]`, `rotation` in Grad.
+  `map/<Nummer>` ist eine Karte, `map/world.<Nummer>` eine Welt aus mehreren, `part_of` verweist auf sie. `world_view` nennt den Eintrag
+  der Weltansicht. `music_by_time` steht da, wo tags und nachts etwas anderes läuft. `event_hides` ist die Nummer des Flags.
+- Auslöser: `kind` ist `script` (eine Fläche, die man betritt), `event` (eine Szene der Geschichte, die läuft, sobald `variable` den Wert
+  `value` hat), `object` (Fernseher, PCs, Schalter, mit dem Namen des Modells in `object`), `zygarde_cell` und `zygarde_core` (95 Zellen und
+  5 Kerne), `fishing`, `berry_tree` (mit den möglichen Beeren in `one_of`) oder `ambush`, eine Stelle, an der ein Pokémon aus dem Gebüsch
+  oder dem Boden kommt. Personen ohne `script` bewegt nur die Geschichte. Reine Dekoration steht nicht in den Listen.
+- Wilde Pokémon: `time` ist leer, wenn die Liste Tag und Nacht gilt. `calls` nennt, wen ein Pokémon mit welcher Wahrscheinlichkeit
+  zu Hilfe ruft, `weather_calls`, wer nur bei Regen, Hagel oder Sandsturm kommt. `fishing_bubbles` gilt, wo es sprudelt. Eine Karte kann
+  dieselbe `method` mehrfach haben, jede Wiese hat ihre eigene Liste. Listen, die nur den Platzhalter Peppeck enthalten, fehlen.
+- Attacken: `z_move` ist die Z-Attacke, zu der eine Attacke wird, `z_power` ihre Stärke, `z_effect` der Zusatz bei Status-Attacken.
+  `own_z_move` bei Pokémon nennt Kristall, nötige Attacke und Z-Attacke, die nur dieses Pokémon hat.
+- Trainer: Im Team stehen `nature`, `ev` und `iv` je Wert, wenn sie sich unterscheiden. `trainer/tree.…` sind die Gegner im Kampfbaum.
+  `battle` ist bei allen `single`, so steht es im Spiel. Doppelkämpfe startet das Skript mit zwei Trainern, zu erkennen an der Zeile
+  `first_needs_two_pokemon` in `lines`.
+  Den Kampf um den Champtitel gegen Professor Kukui gibt es dreimal, je nach dem eigenen Starter.
+- Händler: `trials` ist die Zahl der bestandenen Prüfungen, ab der der Pokémon-Supermarkt ein Item führt.
+- Chinesisch: Die Zeichen der Pokémon-Namen haben im Spiel eigene Nummern. Der Viewer übersetzt sie über eine Tabelle in übliche Zeichen.
+- Geschenke: Bei 132 der 164 Einträge fehlt `place`. Viele davon sind Begleiter im Kampf oder Ultrabestien, die das Programm auswählt.
+- Skripte: 5 weitere Funktionen haben einen Namen (`show_message`, `start_trainer_battle`, `start_fixed_battle`, `give_pokemon`,
+  `open_shop`), alle anderen heißen `native_<Prüfsumme>`.
+- Nicht enthalten: Kampfstätten außer dem Kampfbaum, PokéPelago, Festival-Plaza, die Wirkung der Herrscher-Aura, die Erträge der Beeren und die
+  Stelle, an der das Spiel einen Trainer hinter einem Skript auswählt. 104 Trainer ohne Namen sind Platzhalter. Bilder der Trainer gibt es nicht.
+
 **Zusätzlich in Karmesin und Purpur**
 
 Woher die Daten kommen:
@@ -828,7 +886,9 @@ Woher die Daten kommen:
   alle mit passendem Skelett an, manche stammen deshalb von einem ähnlichen Gegenstand.
 - 3DS-Materialien werden bei gleichmäßigem Licht in eine Textur gerechnet.
   Glanz und Randlicht fehlen, statt einer Spiegelung erscheint ihre mittlere Farbe.
-- 3DS-Dateien im Format CGFX (viele Attacken-Effekte) werden nicht gelesen.
+- 3DS-Dateien im Format CGFX (viele Attacken-Effekte) werden nicht gelesen, ebenso die Partikel (SPBD) in Sonne und Mond.
+- Sonne und Mond: Wo ein Material zwei Texturen ineinander blendet, zeigt der Viewer die obere als eigene Schicht mit harter,
+  leicht eckiger Kante. Die Gashüllen von Nebulak und Smogon sind wie in Omega Rubin undurchsichtig.
 - Einige 3DS-Effekte haben in Ruhe die Größe null und erscheinen erst, wenn ihre
   Animation läuft.
 - 3DS-Bewegungen ohne Namen im Spiel heißen `motion_…` oder „Bewegung …“.
@@ -860,6 +920,7 @@ git push origin 0.6.0
 - `src/nds/world.rs`, `src/nds/world4.rs`: Karten der fünften und der vierten Generation
 - `src/nds/data`: Spieldaten der DS-Spiele, `commands` enthält die Skriptbefehle je Spielpaar
 - `src/topview.rs`: Draufsicht auf Karten ohne Grafikkarte
+- `src/n3ds/alola.rs`, `src/n3ds/alola_world.rs`: Katalog und Weltansicht von Sonne und Mond, `gf.rs` liest ihre Modelle
 - `src/n3ds`: CIA und RomFS, GARC, BCH, Texture Combiner, Bewegungen, Sound
 - `src/n3ds/data`: Spieldaten der 3DS-Spiele, `layout.rs` enthält Raster und Kollision der Karten
 - `src/cast.rs`: Namen der Charaktere
