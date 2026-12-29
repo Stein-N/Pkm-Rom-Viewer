@@ -7,6 +7,7 @@
 use super::files::Files;
 use crate::bytes::Bytes;
 use crate::gamedata::{Dataset, Users, note, used_by};
+use crate::text::units;
 use anyhow::{Result, bail};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -153,28 +154,8 @@ pub fn fourth_lines(d: &[u8]) -> Result<Vec<String>> {
 }
 
 fn fifth_lines(d: &[u8]) -> Result<Vec<String>> {
-    let (sections, count) = (d.u16_at(0)?, d.u16_at(2)? as usize);
-    if sections == 0 || sections > 16 || count == 0 {
-        bail!("not a message file");
-    }
-    let base = d.u32_at(12)? as usize;
-    let mut key = 0x7C89u16;
-    let mut line = |i: usize| -> Result<String> {
-        let e = base + 4 + 8 * i;
-        let (at, len) = (base + d.u32_at(e)? as usize, d.u16_at(e + 4)? as usize);
-        let mut k = key;
-        key = key.wrapping_add(0x2983);
-        let mut units = Vec::with_capacity(len);
-        for c in d.sub(at, 2 * len)?.chunks_exact(2) {
-            units.push(u16::from_le_bytes([c[0], c[1]]) ^ k);
-            k = k.rotate_left(3);
-        }
-        if units.first() == Some(&PACKED) {
-            units = unpack(&units[1..], 16);
-        }
-        Ok(fifth(&units))
-    };
-    (0..count).map(&mut line).collect()
+    let line = |units: Vec<u16>| fifth(&if units.first() == Some(&PACKED) { unpack(&units[1..], 16) } else { units });
+    Ok(units(d)?.into_iter().map(line).collect())
 }
 
 /// What placeholders stand for, by the number of their code
