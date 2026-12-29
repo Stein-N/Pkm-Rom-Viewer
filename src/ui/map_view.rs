@@ -53,6 +53,21 @@ pub fn backing<'a>(d: &'a Dataset, map: &'a Value) -> Option<(&'a str, Rect)> {
     own(map).or_else(|| own(&d.get(map["part_of"].as_str()?)?.value))
 }
 
+/// Where a part of a picture is in it, and where on the screen it belongs. The
+/// part may be larger than what the picture covers and is empty there.
+fn placed(covers: Rect, part: Rect, area: Rect) -> Option<(Rect, Rect)> {
+    let seen = part.intersect(covers);
+    let to = |a: Pos2, from: Rect, to: Rect| to.min + (a - from.min) / from.size() * to.size();
+    let within = |to_rect: Rect, from: Rect| Rect::from_min_max(to(seen.min, from, to_rect), to(seen.max, from, to_rect));
+    seen.is_positive().then(|| (within(Rect::from_min_size(Pos2::ZERO, vec2(1.0, 1.0)), covers), within(area, part)))
+}
+
+fn section(p: &egui::Painter, picture: egui::TextureId, covers: Rect, part: Rect, area: Rect) {
+    if let Some((uv, place)) = placed(covers, part, area) {
+        p.image(picture, place, uv, Color32::WHITE);
+    }
+}
+
 pub struct MapView {
     id: String,
     pan: Pan,
@@ -152,12 +167,9 @@ impl MapView {
         if let Some(at) = self.arriving.take() {
             self.pan.center_on(((at - whole.min) * k).to_pos2(), 1.5);
         }
-        match backing(d, v).and_then(|(path, covers)| Some((pictures.get(ui.ctx(), source, path)?, covers))) {
-            Some((t, covers)) => {
-                let part = |a: Pos2| pos2((a.x - covers.min.x) / covers.width(), (a.y - covers.min.y) / covers.height());
-                _ = p.image(t.handle.id(), area, Rect::from_min_max(part(whole.min), part(whole.max)), Color32::WHITE);
-            }
-            None => _ = p.rect_filled(area, 0.0, theme::CARD),
+        p.rect_filled(area, 0.0, theme::CARD);
+        if let Some((t, covers)) = backing(d, v).and_then(|(path, covers)| Some((pictures.get(ui.ctx(), source, path)?, covers))) {
+            section(&p, t.handle.id(), covers, whole, area);
         }
         let pointer = resp.hover_pos();
         let (mut hovered, mut nearest, mut tip) = (None, 9.0, None);
@@ -354,12 +366,9 @@ fn destination_in_meters(ui: &mut Ui, d: &Dataset, map: &Record, warp: &Value, p
         };
         let k = (240.0 / part.width()).min(180.0 / part.height());
         let (area, _) = ui.allocate_exact_size(part.size() * k, Sense::hover());
-        match pictures.get(ui.ctx(), source, path) {
-            Some(t) => {
-                let uv = |a: Pos2| pos2((a.x - covers.min.x) / covers.width(), (a.y - covers.min.y) / covers.height());
-                ui.painter().image(t.handle.id(), area, Rect::from_min_max(uv(part.min), uv(part.max)), Color32::WHITE);
-            }
-            None => _ = ui.painter().rect_filled(area, 0.0, theme::CARD),
+        ui.painter().rect_filled(area, 0.0, theme::CARD);
+        if let Some(t) = pictures.get(ui.ctx(), source, path) {
+            section(ui.painter(), t.handle.id(), covers, part, area);
         }
         if let Some(at) = to {
             let c = area.min + (at - part.min) * k;
@@ -562,6 +571,15 @@ fn ledge(p: &egui::Painter, c: Rect, sign: char) {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_map_may_be_larger_than_the_picture() {
+        let r = |a: f32, b: f32, c: f32, d: f32| Rect::from_min_max(pos2(a, b), pos2(c, d));
+        // The part begins 10 m left of the picture.
+        let (uv, place) = placed(r(100.0, 0.0, 200.0, 100.0), r(90.0, 0.0, 130.0, 50.0), r(0.0, 0.0, 400.0, 500.0)).unwrap();
+        assert_eq!((uv, place), (r(0.0, 0.0, 0.3, 0.5), r(100.0, 0.0, 400.0, 500.0)));
+        assert_eq!(placed(r(0.0, 0.0, 1.0, 1.0), r(5.0, 5.0, 6.0, 6.0), r(0.0, 0.0, 1.0, 1.0)), None);
+    }
 
     #[test]
     fn hints_name_what_is_there() {
