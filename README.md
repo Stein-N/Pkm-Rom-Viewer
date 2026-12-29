@@ -413,6 +413,8 @@ Die Kollision liest der Viewer erst, wenn man sie einschaltet.
   100 Meter hoch, der Viewer zeigt sie bis 2,5 Meter über dem Boden.
 - Let's Go: Kanto besteht aus neun zusammenhängenden Gebieten, die im Spiel nur durch Torhäuser und Höhlen verbunden sind. Das hohe
   Gras verteilt erst das Spiel. Zu sehen sind nur die dunklen Bodenflächen, die Bereiche stehen unter „Wilde Pokémon“.
+  Zu sehen ist der Stand am Anfang der Geschichte: Was das Skript für ein neues Spiel ausblendet, etwa heruntergefallene Felsen, fehlt.
+  Wo die Editionen sich dabei unterscheiden, gilt Pikachu.
 
 ## Export nach Godot
 
@@ -911,7 +913,8 @@ Woher die Daten kommen:
 | Namen der Funktionen in den Skripten, Typentabelle | im Programm `exefs/main` |
 | Boden und Kollision | `bin/field/param/terrain/<Gebiet>/terrain_data.bin`, Formen als `.gfbcol` |
 
-- Beide Editionen enthalten dieselben Daten. Was sich unterscheidet, trägt `edition` (`pikachu`, `eevee`). Karten, Kollision und Räume
+- Beide Editionen enthalten dieselben Daten. Was sich unterscheidet, trägt `edition` (`pikachu`, `eevee`). Bei
+  Geschenken, Tauschen, Trainern und Personen folgt das aus den Skripten, die nach der Edition fragen. Karten, Kollision und Räume
   sind aufgebaut wie in Schwert und Schild.
 - Pokémon: Das Spiel enthält Werte für alle 809, aber nur 153 kommen vor (`in_game`). Fähigkeiten, `egg_moves` und `held_items` stehen im
   Spiel, haben dort aber keine Wirkung. `candy` ist das Bonbon der Familie. Die Partner-Pokémon sind Formen mit `partner`, ihre

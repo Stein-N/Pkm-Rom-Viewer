@@ -5,14 +5,14 @@ use super::files::Files;
 use super::gfbmdl;
 use super::paint::WATER;
 use crate::scene::{Alpha, Cull, Model, Texture};
-use crate::switch::data::galar;
+use crate::switch::data::{galar, kanto_scripts};
 use crate::switch::flat::{self, Table};
 use crate::switch::trpfs::hash_path;
 use crate::world::{Builder, Collision, Layer, Level, Place, Prop, World};
 use anyhow::{Result, bail};
 use glam::{EulerRot, Mat4, Quat, Vec3};
 use rayon::prelude::*;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 const MODELS: &str = "bin/field/model/";
 /// Where the things of a game are, and in which columns
@@ -55,6 +55,9 @@ impl Layout {
     }
 }
 const PLANTS: &str = "bin/archive/field/resident/instance_obj.gfpak";
+/// Scripts of Let's Go, and the one that begins a new game
+const SCRIPTS: &str = "bin/archive/script_amx.gfpak";
+const START: &str = "bin/script/amx/init_scr.amx";
 /// Larger pictures take much room and are only seen from afar.
 const PICTURE: u32 = 1024;
 
@@ -288,18 +291,27 @@ fn flowers(files: &Files, t: &Table, out: &mut Vec<(String, Mat4)>) -> Option<()
     Some(())
 }
 
+/// Checksums of the flags with which objects are hidden from the start
+fn hidden(files: &Files) -> HashSet<u64> {
+    let read = || files.pak(SCRIPTS)?.get().and_then(|g| g.entries.iter().position(|e| e.path == hash_path(START)).and_then(|i| g.read(i).ok()));
+    read().map(|d| kanto_scripts::set_at_start(&d)).unwrap_or_default()
+}
+
 /// Objects of the zones with a model of their own
 fn objects(files: &Files, area: &str) -> Vec<(String, Mat4)> {
     let mut out = Vec::new();
     let layout = Layout::of(files);
     let column = layout.objects;
     let wanted = hash_path(area);
+    let hidden = if layout.objects == KANTO.objects { hidden(files) } else { HashSet::new() };
     let data = placements(files).0;
     for root in data.iter().filter_map(|d| flat::root(d).ok()).filter(|r| galar::hash(r, 1) == wanted) {
         for t in root.vec(0).tables().flat_map(|z| z.vec(column).tables().collect::<Vec<_>>()) {
             let Some((o, at)) = t.table(0).and_then(|o| Some((o, o.table(0)?))) else { continue };
             let Some(model) = o.str(1).filter(|m| m.ends_with(".gfbmdl")) else { continue };
-            out.push((model.to_owned(), placed(&at)));
+            if !hidden.contains(&galar::hash(&at, 10)) {
+                out.push((model.to_owned(), placed(&at)));
+            }
         }
         if let Some(c) = layout.flowers {
             for t in root.vec(0).tables().flat_map(|z| z.vec(c).tables().collect::<Vec<_>>()) {

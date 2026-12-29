@@ -677,7 +677,7 @@ impl Expr {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     fn packed(n: i64) -> Vec<u8> {
@@ -690,7 +690,7 @@ mod tests {
         out
     }
 
-    fn file(code: &[i64], natives: &[u32]) -> Vec<u8> {
+    pub fn file(code: &[i64], natives: &[u32]) -> Vec<u8> {
         let head = 60 + 12 * natives.len();
         let mut d = vec![0; 60];
         d[4..6].copy_from_slice(&MAGIC[0].0.to_le_bytes());

@@ -4,7 +4,7 @@ pub mod galar;
 pub mod hisui;
 mod kanto;
 mod kanto_places;
-mod kanto_scripts;
+pub mod kanto_scripts;
 pub mod lumiose;
 pub mod paldea;
 pub mod places;

@@ -518,6 +518,8 @@ impl<'a> Reader<'a> {
             out.notes.push(format!("{failed} Skripte ließen sich nicht übersetzen."));
         }
         owners(out);
+        battles(out);
+        editions(out);
         // Others are only in a list of a file.
         let lonely: Vec<String> = ["gifts", "shops"].iter().flat_map(|t| out.table(t)).filter(|r| r.value["place"].is_null()).map(|r| r.id.clone()).collect();
         for id in lonely {
@@ -596,6 +598,9 @@ impl<'a> Reader<'a> {
 }
 
 /// The developers left some places in which they tried things out.
+/// What a script gets if it asks for the edition
+const VERSIONS: [(&str, &str); 2] = [("42", "pikachu"), ("43", "eevee")];
+
 fn is_test(map: &str) -> bool {
     ["map/outdoor", "map/indoor"].contains(&map) || map.starts_with("map/test_")
 }
@@ -630,9 +635,257 @@ fn owners(out: &mut Dataset) {
     }
 }
 
+/// Checksums of the flags that the scripts for a new game set. Objects with such
+/// a flag are hidden until the story takes it back. Where the editions differ
+/// it is the first one, whose branch comes first.
+pub fn set_at_start(amx: &[u8]) -> HashSet<u64> {
+    let Ok(script) = pawn::read(amx) else { return HashSet::new() };
+    let native = |h: u32| if h == native_hash("FlagSet") { "FlagSet".to_owned() } else { format!("native_{h:08x}") };
+    let mut out = HashSet::new();
+    for (start, end) in script.functions().unwrap_or_default() {
+        let Ok(steps) = script.steps(start, end, &|_| None, &native) else { continue };
+        let places: HashMap<usize, usize> = steps.iter().enumerate().rev().map(|(i, s)| (s.at, i)).collect();
+        let (mut at, mut seen) = (0, HashSet::new());
+        while let Some(s) = steps.get(at).filter(|_| seen.insert(at)) {
+            at = match &s.action {
+                Action::Goto(to) => match places.get(to) {
+                    Some(p) => *p,
+                    None => break,
+                },
+                Action::Return(_) => break,
+                Action::Call { function, arguments, .. } if name(function) == Some("FlagSet") => {
+                    out.extend(arguments.first().and_then(|a| int(a)).map(|n| n as u64));
+                    at + 1
+                }
+                _ => at + 1,
+            };
+        }
+    }
+    out
+}
+
+/// Which edition may come to each command, by the questions of a script for it
+fn reach(commands: &[Value]) -> Vec<[bool; 2]> {
+    let labels: HashMap<&str, usize> = commands.iter().enumerate().filter_map(|(i, c)| Some((c["label"].as_str()?, i))).collect();
+    let asked: HashSet<&str> = commands.iter().filter(|c| c["command"] == "RomGetVersion").filter_map(|c| c["result"].as_str()).collect();
+    // Edition for which a condition holds, if it is about nothing else
+    let holds = |c: &str| -> Option<[bool; 2]> {
+        let (inner, turned) = c.strip_prefix('(').and_then(|c| c.strip_suffix(") == 0")).map_or((c, false), |i| (i, true));
+        let (_, number) = inner.split_once(" == ").filter(|(v, _)| asked.contains(v))?;
+        let k = VERSIONS.iter().position(|v| v.0 == number)?;
+        Some(std::array::from_fn(|i| (i == k) != turned))
+    };
+    let mut out = vec![[false; 2]; commands.len()];
+    let mut open = vec![(0, [true; 2])];
+    while let Some((at, by)) = open.pop() {
+        let (Some(c), Some(old)) = (commands.get(at), out.get(at).copied()) else { continue };
+        let now = [old[0] || by[0], old[1] || by[1]];
+        if now == old {
+            continue;
+        }
+        out[at] = now;
+        let to = c["to"].as_str().and_then(|l| labels.get(l)).copied();
+        let (jump, on) = match c["command"].as_str() {
+            Some("return") => ([false; 2], [false; 2]),
+            Some("goto") => (now, [false; 2]),
+            Some("if") => match c["condition"].as_str().and_then(holds) {
+                Some(h) => (std::array::from_fn(|k| now[k] && h[k]), std::array::from_fn(|k| now[k] && !h[k])),
+                None => (now, now),
+            },
+            _ => ([false; 2], now),
+        };
+        open.extend(to.map(|t| (t, jump)));
+        open.push((at + 1, on));
+    }
+    out
+}
+
+/// Whether anything needs what a command has put into a variable, before it
+/// gets another value
+fn is_read(commands: &[Value], from: usize) -> bool {
+    let labels: HashMap<&str, usize> = commands.iter().enumerate().filter_map(|(i, c)| Some((c["label"].as_str()?, i))).collect();
+    let Some(variable) = commands[from]["target"].as_str() else { return true };
+    let names = |v: &Value| v.to_string().split(|c: char| !c.is_ascii_alphanumeric()).any(|w| w == variable);
+    let (mut open, mut seen) = (vec![from + 1], HashSet::new());
+    while let Some(i) = open.pop() {
+        let Some(c) = commands.get(i).filter(|_| seen.insert(i)) else { continue };
+        let is_new = c["command"] == "set" && c["target"] == variable;
+        if if is_new { names(&c["value"]) } else { names(c) } {
+            return true;
+        }
+        if is_new || c["command"] == "return" {
+            continue;
+        }
+        open.extend(c["to"].as_str().and_then(|l| labels.get(l)));
+        if c["command"] != "goto" {
+            open.push(i + 1);
+        }
+    }
+    false
+}
+
+/// Names the trainers of battles, which scripts call by their number.
+fn battles(out: &mut Dataset) {
+    let numbers: HashMap<u64, String> = out.table("trainers").iter().filter_map(|r| Some((r.value["number"].as_u64()?, r.id.clone()))).collect();
+    // Functions and those of their arguments that are the number of a trainer
+    let mut places: HashMap<String, BTreeSet<usize>> = HashMap::from([("CallTrainerBattleCore".to_owned(), BTreeSet::from([0, 1, 2]))]);
+    let of = |c: &Value| c["script"].as_str().or_else(|| c["command"].as_str()).unwrap_or_default().to_owned();
+    loop {
+        let mut more = Vec::new();
+        for s in out.table("scripts") {
+            for c in s.value["commands"].as_array().into_iter().flatten() {
+                for k in places.get(&of(c)).into_iter().flatten() {
+                    if let Some(n) = c["arguments"][*k]["expression"].as_str().and_then(|e| e.strip_prefix('a')?.parse::<usize>().ok()).and_then(|n| n.checked_sub(1)) {
+                        more.push((s.id.clone(), n));
+                    }
+                }
+            }
+        }
+        let before = places.values().map(BTreeSet::len).sum::<usize>();
+        more.into_iter().for_each(|(id, n)| _ = places.entry(id).or_default().insert(n));
+        if places.values().map(BTreeSet::len).sum::<usize>() == before {
+            break;
+        }
+    }
+    let ids: Vec<String> = out.table("scripts").iter().map(|s| s.id.clone()).collect();
+    for id in ids {
+        let Some(commands) = out.get_mut(&id).and_then(|r| r.value["commands"].as_array_mut()) else { continue };
+        let mut found: Vec<(usize, String)> = Vec::new();
+        for (i, c) in commands.iter().enumerate() {
+            for k in places.get(&of(c)).into_iter().flatten() {
+                let a = &c["arguments"][*k];
+                let named = |n: u64| numbers.get(&n).cloned();
+                found.extend(a.as_u64().and_then(named).map(|t| (i, t)));
+                // A variable got its number before.
+                if let Some(v) = a["expression"].as_str() {
+                    let set = commands.iter().enumerate().take(i).filter(|(_, c)| c["command"] == "set" && c["target"] == v);
+                    found.extend(set.filter_map(|(n, c)| Some((n, named(c["value"].as_u64()?)?))));
+                }
+            }
+        }
+        for (i, t) in found {
+            if commands[i]["trainer"].is_null() {
+                commands[i]["trainer"] = json!(t);
+            }
+        }
+    }
+}
+
+/// Notes at gifts, trainers and people that only one edition has.
+fn editions(out: &mut Dataset) {
+    let mut seen: BTreeMap<String, [bool; 2]> = BTreeMap::new();
+    // Flags by who sets them, and those that a script takes back
+    let (mut set, mut taken): (BTreeMap<String, [bool; 2]>, HashSet<String>) = Default::default();
+    let mut note = |id: &str, by: [bool; 2]| {
+        let e = seen.entry(id.to_owned()).or_default();
+        *e = [e[0] || by[0], e[1] || by[1]];
+    };
+    for s in out.table("scripts") {
+        let commands = s.value["commands"].as_array().map_or(&[][..], Vec::as_slice);
+        for (i, (c, by)) in commands.iter().zip(reach(commands)).enumerate() {
+            if c["command"] != "set" || is_read(commands, i) {
+                ["gift", "trainer"].iter().filter_map(|k| c[*k].as_str()).for_each(|id| note(id, by));
+            }
+            let Some(flag) = c["flag"].as_str() else { continue };
+            if c["command"] == "FlagSet" && s.id.starts_with("script/init_scr.") {
+                let e = set.entry(flag.to_owned()).or_default();
+                *e = [e[0] || by[0], e[1] || by[1]];
+            } else if c["command"] != "FlagGet" {
+                taken.insert(flag.to_owned());
+            }
+        }
+    }
+    let only = |by: [bool; 2]| VERSIONS.iter().zip(by).filter(|_| by[0] != by[1]).find(|(_, b)| *b).map(|(v, _)| v.1);
+    let mut maps = Vec::new();
+    for m in out.table("maps") {
+        for (i, p) in m.value["people"].as_array().into_iter().flatten().enumerate() {
+            if let Some(t) = p["trainer"].as_str() {
+                note(t, [true; 2]);
+            }
+            // Who is hidden from the start of the game and never comes back is not there.
+            let flag = p["shown_by_flag"].as_str().or_else(|| p["inner_name"].as_str()).filter(|f| !taken.contains(*f));
+            if let Some(e) = flag.and_then(|f| set.get(f)).and_then(|by| only(by.map(|b| !b))) {
+                maps.push((m.id.clone(), i, e));
+            }
+        }
+    }
+    for (map, i, e) in maps {
+        if let Some(p) = out.get_mut(&map).and_then(|r| r.value["people"].get_mut(i)) {
+            p["edition"] = json!(e);
+        }
+    }
+    let mut partners: Vec<(Value, Value, &str)> = Vec::new();
+    for (id, by) in &seen {
+        if let (Some(e), Some(r)) = (only(*by), out.get_mut(id)) {
+            r.value["edition"] = json!(e);
+            if !r.value["form"].is_null() && r.value["kind"] == "battle" {
+                partners.push((r.value["pokemon"].clone(), r.value["form"].clone(), e));
+            }
+        }
+    }
+    // The program itself gives the partner, no script does. It is the same one.
+    let others: Vec<String> = out.table("gifts").iter().filter(|r| !seen.contains_key(&r.id)).map(|r| r.id.clone()).collect();
+    for r in others {
+        let Some(r) = out.get_mut(&r) else { continue };
+        if let Some(p) = partners.iter().find(|p| p.0 == r.value["pokemon"] && p.1 == r.value["form"]) {
+            r.value["edition"] = json!(p.2);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_new_game_hides_some_objects() {
+        // A function that sets two flags and jumps over a third one
+        let set = |n: i64| [39, n, 135, 0, 8];
+        let code = [vec![120 + 90, 46], set(5).to_vec(), vec![51, 7 * 8], set(6).to_vec(), set(7).to_vec(), vec![89, 48]].concat();
+        let d = pawn::tests::file(&code, &[native_hash("FlagSet")]);
+        let list = set_at_start(&d);
+        assert!(list == HashSet::from([5, 7]) && set_at_start(b"no script").is_empty(), "{list:?}");
+        let other = pawn::tests::file(&code, &[native_hash("FlagReset")]);
+        assert!(set_at_start(&other).is_empty());
+    }
+
+    #[test]
+    fn what_only_one_edition_reaches_belongs_to_it() {
+        let mut d = Dataset::default();
+        for (n, id) in ["trainer/a", "trainer/b", "trainer/c"].iter().enumerate() {
+            d.add("trainers", (*id).to_owned(), *id, json!({"number": n + 1}));
+        }
+        for id in ["gift/0", "gift/1", "gift/2"] {
+            d.add("gifts", id.to_owned(), id, json!({}));
+        }
+        d.add("scripts", "script/x.1".to_owned(), "x", json!({"commands": [
+            {"command": "set", "target": "v2", "value": "gift/0", "gift": "gift/0"},
+            {"command": "RomGetVersion", "result": "r1"},
+            {"command": "if", "condition": "(r1 == 42) == 0", "to": "9"},
+            {"command": "set", "target": "v1", "value": 1},
+            {"command": "set", "target": "v2", "value": "gift/0", "gift": "gift/0"},
+            {"command": "goto", "to": "10"},
+            {"command": "set", "target": "v1", "value": 2, "label": "9"},
+            {"command": "set", "target": "v2", "value": "gift/1", "gift": "gift/1"},
+            {"command": "fight", "script": "script/x.2", "arguments": [{"expression": "v1"}], "gift": "gift/2", "label": "10"},
+            {"command": "fight", "script": "script/x.2", "arguments": [3, {"expression": "v2"}]},
+        ]}));
+        d.add("scripts", "script/x.2".to_owned(), "y", json!({"commands": [{"command": "CallTrainerBattleCore", "arguments": [0, {"expression": "a1"}, 0]}]}));
+        d.add("scripts", "script/init_scr.1".to_owned(), "z", json!({"commands": [
+            {"command": "RomGetVersion", "result": "r1"},
+            {"command": "if", "condition": "r1 == 42", "to": "5"},
+            {"command": "FlagSet", "flag": "one"},
+            {"command": "FlagSet", "flag": "two"},
+            {"command": "return", "label": "5"},
+        ]}));
+        d.add("scripts", "script/x.3".to_owned(), "w", json!({"commands": [{"command": "FlagReset", "flag": "two"}]}));
+        d.add("maps", "map/a".to_owned(), "A", json!({"people": [{"inner_name": "one"}, {"shown_by_flag": "two"}, {"inner_name": "three"}]}));
+        battles(&mut d);
+        editions(&mut d);
+        let e = |id: &str| d.get(id).unwrap().value["edition"].clone();
+        assert_eq!(["trainer/a", "trainer/b", "trainer/c", "gift/0", "gift/1", "gift/2"].map(e), [json!("pikachu"), json!("eevee"), json!(null), json!("pikachu"), json!("eevee"), json!(null)]);
+        assert_eq!(d.get("map/a").unwrap().value["people"].as_array().unwrap().iter().map(|p| p["edition"].clone()).collect::<Vec<_>>(), [json!("pikachu"), json!(null), json!(null)]);
+    }
 
     #[test]
     fn functions_of_the_program_have_a_checksum() {
