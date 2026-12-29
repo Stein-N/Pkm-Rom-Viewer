@@ -87,6 +87,24 @@ pub mod field {
     /// Part of the rectangle around the map that belongs to another one
     pub const OUTSIDE: char = ' ';
 
+    /// Sides one cannot cross, by the number for the kind of ground that the third and
+    /// fourth generation share
+    pub fn sides(kind: i64) -> &'static [&'static str] {
+        match kind {
+            0x30 => &["right"],
+            0x31 => &["left"],
+            0x32 => &["up"],
+            0x33 => &["down"],
+            0x34 => &["up", "right"],
+            0x35 => &["up", "left"],
+            0x36 => &["down", "right"],
+            0x37 => &["down", "left"],
+            0x49 => &["up", "down"],
+            0x4A => &["left", "right"],
+            _ => &[],
+        }
+    }
+
     pub const LEGEND: [(char, &str); 20] = [
         (FREE, "free"),
         (BLOCKED, "blocked"),
@@ -262,6 +280,13 @@ fn is_id(s: &str) -> bool {
 /// Maps with the people, signs and so on that use a text or script
 pub type Users = Vec<(String, String)>;
 
+/// Notes somebody once.
+pub fn note(users: &mut Users, map: &str, who: &str) {
+    if !users.iter().any(|(m, w)| m == map && w == who) {
+        users.push((map.to_owned(), who.to_owned()));
+    }
+}
+
 pub fn used_by(users: &Users) -> Value {
     users.iter().filter(|u| !u.0.is_empty()).map(|(map, who)| json!({"map": map, "by": who})).collect()
 }
@@ -278,13 +303,6 @@ pub fn grid(rows: Vec<String>) -> Value {
     let legend: serde_json::Map<String, Value> =
         field::LEGEND.iter().filter(|l| used.contains(&l.0)).map(|l| (l.0.to_string(), json!(l.1))).collect();
     json!({"legend": legend, "rows": rows})
-}
-
-/// Notes somebody once.
-pub fn note(users: &mut Users, map: &str, who: &str) {
-    if !users.iter().any(|(m, w)| m == map && w == who) {
-        users.push((map.to_owned(), who.to_owned()));
-    }
 }
 
 #[cfg(test)]
