@@ -5,6 +5,7 @@ use super::texts::Texts;
 use crate::bytes::Bytes;
 use crate::cast::readable;
 use crate::gamedata::Dataset;
+use crate::gamedata::effects::edition;
 use crate::switch::flat::{self, Table};
 use crate::switch::program::Chart;
 use serde_json::{Map, Value, json};
@@ -358,8 +359,7 @@ pub fn evolution(method: i64, parameter: i64, index: &Index) -> Value {
         32 => level(json!({"time": "day"})),
         33 => level(json!({"time": "night"})),
         34 => level(json!({"gender": "female"})),
-        // What the number of the edition stands for is not known here.
-        36 => level(json!({"edition": parameter})),
+        36 => level(json!({"edition": edition(parameter)})),
         40 => level(json!({"time": "dusk"})),
         43 => json!({"method": "critical_hits_in_a_battle", "count": parameter}),
         44 => json!({"method": "lost_hp", "hp": parameter}),

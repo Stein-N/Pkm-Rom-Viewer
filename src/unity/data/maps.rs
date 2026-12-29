@@ -597,9 +597,7 @@ pub fn write(game: &Game, zones: &Zones, doors: &[(Vec<usize>, Door)], trainers:
         let rows: Vec<String> = (0..height).map(|y| (0..width).map(|x| match z.ground(x, y) {
             Some(g) => {
                 let (s, sides) = sign(g, &wet, &grass);
-                if !sides.is_empty() {
-                    barriers.push(json!({"x": x, "y": y, "sides": sides}));
-                }
+                barriers.extend(sides.iter().map(|s| json!({"x": x, "y": y, "side": s})));
                 s
             }
             None if z.cells.get((y / PIECE * z.width + x / PIECE) as usize) == Some(&true) => field::BLOCKED,

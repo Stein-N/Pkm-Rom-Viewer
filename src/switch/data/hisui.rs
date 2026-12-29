@@ -200,8 +200,8 @@ fn pokemon(r: &Reader, texts: &Texts, icon: &dyn Fn(usize, usize) -> Option<Stri
         let mut v = json!({
             "types": types, "stats": stats([8, 9, 10, 11, 12, 13].map(byte), true), "abilities": [ability_id(short(t, 5) as u16), ability_id(short(t, 6) as u16)],
             "hidden_ability": ability_id(short(t, 7) as u16), "hatch_cycles": byte(47), "friendship": byte(48),
-            "height_m": short(t, 20) as f64 / 100.0, "weight_kg": short(t, 21) as f64 / 10.0,
-            "level_moves": level_moves, "evolutions": steps, "category": texts.name(&label), "icon": icon(species, form),
+            "dex": {"category": texts.name(&label), "height_m": short(t, 20) as f64 / 100.0, "weight_kg": short(t, 21) as f64 / 10.0},
+            "level_moves": level_moves, "evolutions": steps, "icon": icon(species, form),
         });
         if short(t, 49) > 0 {
             v["dex_numbers"] = json!({"hisui": short(t, 49)});
