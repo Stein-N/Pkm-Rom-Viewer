@@ -584,6 +584,9 @@ impl Source for Chosen {
     fn unit(&self) -> f32 {
         self.source.unit()
     }
+    fn world_unit(&self) -> f32 {
+        self.source.world_unit()
+    }
     fn title(&self) -> String {
         self.source.title()
     }
@@ -652,6 +655,39 @@ mod tests {
         assert_eq!(title("scarlet"), Ok("Pokémon Karmesin"));
         assert_eq!(title("let's go"), Ok("Pokémon: Let’s Go, Evoli!"));
         assert_eq!((title("weiß"), title("blau")), (Err(2), Err(0)));
+    }
+
+    #[test]
+    fn worlds_keep_their_unit() {
+        struct Meters;
+        impl Source for Meters {
+            fn unit(&self) -> f32 {
+                0.01
+            }
+            fn world_unit(&self) -> f32 {
+                1.0
+            }
+            fn title(&self) -> String {
+                String::new()
+            }
+            fn platform(&self) -> &'static str {
+                ""
+            }
+            fn assets(&self) -> &[Asset] {
+                &[]
+            }
+            fn load_model(&self, _: usize, _: usize) -> Result<LoadedModel> {
+                bail!("")
+            }
+            fn load_textures(&self, _: usize) -> Result<Vec<Texture>> {
+                bail!("")
+            }
+            fn load_sound(&self, _: usize) -> Result<Sound> {
+                bail!("")
+            }
+        }
+        let c = Chosen { source: Arc::new(Meters), keep: None };
+        assert_eq!((c.unit(), c.world_unit()), (0.01, 1.0));
     }
 
     #[test]

@@ -84,8 +84,10 @@ fn attach(assets: &[Asset], files: &Files, out: &mut Dataset) {
             ("Trainer", _) if name.ends_with("Porträt") => "trainer",
             _ => continue,
         };
-        // Other entries show forms. Some Pokémon have no usual one.
-        if key == "item" || key == "trainer" || !name.contains(" · ") {
+        // Other entries show forms, and further cries have a number behind the name. Some
+        // Pokémon have no usual one.
+        let other = name.contains(" · ") || key == "cry" && name.ends_with(')');
+        if key == "item" || key == "trainer" || !other {
             by_number.insert((key, number), &a.path);
         } else {
             by_number.entry((key, number)).or_insert(&a.path);

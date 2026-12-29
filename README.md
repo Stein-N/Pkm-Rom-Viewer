@@ -199,7 +199,8 @@ steht am Ende unter „Weitere“.
 
 - Attacken-Effekte und ihre Sounds tragen den Namen der Attacke, zum Beispiel
   `0011 Klammer · ew0011_hasami`.
-- Omega Rubin und X: Die Namen der Sound-Effekte stammen aus dem Soundarchiv des Spiels.
+- Omega Rubin und X: Die Namen der Sound-Effekte stammen aus dem Soundarchiv des Spiels. Wem ein Ruf gehört, sagen
+  die Sequenzen davor. Zwei Rufe ohne Namen sind Platzhalter.
 - Sonne und Mond: Sound-Effekte haben im Spiel keinen Namen mehr, nur eine Nummer. Die Rufe tragen die Namen der
   Pokémon, Mega-Entwicklungen und Formen eingeschlossen. 22 Rufe ohne Namen sind leer oder gleichen dem von Bisasam,
   in Ultrasonne und Ultramond sind es 17. Pikachus gesprochene Stimme steht in einer eigenen Gruppe.

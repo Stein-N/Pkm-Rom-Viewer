@@ -235,6 +235,17 @@ fn sequence_label(d: &[u8]) -> String {
     d[at + 4..].split(|b| !is_name(b)).find(|w| w.len() > 4 && w.starts_with(b"PV")).map(|w| String::from_utf8_lossy(w).into_owned()).unwrap_or_default()
 }
 
+/// Which form a cry belongs to. The names count the cries, and here the forms before share
+/// the usual one: the colors of Floette up to the eternal flower, and the sizes of Pumpkaboo
+/// and Gourgeist up to the largest, as in Sword.
+fn form_of_cry(id: usize, cry: usize) -> usize {
+    match (id, cry) {
+        (670, 1) => 5,
+        (710 | 711, 1) => 3,
+        _ => cry,
+    }
+}
+
 /// Tells which Pokémon a cry belongs to.
 pub fn name_cries(rom: &Rom, numbers: &HashMap<usize, usize>, names: &Names, assets: &mut [Asset]) {
     let mut cries: Vec<&mut Asset> = assets.iter_mut().filter(|a| a.group == "Pokémon-Rufe").collect();
@@ -254,7 +265,7 @@ pub fn name_cries(rom: &Rom, numbers: &HashMap<usize, usize>, names: &Names, ass
         let id = if l.starts_with("PVNJ") || l.starts_with("PVXY") { numbers.get(&n).copied() } else { Some(n) };
         let Some((id, name)) = id.and_then(|id| Some((id, names.species.get(id).filter(|n| readable(n))?))) else { continue };
         let end = l.split_once(&digits).map_or("", |e| e.1).trim_start_matches('_');
-        let form = end.trim_start_matches(['M', 'F']).parse::<usize>().ok();
+        let form = end.trim_start_matches(['M', 'F']).parse::<usize>().ok().map(|f| form_of_cry(id, f));
         let mut label = format!("{id:04} {name}");
         if let Some(k) = form {
             label += &format!(" · {}", names.form(id, k).unwrap_or_else(|| format!("Form {}", k + 1)));
@@ -783,6 +794,7 @@ mod tests {
         assert_eq!(cry_labels(&l, 10), ["PV024", "PV025", "PV025", "PV025", "PV026", "PV026_M01", "PVNJ_864", "PVNJ_864", "PVXY750"]);
         let slipped: Vec<String> = [821, 821, 822, 824, 830, 830, 831, 832].iter().flat_map(|n| std::iter::once(format!("PVNJ_{n}")).chain(vec![String::new(); 4])).collect();
         assert_eq!(cry_labels(&slipped, 8), [821, 822, 823, 824, 830, 830, 831, 832].map(|n| format!("PVNJ_{n}")));
+        assert_eq!([(6, 2), (646, 1), (670, 1), (711, 1)].map(|(id, cry)| form_of_cry(id, cry)), [2, 1, 5, 3]);
         assert_eq!((sequence_label(b"CSEQ..LABL\x01\x00PV009_M01\x00"), sequence_label(b"x")), ("PV009_M01".into(), String::new()));
     }
 
