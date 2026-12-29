@@ -2,6 +2,7 @@
 
 pub mod archive;
 pub mod blowfish;
+pub mod data;
 pub mod g1m;
 pub mod g1t;
 pub mod g2a;
@@ -9,9 +10,11 @@ pub mod ka1a;
 pub mod ktsr;
 pub mod motions;
 pub mod objects;
+pub mod plans;
 pub mod sounds;
 pub mod source;
 pub mod tables;
+pub mod world;
 
 /// Names only exist as these numbers, for files as well as for objects.
 pub fn hash(name: &str) -> u32 {

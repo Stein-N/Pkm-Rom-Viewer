@@ -29,6 +29,11 @@ impl Tables {
         self.index.len() / 32
     }
 
+    /// Size of a file when it is unpacked
+    pub fn size(&self, i: usize) -> Option<usize> {
+        self.index.u64_at(i * 32 + 8).ok().map(|n| n as usize)
+    }
+
     pub fn read(&self, i: usize) -> Result<Vec<u8>> {
         self.start(i, usize::MAX)
     }
@@ -51,13 +56,14 @@ impl Tables {
             }
             let length = d.u32_at(12 + 4 * k)? as usize;
             let block = d.sub(at, length)?;
+            let most = size.saturating_sub(out.len() as u64);
+            let inner = block.u32_at(0).ok().and_then(|n| block.get(4..4 + n as usize)).unwrap_or(&[]);
+            let mut plain = Vec::new();
             // Blocks that did not get smaller are stored as they are.
-            match block.u32_at(0).ok().map(|n| n as usize).filter(|n| n + 4 <= length) {
-                Some(n) => {
-                    let most = size.saturating_sub(out.len() as u64);
-                    flate2::read::ZlibDecoder::new(&block[4..4 + n]).take(most).read_to_end(&mut out)?;
-                }
-                None => out.extend(block),
+            match flate2::read::ZlibDecoder::new(inner).take(most).read_to_end(&mut plain) {
+                Ok(n) if n > 0 => out.extend(plain),
+                _ if length as u64 <= most => out.extend(block),
+                e => _ = e?,
             }
             at = (at + length).next_multiple_of(128);
         }
@@ -100,8 +106,22 @@ pub fn plain(text: &str) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
+
+    /// Writes the files as they are, by their number.
+    pub fn write(romfs: &Path, files: &[(usize, Vec<u8>)]) {
+        let count = files.iter().map(|f| f.0 + 1).max().unwrap_or(0);
+        let (mut index, mut data) = (vec![0u8; count * 32], Vec::new());
+        for (i, d) in files {
+            index[i * 32..i * 32 + 8].copy_from_slice(&(data.len() as u64).to_le_bytes());
+            index[i * 32 + 8..i * 32 + 16].copy_from_slice(&(d.len() as u64).to_le_bytes());
+            data.extend(d);
+        }
+        std::fs::create_dir_all(romfs).unwrap();
+        std::fs::write(romfs.join("LI_C0_R.IDX"), index).unwrap();
+        std::fs::write(romfs.join("LD_C0_R.BIN"), data).unwrap();
+    }
 
     #[test]
     fn cells_point_to_their_texts() {

@@ -5,17 +5,22 @@ use super::g1m::{self, Group, Look};
 use super::tables::{Tables, plain};
 use super::g2a::G2aClip;
 use super::sounds::{self, Bank};
-use super::{g1t, hash, ktsr, motions, objects};
+use super::plans::{Plan, Plans};
+use super::world::{self, Skin};
+use super::{data, g1t, hash, ktsr, motions, objects};
 use crate::audio::Sound;
 use crate::bytes::Bytes;
+use crate::gamedata::Dataset;
 use crate::library::{Asset, Kind, LoadedModel, Source};
 use crate::scene::*;
 use crate::switch::bntx;
+use crate::topview;
+use crate::world::{Collision, World};
 use anyhow::{Context, Result, bail};
 use rayon::prelude::*;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 /// Types of objects and the names of their properties
 const DISPLAYSET: u32 = 0xD40B_3C8F;
@@ -76,6 +81,10 @@ const ICONS: [(u16, u16); 93] = [
     (1108, 936), (1109, 937), (1113, 980), (1121, 1011), (1122, 1019),
 ];
 
+fn species_of_icon(number: usize) -> usize {
+    ICONS.iter().find(|i| i.0 as usize == number).map_or(number, |i| i.1 as usize)
+}
+
 const NAMELESS: &str = "Ohne Namen";
 
 /// Groups of models in the order of the list
@@ -115,12 +124,23 @@ enum Place {
     Table(usize),
     /// Bank and place in it
     Sound(Bank, usize),
+    /// Pieces of a map by their files with the corner of each one
+    World(Vec<(usize, [i32; 2])>),
+    /// The picture of a piece
+    TopView(usize),
 }
 
 pub struct KatanaSource {
     title: String,
     archive: Archive,
-    tables: Option<Tables>,
+    tables: Option<Arc<Tables>>,
+    data: OnceLock<Option<Arc<Dataset>>>,
+    basics: OnceLock<Option<data::Basics>>,
+    plans: Plans,
+    /// Pieces of maps whose edges continue each other
+    seams: Vec<data::Seam>,
+    /// German names of all species by number
+    species: Vec<String>,
     sets: Vec<Set>,
     places: Vec<Place>,
     assets: Vec<Asset>,
@@ -135,12 +155,12 @@ impl KatanaSource {
         let path = Archive::find(dir).context("Kein Archiv der Katana-Engine gefunden (motor_asset_re fehlt)")?;
         let romfs = path.parent().and_then(Path::parent).unwrap_or(&path).to_path_buf();
         let archive = Archive::open(&path)?;
-        let tables = Tables::open(&romfs).ok();
+        let tables = Tables::open(&romfs).ok().map(Arc::new);
         let links = Links::read(&archive);
-        let names = Names::read(tables.as_ref(), &links);
+        let names = Names::read(tables.as_deref(), &links);
         let folder = || dir.file_name().map_or("Switch-Spiel".into(), |n| n.to_string_lossy().into_owned());
         let title = std::fs::read_to_string(dir.join("game.ini")).ok().and_then(|t| title(&t)).unwrap_or_else(folder);
-        let mut out = Self { title, archive, tables, sets: Vec::new(), places: Vec::new(), assets: Vec::new(), parts: names.parts.clone(), motions: links.motions.clone() };
+        let mut out = Self { title, archive, tables, data: OnceLock::new(), basics: OnceLock::new(), plans: Plans::default(), seams: Vec::new(), species: names.species.clone(), sets: Vec::new(), places: Vec::new(), assets: Vec::new(), parts: names.parts.clone(), motions: links.motions.clone() };
 
         let present = links.models.par_iter().filter(|(_, m)| out.archive.contains(m.geometry));
         let present: Vec<_> = present.map(|(id, m)| (*id, m, links.textures(&out.archive, m.list))).collect();
@@ -201,6 +221,21 @@ impl KatanaSource {
                 out.add(Asset { kind: Kind::Texture, group: "Weitere Texturen".into(), name: format!("{i:05}"), path }, Place::Table(i));
             }
         }
+        if let Some(t) = out.tables.clone() {
+            out.plans = Plans::find(&t);
+            for file in out.plans.files().to_vec() {
+                let Some(size) = out.plans.size(&t, file) else { continue };
+                let name = data::title(file, size);
+                // The picture has the name that the data have for the piece.
+                out.add(Asset { kind: Kind::Texture, group: "Karten · Draufsicht".into(), name: name.clone(), path: format!("map/{file}") }, Place::TopView(file));
+                out.add(Asset { kind: Kind::World, group: "Kartenstücke".into(), name, path: format!("maps/{file}") }, Place::World(vec![(file, [0; 2])]));
+            }
+            out.seams = data::seams(&data::Pieces::read(&t, &out.plans));
+            for group in data::groups(&out.seams, |f| out.plans.size(&t, f)) {
+                let (name, path) = (data::group_title(&group), format!("maps/{}", group.iter().map(|g| g.0.to_string()).collect::<Vec<_>>().join("+")));
+                out.add(Asset { kind: Kind::World, group: "Zusammenhängende Kartenstücke".into(), name, path }, Place::World(group));
+            }
+        }
         // Only some tables have names of effects.
         let tables = out.tables.iter().flat_map(|t| EFFECT_NAMES.filter_map(|i| t.read(i).ok()));
         let effects = tables.flat_map(|d| words(&d).filter(|w| w.starts_with("SE_")).collect::<Vec<_>>());
@@ -229,6 +264,61 @@ impl KatanaSource {
             t.make_opaque();
         }
         Ok(t)
+    }
+
+    fn basics(&self) -> Option<&data::Basics> {
+        self.basics.get_or_init(|| self.tables.as_ref().map(data::Basics::read)).as_ref()
+    }
+
+    /// A model with its textures and what else there is to choose
+    fn shape(&self, asset: usize, variant: usize) -> Result<(g1m::Loaded, Choice)> {
+        let Place::Model(set) = self.place(asset)? else { bail!("Kein Modell") };
+        let set = &self.sets[*set];
+        let parts = set.parts.and_then(|p| self.archive.read(p).ok());
+        let mut l = g1m::load(&self.archive.read(set.geometry)?, parts.as_deref(), &self.assets[asset].name)?;
+        let choice = Choice::of(&l.groups, &self.parts);
+        if let Some(meshes) = choice.meshes(&l.groups, variant) {
+            g1m::keep(&mut l.model, &meshes);
+        }
+        self.add_textures(&mut l.model, &l.looks, set);
+        Ok((l, choice))
+    }
+
+    /// Pieces of maps with everything in them, by their files and corners
+    fn pieces(&self, list: &[(usize, [i32; 2])], name: &str) -> Result<World> {
+        let tables = self.tables.as_ref().context("Tabellen fehlen")?;
+        let plans: Vec<(Plan, [i32; 2])> = list.iter().map(|(f, at)| Ok((self.plans.load(tables, *f)?, *at))).collect::<Result<_>>()?;
+        let (mut blocks, mut objects) = (BTreeSet::new(), BTreeSet::new());
+        for (b, o) in plans.iter().map(|p| world::needs(&p.0)) {
+            blocks.extend(b);
+            objects.extend(o);
+        }
+        let by_path: HashMap<&str, usize> = self.assets.iter().enumerate().filter(|a| a.1.kind == Kind::Model).map(|(i, a)| (a.path.as_str(), i)).collect();
+        // Reading them inside of the loop would wait for itself.
+        let basics = self.basics().context("Tabellen fehlen")?;
+        let model = |n: u16| {
+            let asset = *by_path.get(basics.model(n as usize))?;
+            Some((n, self.shape(asset, 0).ok()?.0.model))
+        };
+        let models = objects.into_par_iter().filter_map(model).collect();
+        Ok(world::load(&plans, name, &self.skins(&blocks), models))
+    }
+
+    /// Looks of blocks: nothing says which of the textures for the ground belongs
+    /// to a block, but the picture of its item shows it.
+    fn skins(&self, blocks: &BTreeSet<u16>) -> HashMap<u16, Skin> {
+        let Some(basics) = self.basics() else { return HashMap::new() };
+        let cubes = basics.cubes(&self.assets);
+        let by_path: HashMap<&str, usize> = self.assets.iter().enumerate().filter(|a| a.1.kind == Kind::Texture).map(|(i, a)| (a.path.as_str(), i)).collect();
+        let skin = |b: &u16| {
+            let label = basics.block(*b as usize);
+            if let Some(l) = basics.liquid(*b as usize) {
+                return Some((*b, Skin::liquid(l, label)));
+            }
+            let picture = cubes.get(&(*b as usize)).and_then(|p| self.load_textures(*by_path.get(p)?).ok()?.into_iter().next());
+            picture.map(|p| Skin::of_cube(&p)).or_else(|| Skin::of_label(label)).map(|s| (*b, s))
+        };
+        blocks.par_iter().filter_map(skin).collect()
     }
 
     /// Animations of a model by its internal name
@@ -303,16 +393,39 @@ impl Source for KatanaSource {
         &self.assets
     }
 
-    fn load_model(&self, asset: usize, variant: usize) -> Result<LoadedModel> {
-        let Place::Model(set) = self.place(asset)? else { bail!("Kein Modell") };
-        let set = &self.sets[*set];
-        let parts = set.parts.and_then(|p| self.archive.read(p).ok());
-        let mut l = g1m::load(&self.archive.read(set.geometry)?, parts.as_deref(), &self.assets[asset].name)?;
-        let choice = Choice::of(&l.groups, &self.parts);
-        if let Some(meshes) = choice.meshes(&l.groups, variant) {
-            g1m::keep(&mut l.model, &meshes);
+    fn has_data(&self) -> bool {
+        self.tables.is_some()
+    }
+
+    fn data(&self) -> Option<Arc<Dataset>> {
+        let read = || Some(data::read(self.basics()?, self.tables.as_ref()?, &self.plans, &self.seams, &self.assets, &self.species, species_of_icon)).filter(|d| !d.is_empty()).map(Arc::new);
+        self.data.get_or_init(read).clone()
+    }
+
+    fn world_unit(&self) -> f32 {
+        1.0
+    }
+
+    fn load_world(&self, asset: usize, _variant: usize) -> Result<World> {
+        let Place::World(list) = self.place(asset)? else { bail!("Keine Karte") };
+        let mut out = self.pieces(list, &self.assets[asset].name)?;
+        // The data know the pieces one by one.
+        out.map = <[_; 1]>::try_from(list.as_slice()).ok().map(|[(file, _)]| format!("map/{file}"));
+        Ok(out)
+    }
+    fn load_collision(&self, asset: usize) -> Result<Collision> {
+        let Place::World(list) = self.place(asset)? else { bail!("Keine Karte") };
+        let tables = self.tables.as_ref().context("Tabellen fehlen")?;
+        let mut out = Collision::default();
+        for (file, corner) in list {
+            let plan = self.plans.load(tables, *file)?;
+            world::collision(&plan, *corner, &self.skins(&world::needs(&plan).0), &mut out);
         }
-        self.add_textures(&mut l.model, &l.looks, set);
+        Ok(out)
+    }
+
+    fn load_model(&self, asset: usize, variant: usize) -> Result<LoadedModel> {
+        let (l, choice) = self.shape(asset, variant)?;
         let clips = self.clips(&self.assets[asset].path, &l);
         Ok(LoadedModel { model: l.model, clips, variants: choice.labels() })
     }
@@ -327,7 +440,14 @@ impl Source for KatanaSource {
             }
             Place::Picture(f) => g1t::load(&self.archive.read(*f)?, &self.assets[asset].path)?,
             Place::Table(i) => g1t::load(&self.tables.as_ref().context("Tabellen fehlen")?.read(*i)?, &self.assets[asset].name)?,
-            Place::Model(_) | Place::Sound(..) => bail!("Keine Textur"),
+            Place::TopView(file) => {
+                let world = self.pieces(&[(*file, [0; 2])], &self.assets[asset].name)?;
+                let [w, _, d] = self.plans.size(self.tables.as_ref().context("Tabellen fehlen")?, *file).context("Kopf fehlt")?;
+                // Small pieces get larger fields.
+                let scale = (512 / w.max(d).max(1)).clamp(8, 32) as f32;
+                vec![topview::draw(&world, topview::View { corner: [0.0; 2], size: [w as f32, d as f32], scale, open: true })]
+            }
+            Place::Model(_) | Place::Sound(..) | Place::World(_) => bail!("Keine Textur"),
         };
         list.iter_mut().filter(|t: &&mut Texture| t.format == "BC5").for_each(bntx::complete_normals);
         Ok(list)
@@ -518,9 +638,8 @@ impl Names {
     /// "0725_11_00_00" -> "0658 Quajutsu · 11_00_00"
     fn icon(&self, name: &str) -> Option<String> {
         let (number, look) = name.split_once('_')?;
-        let number: u16 = number.parse().ok()?;
-        let number = ICONS.iter().find(|i| i.0 == number).map_or(number, |i| i.1);
-        let species = self.species.get(number as usize).filter(|n| !n.is_empty())?;
+        let number = species_of_icon(number.parse().ok()?);
+        let species = self.species.get(number).filter(|n| !n.is_empty())?;
         let look = if look == "00_00_00" { String::new() } else { format!(" · {look}") };
         Some(format!("{number:04} {species}{look}"))
     }
