@@ -20,7 +20,7 @@ type Columns = &'static [(&'static str, &'static str, f32)];
 
 /// Title, field and width. What starts with @ is put together from several
 /// fields.
-const COLUMNS: [(&str, Columns); 17] = [
+const COLUMNS: [(&str, Columns); 19] = [
     ("pokemon", &[
         ("Nr.", "number", 48.0), ("Name", "name", 130.0), ("Deutsch", "german", 130.0), ("Typen", "types", 150.0), ("Fähigkeiten", "abilities", 190.0),
         ("KP", "stats.hp", 46.0), ("Angriff", "stats.attack", 58.0), ("Vert.", "stats.defense", 52.0), ("Spezial", "stats.special", 60.0),
@@ -60,6 +60,10 @@ const COLUMNS: [(&str, Columns); 17] = [
         ("Items", "items", 170.0), ("Preisgeld", "reward", 74.0),
     ]),
     ("encounters", &[("Karte", "name", 170.0), ("Methoden", "@methods", 140.0), ("Level", "@levels", 60.0), ("Pokémon", "@wild", 520.0)]),
+    ("characters", &[("Nr.", "number", 48.0), ("Name", "name", 200.0), ("Pokémon", "pokemon", 200.0)]),
+    ("habitats", &[
+        ("Nr.", "number", 48.0), ("Name", "name", 230.0), ("Bestandteile", "@parts", 360.0), ("Pokémon", "@guests", 320.0), ("Beschreibung", "description", 420.0),
+    ]),
     ("maps", &[
         ("ID", "@id", 64.0), ("Name", "name", 200.0), ("Umgebung", "environment", 90.0), ("Breite", "width", 56.0), ("Höhe", "height", 52.0),
         ("Tileset", "tileset", 90.0), ("Musik", "music", 190.0), ("Personen", "@people", 68.0), ("Warps", "@warps", 54.0),
@@ -141,6 +145,12 @@ impl Dataset {
             "@offers" => unique(list(&r["offers"]).iter().map(|o| self.plain(&o["item"])).collect()),
             "@prizes" => unique(list(&r["items"]).iter().map(|o| self.plain(&o["item"])).collect()),
             "@wild" => unique(slots().iter().map(|s| self.plain(&s["pokemon"])).collect()),
+            "@guests" => unique(list(&r["slots"]).iter().map(|s| self.plain(&s["pokemon"])).collect()),
+            // "4 Grünes Grasbüschel"
+            "@parts" => list(&r["parts"]).iter().map(|p| {
+                let what = ["item", "group"].iter().map(|k| self.plain(&p[*k])).find(|t| !t.is_empty());
+                format!("{} {}", self.plain(&p["quantity"]), what.unwrap_or_else(|| words::value("unknown")))
+            }).collect::<Vec<_>>().join(", "),
             "@methods" => unique(list(&r["areas"]).iter().map(|a| words::value(a["method"].as_str().unwrap_or_default())).collect()),
             "@levels" => {
                 let level = |k: &str| slots().iter().filter_map(|s| s[k].as_u64()).collect::<Vec<_>>();
@@ -232,6 +242,9 @@ mod tests {
         assert_eq!(t.rows, [["16", "PIDGEY", "Taubsi", "40"]]);
         let team = d.rows("trainers");
         assert_eq!(team.rows[0][2], "PIDGEY (Taubsi) 7");
+        let mut homes = data();
+        homes.add("habitats", "habitat/1", "Grass", json!({"parts": [{"group": "Tisch", "quantity": 2}, {"group": null, "missing_group": 41, "quantity": 1}], "slots": [{"pokemon": "pokemon/16"}, {"pokemon": "pokemon/16"}]}));
+        assert_eq!(homes.rows("habitats").rows, [["Grass", "2 Tisch, 1 unbekannt", "PIDGEY (Taubsi)"]]);
         let types = d.rows("types");
         assert_eq!(types.columns.last().map(|c| c.title.as_str()), Some("GHOST"));
         assert_eq!(types.rows, [["NORMAL", "1", "0.5"], ["GHOST", "0", "2"]]);
