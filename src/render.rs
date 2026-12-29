@@ -350,8 +350,6 @@ impl Renderer {
             let contents = if contents.is_empty() { &[0u8; 128][..] } else { contents };
             self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: None, contents, usage })
         };
-        let wire: Vec<u32> =
-            m.indices.as_chunks::<3>().0.iter().flat_map(|t| [t[0], t[1], t[1], t[2], t[2], t[0]]).collect();
         let palette_len = m.resolve(&m.rest_pose()).palette.len().max(1);
         let palette = self.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("palette"),
@@ -376,7 +374,7 @@ impl Renderer {
         GpuModel {
             vertices: init(wgpu::BufferUsages::VERTEX, bytemuck::cast_slice(&m.vertices)),
             indices: init(wgpu::BufferUsages::INDEX, bytemuck::cast_slice(&m.indices)),
-            wire_indices: init(wgpu::BufferUsages::INDEX, bytemuck::cast_slice(&wire)),
+            wire_indices: wire_buffer(&self.device, &m.indices),
             materials,
             palette,
             palette_len,
@@ -665,6 +663,16 @@ fn grid_lines(radius: f32, out: &mut Vec<LineVertex>) {
             out.push(LineVertex { pos: e, color });
         }
     }
+}
+
+/// The three edges of every triangle as lines
+fn wire_buffer(device: &wgpu::Device, indices: &[u32]) -> wgpu::Buffer {
+    let mut lines: Vec<u32> = indices.as_chunks::<3>().0.iter().flat_map(|t| [t[0], t[1], t[1], t[2], t[2], t[0]]).collect();
+    if lines.is_empty() {
+        // Zero-sized buffers are invalid.
+        lines.push(0);
+    }
+    device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("wire"), contents: bytemuck::cast_slice(&lines), usage: wgpu::BufferUsages::INDEX })
 }
 
 fn upload(device: &wgpu::Device, queue: &wgpu::Queue, rgba: &[u8], w: u32, h: u32, srgb: bool) -> wgpu::TextureView {
