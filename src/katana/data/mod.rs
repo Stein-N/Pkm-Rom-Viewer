@@ -1,9 +1,12 @@
 //! Data of Pokémon Pokopia: numbered tables without names, see `tables` and
 //! `texts` for how they are found.
 
+mod maps;
+mod scripts;
 mod tables;
 mod texts;
 
+use super::plans::Plans;
 use super::tables::Tables;
 use crate::gamedata::Dataset;
 use crate::library::{Asset, Kind};
@@ -11,7 +14,8 @@ use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 pub use tables::Liquid;
-use tables::{Game, character, item, part, recipe, resident, visitor};
+pub use maps::{Pieces, Seam, group_title, groups, seams, title};
+use tables::{Game, character, item, part, recipe, resident, talk, visitor};
 use texts::{List, Texts};
 
 const FLAVORS: [&str; 6] = ["", "spicy", "dry", "sweet", "bitter", "sour"];
@@ -113,7 +117,7 @@ impl Basics {
 /// Reads everything. Tables that are missing only cost what they contain.
 /// `species` are the German names by their number, `number` turns the number
 /// of a portrait into one of them.
-pub fn read(basics: &Basics, assets: &[Asset], species: &[String], number: impl Fn(usize) -> usize) -> Dataset {
+pub fn read(basics: &Basics, tables: &Tables, plans: &Plans, seams: &[Seam], assets: &[Asset], species: &[String], number: impl Fn(usize) -> usize) -> Dataset {
     let mut out = Dataset::default();
     let Basics { texts, game } = basics;
     let files = Files::read(assets, number);
@@ -122,8 +126,40 @@ pub fn read(basics: &Basics, assets: &[Asset], species: &[String], number: impl 
     items(game, texts, &files, &mut out);
     recipes(game, &mut out);
     habitats(game, texts, &people, &mut out);
-    texts.write(&mut out);
+    scenes(game, texts, tables, plans, seams, &mut out);
+    let line = |file: usize, row: usize| {
+        let t = game.talks.get(&file).filter(|t| t.short(row, talk::CONVERSATION) != talk::NOTHING)?;
+        let speaker = Some(id_of("character", t.short(row, talk::SPEAKER))).filter(|c| out.get(c).is_some());
+        Some(filled(json!({"speaker": speaker, "conversation": t.short(row, talk::CONVERSATION), "line_number": t.short(row, talk::LINE)})))
+    };
+    let lines: HashMap<(usize, usize), Value> = game.talks.iter().flat_map(|(f, t)| (0..t.rows).map(move |r| (*f, r))).filter_map(|(f, r)| Some(((f, r), line(f, r)?))).collect();
+    texts.write(&|file, row| lines.get(&(file, row)).cloned(), &mut out);
     out
+}
+
+/// The map pieces, and the scripts that put somebody there
+fn scenes(game: &Game, texts: &Texts, tables: &Tables, plans: &Plans, seams: &[Seam], out: &mut Dataset) {
+    let (pieces, all) = rayon::join(|| Pieces::read(tables, plans), || scripts::Scripts::read(tables));
+    let stands = all.stands();
+    let places = scripts::places(&stands, &pieces.spots());
+    maps::write(&pieces, &maps::Around { game, texts, stands: &stands, places: &places, seams }, out);
+    let mut unread = 0;
+    for s in &all.list {
+        let (commands, bad) = all.commands(s, &|id| out.get(id).is_some(), &|p, _| places.get(&p).map(|f| id_of("map", *f)));
+        unread += bad;
+        let mut used: Vec<(String, String)> = Vec::new();
+        for v in &commands {
+            let who = v["character"].as_str().unwrap_or_default().to_owned();
+            if let Some(m) = v["map"].as_str().map(str::to_owned).filter(|m| !used.iter().any(|u| u.0 == *m && u.1 == who)) {
+                used.push((m, who));
+            }
+        }
+        let value = json!({"language": "steps", "translated": bad == 0, "used_by": crate::gamedata::used_by(&used), "commands": commands});
+        out.add("scripts", id_of("script", s.number), format!("Skript {}", s.number), value);
+    }
+    if !all.list.is_empty() {
+        out.notes.push(format!("Die Befehle der Skripte haben nur Nummern; was sie bedeuten, ist bei den meisten nicht bekannt. {unread} Listen von Befehlen ließen sich nicht zerlegen."));
+    }
 }
 
 /// "0,7 m"
@@ -397,7 +433,8 @@ mod tests {
         let assets = [asset(Kind::Texture, "item_0005"), asset(Kind::Texture, "item_0005_m"), asset(Kind::Texture, "item_0006_m"), asset(Kind::Texture, "icon_poke_0106_00"), asset(Kind::Model, "PM00006_X")];
         let mut species = vec![String::new(); 70];
         (species[6], species[66], species[25]) = ("Glurak".into(), "Machollo".into(), "Pikachu".into());
-        let d = read(&Basics::read(&tables), &assets, &species, |n| if n == 106 { 6 } else { n });
+        let plans = Plans::default();
+        let d = read(&Basics::read(&tables), &tables, &plans, &[], &assets, &species, |n| if n == 106 { 6 } else { n });
         let get = |id: &str| d.get(id).map(|r| r.value.clone()).unwrap_or_default();
         assert_eq!(get("item/5"), json!({"id": "item/5", "name": "Dose", "number": 5, "description": null, "category": "Möbel", "value": 0, "picture": "item_0005_m", "object": 9, "model": null}));
         assert_eq!((get("item/6")["value"].clone(), get("item/6")["picture"].clone(), d.table("items").len()), (json!(300), json!("item_0006_m"), 2));
@@ -409,7 +446,7 @@ mod tests {
         assert_eq!((get("pokemon/66")["evolutions"].clone(), get("character/10")["pokemon"].clone()), (json!([{"to": "pokemon/6"}]), json!("pokemon/66")));
         assert_eq!((get("text/46/1")["mentions"].clone(), get("text/37/3")["text"].clone(), d.languages.len()), (json!(["item/5"]), json!("Grünes\nGras"), 8));
         assert_eq!(d.languages[0].texts().get("text/10/3").map(String::as_str), Some("grass"));
-        assert!(read(&Basics::read(&tables), &[], &[], |n| n).table("pokemon").is_empty());
+        assert!(read(&Basics::read(&tables), &tables, &plans, &[], &[], &[], |n| n).table("pokemon").is_empty());
         drop((d, tables));
         let _ = std::fs::remove_dir_all(dir);
     }

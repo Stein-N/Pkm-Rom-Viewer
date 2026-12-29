@@ -258,20 +258,23 @@ pub fn needs(plan: &Plan) -> (BTreeSet<u16>, BTreeSet<u16>) {
     (blocks, plan.objects.iter().map(|o| o.number).collect())
 }
 
-pub fn load(plan: &Plan, name: &str, skins: &HashMap<u16, Skin>, mut models: HashMap<u16, Model>) -> World {
+/// Pieces with the corner of each one
+pub fn load(pieces: &[(Plan, [i32; 2])], name: &str, skins: &HashMap<u16, Skin>, mut models: HashMap<u16, Model>) -> World {
     let mut b = Builder::default();
     b.tinted = true;
-    let model = ground(plan, name, skins);
-    b.cell(vec![Piece { backdrop: Vec::new(), model, motions: Vec::new(), transform: Mat4::IDENTITY, layer: Layer::Ground }]);
-    let mut lists: BTreeMap<u16, Vec<&Object>> = BTreeMap::new();
-    plan.objects.iter().for_each(|o| lists.entry(o.number).or_default().push(o));
+    let mut lists: BTreeMap<u16, Vec<(Mat4, &Object)>> = BTreeMap::new();
+    for (plan, corner) in pieces {
+        let transform = Mat4::from_translation(Vec3::new(corner[0] as f32, 0.0, corner[1] as f32));
+        b.cell(vec![Piece { backdrop: Vec::new(), model: ground(plan, name, skins), motions: Vec::new(), transform, layer: Layer::Ground }]);
+        plan.objects.iter().for_each(|o| lists.entry(o.number).or_default().push((transform, o)));
+    }
     for (number, list) in lists {
         if let Some(model) = models.remove(&number) {
             let mut piece = Piece { backdrop: Vec::new(), model, motions: Vec::new(), transform: Mat4::from_scale(Vec3::splat(SCALE)), layer: Layer::Objects };
             piece.bake();
             let (lo, hi) = piece.model.vertices.iter().map(|v| Vec3::from(v.pos)).fold((Vec3::MAX, Vec3::MIN), |a, p| (a.0.min(p), a.1.max(p)));
             let even = [is_even(lo.x, hi.x), is_even(lo.z, hi.z)];
-            let spots = list.iter().map(|o| spot(o.at, o.turn, even)).collect();
+            let spots = list.iter().map(|(t, o)| *t * spot(o.at, o.turn, even)).collect();
             b.prop(vec![piece.model], spots, Layer::Objects);
         }
     }
@@ -281,16 +284,16 @@ pub fn load(plan: &Plan, name: &str, skins: &HashMap<u16, Skin>, mut models: Has
 }
 
 /// Blocks are as solid as they look; nothing is known about the objects.
-pub fn collision(plan: &Plan, skins: &HashMap<u16, Skin>) -> Collision {
-    let mut out = Collision::default();
+pub fn collision(plan: &Plan, corner: [i32; 2], skins: &HashMap<u16, Skin>, out: &mut Collision) {
+    let corner = Vec3::new(corner[0] as f32, 0.0, corner[1] as f32);
     let of = |b: u16| skins.get(&b).map_or((false, 1.0), |s| (s.is_liquid, s.height));
     faces(plan, &of, |key, c, _| {
         if !of(key.0).0 {
+            let c = c.map(|p| p + corner);
             out.add([c[0], c[3], c[2]]);
             out.add([c[0], c[2], c[1]]);
         }
     });
-    out
 }
 
 #[cfg(test)]
@@ -312,9 +315,11 @@ mod tests {
             let [a, b, c] = t.map(|i| Vec3::from(m.vertices[i as usize].pos));
             assert!((b - a).cross(c - a).dot(Vec3::from(m.vertices[t[0] as usize].normal)) > 0.0);
         }
-        assert_eq!((collision(&plan, &skins).len(), needs(&plan)), (18, ([5, 9].into(), [9].into())));
-        let w = load(&plan, "x", &skins, HashMap::from([(9, m.clone())]));
-        assert_eq!((w.props[0].spots[0].transform_point3(Vec3::ZERO), w.objects), (Vec3::new(1.5, 2.0, 0.5), 1));
+        let mut solid = Collision::default();
+        collision(&plan, [0; 2], &skins, &mut solid);
+        assert_eq!((solid.len(), needs(&plan)), (18, ([5, 9].into(), [9].into())));
+        let w = load(&[(plan, [10, 0])], "x", &skins, HashMap::from([(9, m.clone())]));
+        assert_eq!((w.props[0].spots[0].transform_point3(Vec3::ZERO), w.objects), (Vec3::new(11.5, 2.0, 0.5), 1));
     }
 
     #[test]

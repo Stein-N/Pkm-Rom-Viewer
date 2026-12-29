@@ -74,6 +74,27 @@ impl<'a> Shapes<'a> {
     }
 }
 
+/// The blocks of texts are in the order of the scenes; the tables have as many
+/// rows as their texts and say which of them are empty.
+fn talks(shapes: &Shapes, texts: &Texts) -> HashMap<usize, Table> {
+    let scene = |t: &Table| Some(t.short(0, talk::SCENE)).filter(|n| *n > 0 && (0..t.rows).all(|r| t.short(r, talk::SCENE) == *n && t.byte(r, talk::SPEAKER + 14) == 0));
+    let list: Vec<(usize, Table)> = shapes.of_width(16).into_iter().filter_map(|t| Some((scene(&t)?, t))).collect();
+    let files = texts.files();
+    let says = |t: &Table, r: usize| t.short(r, talk::CONVERSATION) != talk::NOTHING;
+    let fits = |t: &Table, file: usize| texts.length(file) == t.rows && {
+        let same = (0..t.rows).filter(|r| says(t, *r) == texts.has(file, *r)).count();
+        same * 10 >= t.rows * 9
+    };
+    let mut votes: HashMap<usize, usize> = HashMap::new();
+    for (n, t) in list.iter().filter(|(_, t)| (0..t.rows).any(|r| says(t, r))) {
+        for i in (0..files.len()).filter(|i| i + 1 >= *n && fits(t, files[*i])) {
+            *votes.entry(i + 1 - n).or_default() += 1;
+        }
+    }
+    let Some((first, _)) = votes.into_iter().max_by_key(|v| (v.1, std::cmp::Reverse(v.0))) else { return HashMap::new() };
+    list.into_iter().filter_map(|(n, t)| Some((*files.get(first + n - 1)?, t))).filter(|(f, t)| fits(t, *f)).collect()
+}
+
 /// What the map pieces and items place in the world
 #[derive(Default)]
 pub struct Objects {
@@ -185,6 +206,16 @@ pub enum Liquid {
 const LIQUIDS: [(&str, Liquid); 3] = [("淡水", Liquid::Water), ("海水", Liquid::Sea), ("溶岩", Liquid::Lava)];
 const LIQUID: usize = 8;
 
+/// Who says which line of a conversation, with a table for each scene
+pub mod talk {
+    pub const SPEAKER: usize = 0;
+    pub const CONVERSATION: usize = 2;
+    pub const SCENE: usize = 4;
+    pub const LINE: usize = 6;
+    /// Rows without a text
+    pub const NOTHING: usize = 65535;
+}
+
 /// All tables that are read
 #[derive(Default)]
 pub struct Game {
@@ -198,6 +229,8 @@ pub struct Game {
     pub characters: Table,
     pub parts: Table,
     pub visitors: Table,
+    /// Conversations by the number of their first text file
+    pub talks: HashMap<usize, Table>,
     pub objects: Objects,
     /// Items that place an object and a block
     pub item_of_object: HashMap<usize, usize>,
@@ -259,6 +292,7 @@ impl Game {
                 list.entry(what).or_insert(r);
             }
         }
+        out.talks = talks(&shapes, texts);
         let groups = named(List::Groups);
         let is_part = |t: &Table, r: usize| match t.byte(r, part::IS_GROUP) {
             3 => groups.contains(&t.short(r, part::OBJECT)),

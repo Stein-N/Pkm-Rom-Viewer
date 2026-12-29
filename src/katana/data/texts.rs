@@ -7,7 +7,7 @@ use crate::bytes::Bytes;
 use crate::gamedata::Dataset;
 use crate::gamedata::languages::{self, Language};
 use rayon::prelude::*;
-use serde_json::json;
+use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
@@ -189,6 +189,23 @@ impl Texts {
         out
     }
 
+    /// First files of all blocks in their order
+    pub fn files(&self) -> Vec<usize> {
+        self.blocks.iter().map(|b| b.file).collect()
+    }
+
+    fn at(&self, file: usize) -> Option<&Sheet> {
+        self.blocks.binary_search_by_key(&file, |b| b.file).ok().map(|i| &self.blocks[i].sheet)
+    }
+
+    pub fn length(&self, file: usize) -> usize {
+        self.at(file).map_or(0, |s| s.rows)
+    }
+
+    pub fn has(&self, file: usize, row: usize) -> bool {
+        self.at(file).is_some_and(|s| row < s.rows && !s.get(row, 0).is_empty())
+    }
+
     /// The number of the first file of a list
     pub fn file(&self, list: List) -> Option<usize> {
         self.lists.iter().find(|l| l.0 == list).map(|l| l.1)
@@ -227,15 +244,19 @@ impl Texts {
         if row < sheet.rows { mentions(sheet.get(row, 0)).pop_first() } else { None }
     }
 
-    pub fn write(&self, out: &mut Dataset) {
+    /// `talk` tells who says a line, by the first file and the row.
+    pub fn write(&self, talk: &dyn Fn(usize, usize) -> Option<Value>, out: &mut Dataset) {
         for b in &self.blocks {
-            each(b, |id, raw| {
+            each(b, |id, row, raw| {
                 let text = readable(raw);
                 let title = simple(raw).lines().find(|l| !l.trim().is_empty()).unwrap_or(&text).trim().to_owned();
                 let named: Vec<String> = mentions(raw).into_iter().filter(|m| out.get(m).is_some()).collect();
                 let mut value = json!({"text": text, "used_by": []});
                 if !named.is_empty() {
                     value["mentions"] = json!(named);
+                }
+                if let (Some(v), Some(t)) = (value.as_object_mut(), talk(b.file, row)) {
+                    v.extend(t.as_object().cloned().unwrap_or_default());
                 }
                 out.add("texts", id, title, value);
             });
@@ -248,7 +269,7 @@ impl Texts {
                 let read = |file: &usize| Some(Block { file: *file, sheet: Sheet::read(tables.read(file + k).ok()?)? });
                 let blocks: Vec<Block> = files.par_iter().filter_map(read).collect();
                 let mut texts = languages::Texts::new();
-                blocks.iter().for_each(|b| each(b, |id, raw| _ = texts.insert(id, readable(raw))));
+                blocks.iter().for_each(|b| each(b, |id, _, raw| _ = texts.insert(id, readable(raw))));
                 texts
             }));
         }
@@ -259,12 +280,12 @@ fn begins(sheet: &Sheet, marks: &[(usize, &str)]) -> bool {
     marks.iter().all(|(row, start)| *row < sheet.rows && plain(sheet.get(*row, 0)).starts_with(start))
 }
 
-fn each(b: &Block, mut f: impl FnMut(String, &str)) {
+fn each(b: &Block, mut f: impl FnMut(String, usize, &str)) {
     for row in 0..b.sheet.rows {
         for (k, c) in b.sheet.columns.iter().enumerate() {
             let text = b.sheet.get(row, *c);
             if !text.trim().is_empty() {
-                f(id(b.file, row, k), text);
+                f(id(b.file, row, k), row, text);
             }
         }
     }
