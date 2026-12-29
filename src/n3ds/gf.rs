@@ -395,12 +395,7 @@ impl GfModel<'_> {
         let shader = shaders.iter().find(|s| s.name == shader).with_context(|| format!("shader {shader} missing"))?;
         shader.commands.iter().for_each(|&(reg, v)| out.command(reg, v));
         let own = commands(r.bytes(length)?)?;
-        // The first value of the program for vertices tells the coordinates of each unit, the
-        // first unit last. Other numbers stand for reflections.
-        if let Some(i) = own.iter().position(|c| *c == (0x2C0, 1 << 31)) && let Some([_, z, y, x]) = own.get(i + 1..i + 5) {
-            let sets = [x, y, z].map(|c| f32::from_bits(c.1) as usize);
-            out.sets = sets.iter().all(|s| *s < 3).then_some(sets);
-        }
+        out.sets = coordinate_sets(&own).filter(|s| has_waves_apart(*s, &out.units[0].texture));
         own.into_iter().for_each(|(reg, v)| out.command(reg, v));
         for (stage, n) in assigned.iter().enumerate() {
             let color = match n {
@@ -416,13 +411,24 @@ impl GfModel<'_> {
             out.combiner.set_constant(stage, rgba(color));
         }
         out.combiner.follows_rim = true;
-        // Water needs them, as one picture has its color by depth and another one its waves.
-        // Others look right without. Brooklet Hill is as in Sun and Moon.
-        let water = |t: &str| (t.contains("water") || t.starts_with("com_sea_")) && !t.starts_with("f0201h030");
-        out.sets = out.sets.filter(|s| *s == [1, 0, 1] && water(&out.units[0].texture));
         out.diffuse = colors[11].to_le_bytes();
         Ok(out)
     }
+}
+
+/// Which coordinates of the vertices each unit takes. The first value of the program for
+/// vertices tells it, the first unit last. Other numbers stand for reflections.
+fn coordinate_sets(commands: &[(u32, u32)]) -> Option<[usize; 3]> {
+    let i = commands.iter().position(|c| *c == (0x2C0, 1 << 31))?;
+    let [_, z, y, x] = commands.get(i + 1..i + 5)? else { return None };
+    let sets = [x, y, z].map(|c| f32::from_bits(c.1) as usize);
+    sets.iter().all(|s| *s < 3).then_some(sets)
+}
+
+/// Whether it is water with a picture that has its color by depth and another one with its
+/// waves. Other materials look right without their own coordinates.
+fn has_waves_apart(sets: [usize; 3], first: &str) -> bool {
+    sets == [1, 0, 1] && (first.contains("water") || first.starts_with("com_sea_"))
 }
 
 /// The color of the sea is a picture of a whole day, from noon to noon, and from deep
@@ -709,6 +715,32 @@ fn face_forward(out: &mut Model, first: usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn water_has_its_color_apart_from_its_waves() {
+        let value = |v: [f32; 4]| -> Vec<(u32, u32)> { [(0x2C0, 1 << 31)].into_iter().chain((0..).zip(v).map(|(k, v)| (0x2C1 + k, v.to_bits()))).collect() };
+        let sets = coordinate_sets(&[vec![(0x40, 2)], value([0.0, 1.0, 0.0, 1.0])].concat());
+        assert_eq!(sets, Some([1, 0, 1]));
+        assert_eq!(coordinate_sets(&value([0.0, 2.0, 1.0, 0.0])), Some([0, 1, 2]));
+        // A reflection, and none at all
+        assert_eq!(coordinate_sets(&value([0.0, 0.0, 4.0, 0.0])), None);
+        assert_eq!(coordinate_sets(&value([0.0; 4])[..3]), None);
+        assert!(has_waves_apart([1, 0, 1], "f9_water02") && !has_waves_apart([0, 1, 2], "f9_water02") && !has_waves_apart([1, 0, 1], "f9_rock01"));
+        // The color comes from the first picture, and the waves are its mean in all places.
+        let image = |name: &str, p: [[u8; 4]; 2]| Texture { name: name.into(), width: 2, height: 1, rgba: p.concat(), ..Default::default() };
+        let mut paint = Paint { exact: true, sets, ..Default::default() };
+        for (unit, name) in paint.units.iter_mut().zip(["color", "waves"]) {
+            (unit.texture, unit.mapped) = (name.into(), true);
+        }
+        // Stage 0: the first picture times the second one
+        paint.command(0xC0, 0x000F_0043);
+        paint.command(0xC2, 1);
+        let mut get = |n: &str| Some(if n == "color" { image(n, [[200, 0, 0, 255], [0, 200, 0, 255]]) } else { image(n, [[255; 4], [1, 1, 1, 255]]) });
+        let (m, baked, _) = paint.bake(&mut get, Look::default());
+        let p = baked.unwrap().rgba;
+        assert_eq!(m.unit, 0);
+        assert!((95..=105).contains(&p[0]) && (95..=105).contains(&p[5]), "{p:?}");
+    }
 
     #[test]
     fn single_normals_face_the_way_of_the_triangles() {
