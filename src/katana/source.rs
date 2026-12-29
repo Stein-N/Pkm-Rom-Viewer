@@ -226,8 +226,9 @@ impl KatanaSource {
             for file in out.plans.files().to_vec() {
                 let Some(size) = out.plans.size(&t, file) else { continue };
                 let name = data::title(file, size);
+                // The picture has the name that the data have for the piece.
                 out.add(Asset { kind: Kind::Texture, group: "Karten · Draufsicht".into(), name: name.clone(), path: format!("map/{file}") }, Place::TopView(file));
-                out.add(Asset { kind: Kind::World, group: "Kartenstücke".into(), name, path: format!("map/{file}") }, Place::World(vec![(file, [0; 2])]));
+                out.add(Asset { kind: Kind::World, group: "Kartenstücke".into(), name, path: format!("maps/{file}") }, Place::World(vec![(file, [0; 2])]));
             }
             out.seams = data::seams(&data::Pieces::read(&t, &out.plans));
             for group in data::groups(&out.seams, |f| out.plans.size(&t, f)) {
@@ -409,7 +410,7 @@ impl Source for KatanaSource {
         let Place::World(list) = self.place(asset)? else { bail!("Keine Karte") };
         let mut out = self.pieces(list, &self.assets[asset].name)?;
         // The data know the pieces one by one.
-        out.map = (list.len() == 1).then(|| self.assets[asset].path.clone());
+        out.map = <[_; 1]>::try_from(list.as_slice()).ok().map(|[(file, _)]| format!("map/{file}"));
         Ok(out)
     }
     fn load_collision(&self, asset: usize) -> Result<Collision> {

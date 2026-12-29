@@ -1011,7 +1011,7 @@ Zeilenbreite und darüber, dass ihre Werte auf vorhandene Einträge zeigen.
 - `goods`: die Bausätze. `quests`: Wünsche der Bewohner (`request`) und Herausforderungen (`challenge`).
 - `shops`: Listen von Angeboten. Wer sie hat und womit man zahlt, steht nicht dabei. Dass die Zahl ein Preis ist, schließen wir aus den runden Beträgen.
 - `value` bei Items ist ein Rohwert.
-- Karten: `width`, `depth` und `height` in Blöcken. `points` sind nummerierte Stellen, auf die Skripte zeigen, `people` alle, die ein Skript an eine
+- Karten: Alle Angaben sind Meter, also Blöcke, von der nordwestlichen unteren Ecke des Stücks aus. `bounds` ist die Ausdehnung. `points` sind nummerierte Stellen, auf die Skripte zeigen, `people` alle, die ein Skript an eine
   davon stellt oder dort sucht. `place_numbers` nennt die Nummern, unter denen Skripte das Stück kennen. `connections` sind Stücke, deren
   Rand sich mit mindestens 55 % gleichen Blöcken fortsetzt. `objects` und `blocks` nennen das Item oder die japanische Bezeichnung im Spiel (`inner_name`).
 - Texte: `{ITEM:2340}`, `{CHARACTER:44}` und Ähnliches meinen einen festen Eintrag, er steht auch unter `mentions`. `{ITEM:lnum1}` setzt das Spiel ein.
