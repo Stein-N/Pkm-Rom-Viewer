@@ -347,7 +347,7 @@ impl GfModel<'_> {
         let mut uvs = Vec::new();
         for _ in 0..head.meshes {
             let end = r.section("mesh")?;
-            mesh(&mut r, n, &mut out, &mut uvs)?;
+            mesh(&mut r, n, &mut out, &mut uvs, &|m| paints.get(m).and_then(|p: &(Paint, Option<Share>)| p.0.sets).unwrap_or([0, 1, 2]))?;
             r.at = end;
         }
         split(&mut out, &layers, &mut colored, uvs);
@@ -393,7 +393,16 @@ impl GfModel<'_> {
         r.at += 28;
         let shader = shaders.iter().find(|s| s.name == shader).with_context(|| format!("shader {shader} missing"))?;
         shader.commands.iter().for_each(|&(reg, v)| out.command(reg, v));
-        commands(r.bytes(length)?)?.into_iter().for_each(|(reg, v)| out.command(reg, v));
+        let own = commands(r.bytes(length)?)?;
+        // The first value of the program for vertices tells the coordinates of each unit, the
+        // first unit last. Other numbers stand for reflections. The sea of Ultra Sun and Ultra
+        // Moon needs them, as its color depends on how deep it is. Others look right without.
+        let by_depth = out.units.iter().any(|u| u.texture.starts_with("com_sea_momiji"));
+        if by_depth && let Some(i) = own.iter().position(|c| *c == (0x2C0, 1 << 31)) && let Some([_, z, y, x]) = own.get(i + 1..i + 5) {
+            let sets = [x, y, z].map(|c| f32::from_bits(c.1) as usize);
+            out.sets = sets.iter().all(|s| *s < 3).then_some(sets);
+        }
+        own.into_iter().for_each(|(reg, v)| out.command(reg, v));
         for (stage, n) in assigned.iter().enumerate() {
             let color = match n {
                 0..=5 => colors[*n as usize],
@@ -619,7 +628,7 @@ struct Head {
 }
 
 /// A mesh with a part for each material
-fn mesh(r: &mut Reader, bones: usize, out: &mut Model, uvs: &mut Vec<Coordinates>) -> Result<()> {
+fn mesh(r: &mut Reader, bones: usize, out: &mut Model, uvs: &mut Vec<Coordinates>, sets: &dyn Fn(usize) -> [usize; 3]) -> Result<()> {
     /// Factors for signed and unsigned bytes, words and floats
     const SCALES: [f32; 4] = [1.0 / 127.0, 1.0 / 255.0, 1.0 / 32767.0, 1.0];
     r.at += 4;
@@ -663,14 +672,15 @@ fn mesh(r: &mut Reader, bones: usize, out: &mut Model, uvs: &mut Vec<Coordinates
         let wide = draw.iter().find(|c| c.0 == 0x227).is_some_and(|c| c.1 >> 31 != 0);
         let raw: Vec<u32> = (0..p.count).map(|k| Ok(if wide { indices.u16_at(2 * k)? as u32 } else { indices.u8_at(k)? as u32 })).collect::<Result<_>>()?;
         let material = out.materials.iter().position(|m| m.name == p.material).unwrap_or(0);
-        let unit = out.materials[material].unit as u64;
+        let sets = sets(material);
+        let unit = sets[out.materials[material].unit] as u64;
         let skin = if bones == 0 { Skin::Fixed } else { Skin::Smooth(bones) };
         let first = out.vertices.len();
         layout.add(vertices, &raw, 0, &p.table, skin, (&name, material, unit), out)?;
         if layout.has_one_normal() {
             face_forward(out, first);
         }
-        uvs.extend(layout.coordinates(vertices, &raw)?);
+        uvs.extend(layout.coordinates(vertices, &raw)?.into_iter().map(|c| sets.map(|s| c[s])));
     }
     Ok(())
 }

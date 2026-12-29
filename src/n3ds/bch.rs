@@ -542,6 +542,8 @@ pub struct Paint {
     /// Takes the test of the opacity and layers that darken what lies behind as the
     /// hardware does. The older games look right without.
     pub exact: bool,
+    /// Which coordinates of the vertices each unit takes, where the material says so
+    pub sets: Option<[usize; 3]>,
 }
 
 impl Paint {
@@ -584,7 +586,7 @@ impl Paint {
         let placements = std::array::from_fn(|i| self.units[i].placement.clone());
         let mut m = Material { name: self.name, cull: self.cull, placements, ..Default::default() };
         self.combiner.around = around;
-        let combiner = self.combiner;
+        let combiner = self.combiner.clone();
         // Source and destination color factors other than one and zero.
         let blends = self.operation >> 8 & 1 != 0 && (self.blend >> 16 & 0xFF) != 0x01;
         m.alpha = match (blends, self.test & 1 != 0) {
@@ -605,6 +607,18 @@ impl Paint {
         } else {
             main
         };
+        // What has other coordinates than the main picture has no fixed place in it. Its mean
+        // stands for it.
+        if let (Some(i), Some(sets)) = (main, self.sets) {
+            for o in 0..3 {
+                if sets[o] != sets[i] && images[o].as_ref().is_some_and(|t| t.name.starts_with("com_seabase")) {
+                    around[o] = images[o].take().map(|t| combiner::mean(&t));
+                }
+            }
+            self.combiner.around = around;
+        }
+        let combiner = self.combiner;
+        let has = [0, 1, 2].map(|i| images[i].is_some());
         if let Some(i) = main.filter(|_| self.exact) {
             (m.unit, m.wrap) = (i, self.units[i].wrap);
             let unit = |i: usize| images[i].as_ref().map(|image| Unit { image, wrap: self.units[i].wrap, uv: uvs[i] });
