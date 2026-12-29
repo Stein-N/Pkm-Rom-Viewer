@@ -1,6 +1,6 @@
 //! Pokémon, moves, items, trainers and the like. All tables have named fields.
 
-use super::super::value::Value as Object;
+use super::super::value::{Value as Object, numbers};
 use super::texts::Texts;
 use super::{Game, id_of};
 use crate::cast::readable;
@@ -182,14 +182,6 @@ pub fn items(game: &Game, texts: &Texts, machines: &BTreeMap<i64, (i64, i64)>, o
 /// Lists of a table by the number of the Pokémon, which is also the one of a form
 fn by_id<'a>(table: &'a Object, list: &str, key: &str) -> HashMap<i64, &'a Object> {
     table.get(list).list().iter().map(|e| (e.get(key).int(), e)).collect()
-}
-
-fn numbers(v: &Object) -> Vec<i64> {
-    match v {
-        Object::Ints(l) => l.iter().map(|n| i64::from(*n)).collect(),
-        Object::List(l) => l.iter().map(Object::int).collect(),
-        _ => Vec::new(),
-    }
 }
 
 /// Moves of the tutors by their bit: Frenzy Plant, Blast Burn, Hydro Cannon and

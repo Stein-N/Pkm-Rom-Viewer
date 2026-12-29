@@ -177,6 +177,15 @@ pub enum Value {
 
 static NOTHING: Value = Value::List(Vec::new());
 
+/// A list of whole numbers, however it is stored
+pub fn numbers(v: &Value) -> Vec<i64> {
+    match v {
+        Value::Ints(l) => l.iter().map(|n| i64::from(*n)).collect(),
+        Value::List(l) => l.iter().map(Value::int).collect(),
+        _ => Vec::new(),
+    }
+}
+
 /// Missing fields read as zero or empty, as they would by default in Unity.
 impl Value {
     pub fn has(&self, name: &str) -> bool {

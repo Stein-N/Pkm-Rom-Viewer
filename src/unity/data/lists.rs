@@ -1,7 +1,7 @@
 //! Wild Pokémon, shops, gifts, rewards and what one digs up in the Grand
 //! Underground.
 
-use super::super::value::Value as Object;
+use super::super::value::{Value as Object, numbers};
 use super::maps::Zones;
 use super::tables::EDITIONS;
 use super::texts::Texts;
@@ -17,14 +17,6 @@ const WATER: [u32; 5] = [60, 30, 5, 4, 1];
 const FISHING: [u32; 5] = [40, 40, 15, 4, 1];
 /// Zones without a number
 const NOWHERE: i64 = u32::MAX as i64;
-
-fn numbers(v: &Object) -> Vec<i64> {
-    match v {
-        Object::Ints(l) => l.iter().map(|n| i64::from(*n)).collect(),
-        Object::List(l) => l.iter().map(Object::int).collect(),
-        _ => Vec::new(),
-    }
-}
 
 /// Pokémon with its lowest and highest level
 type Wild = (i64, i64, i64);
