@@ -167,7 +167,7 @@ impl GfpakSource {
         let bounds = &data.get(path).context("no such map")?.value["bounds"];
         let area = self.areas.iter().find(|a| a.map().as_deref() == Some(path)).context("no such area")?;
         let world = world::load(&self.files, area, &|_| None, &|p| self.model(p, None))?;
-        let mut picture = topview::of_world(&world, bounds)?;
+        let mut picture = topview::of_world(&world, bounds);
         picture.name = path.trim_start_matches("map/").to_owned();
         Ok(picture)
     }

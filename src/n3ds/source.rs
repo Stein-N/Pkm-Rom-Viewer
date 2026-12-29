@@ -747,7 +747,7 @@ impl Source for N3dsSource {
                 let i = self.islands.as_ref().context("maps")?;
                 let (lo, hi) = alola_world::extent(&self.rom, i, world).context("size of the map")?;
                 let bounds = serde_json::json!({"min": lo.to_array(), "max": hi.to_array()});
-                let mut picture = topview::of_world(&alola_world::load(&self.rom, &self.stock, i, world)?, &bounds)?;
+                let mut picture = topview::of_world(&alola_world::load(&self.rom, &self.stock, i, world)?, &bounds);
                 picture.name = self.assets[asset].path.trim_start_matches("map/").to_owned();
                 Ok(vec![picture])
             }

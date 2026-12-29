@@ -17,6 +17,7 @@ use crate::world::{Collision, World};
 use crate::once::once;
 use anyhow::{Context, Result};
 use rayon::prelude::*;
+use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
@@ -98,8 +99,6 @@ pub struct SwitchSource {
 /// Groups of maps seen from above and of rooms
 const TOP_VIEWS: &str = "Karten · Draufsicht";
 const ROOMS: &str = "Innenräume";
-/// Width of a picture of a map in pixels, at most
-const PICTURE: f32 = 2048.0;
 
 impl SwitchSource {
     /// Accepts the game directory, its `romfs` or the `arc` directory itself.
@@ -245,16 +244,12 @@ impl SwitchSource {
     /// A map from above, as large as its record says
     fn picture(&self, map: &str) -> Result<Texture> {
         let data = self.data().context("no data")?;
-        let bounds = &data.get(&format!("map/{map}")).context("no such map")?.value["bounds"];
-        let side = |end: &str, k: usize| bounds[end][k].as_f64().map(|v| v as f32).context("size of the map");
-        let (corner, end) = ([side("min", 0)?, side("min", 2)?], [side("max", 0)?, side("max", 2)?]);
-        let size = [end[0] - corner[0], end[1] - corner[1]].map(|v| v.max(1.0));
-        let scale = (PICTURE / size[0].max(size[1])).min(64.0);
-        let view = topview::View { corner, size, scale, open: true };
+        // Places for battles have no record.
+        let bounds = data.get(&format!("map/{map}")).map_or(&Value::Null, |m| &m.value["bounds"]);
         let mut picture = match data::places::WORLDS.iter().position(|w| w.0 == map) {
-            Some(i) => topview::terrain(&world::REGIONS[i].ground(&self.fs)?, view, 0.5),
-            None if !self.areas.is_empty() => topview::draw(&self.area(map)?.load(&self.fs)?, view),
-            None => topview::draw(&world::load_room(&self.fs, self.rooms.get(map).context("no such room")?)?, view),
+            Some(i) => topview::terrain(&world::REGIONS[i].ground(&self.fs)?, topview::of_bounds(bounds).context("size of the map")?, 0.5),
+            None if !self.areas.is_empty() => topview::of_world(&self.area(map)?.load(&self.fs)?, bounds),
+            None => topview::of_world(&world::load_room(&self.fs, self.rooms.get(map).context("no such room")?)?, bounds),
         };
         picture.name = map.to_owned();
         Ok(picture)
