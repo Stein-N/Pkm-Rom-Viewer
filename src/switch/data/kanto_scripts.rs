@@ -597,10 +597,10 @@ impl<'a> Reader<'a> {
     }
 }
 
-/// The developers left some places in which they tried things out.
 /// What a script gets if it asks for the edition
 const VERSIONS: [(&str, &str); 2] = [("42", "pikachu"), ("43", "eevee")];
 
+/// The developers left some places in which they tried things out.
 fn is_test(map: &str) -> bool {
     ["map/outdoor", "map/indoor"].contains(&map) || map.starts_with("map/test_")
 }
