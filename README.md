@@ -14,7 +14,7 @@ Sounds aus eigenen Spiel-Dumps. Es läuft kein Browser und kein Webserver mit.
 | Switch | entpackter Spielordner mit `romfs/arc/data.trpfd` | Trinity-Modelle, BNTX-Texturen, Skelett- und Materialanimationen, Wwise-Sound |
 | Switch (Let's Go, Schwert/Schild) | entpackter Spielordner mit `romfs/bin/archive` | GFBMDL-Modelle, GFBANM-Animationen, BNTX-Texturen, Menübilder, Wwise-Sound |
 | Switch (Legenden: Arceus, Legenden: Z-A) | entpackter Spielordner mit `romfs` | Trinity-Modelle, Figuren aus Einzelteilen, Animationen, Texturen, Menübilder, Wwise-Sound |
-| Switch (Strahlender Diamant) | entpackter Spielordner mit `romfs/Data` | Unity-Modelle mit Animationen, Texturen, Menübilder, Wwise-Sound |
+| Switch (Strahlender Diamant) | entpackter Spielordner mit `romfs/Data` | Unity-Modelle mit Animationen, Texturen, Menübilder, Wwise-Sound, Weltansicht und Spieldaten |
 | Switch 2 (Pokopia) | entpackter Spielordner mit `base/romfs/motor_asset_re` | G1M-Modelle mit Skelett, G2A-Animationen, G1T-Texturen, Menübilder, KTSR-Sound |
 
 Andere NDS- und 3DS-Spiele mit denselben Formaten öffnen sich ebenfalls. Dort sortiert
@@ -346,7 +346,7 @@ Innenräume sind eigene Karten in derselben Liste. Bei Karmesin/Purpur zeigt er 
 offenen Welten Paldea, Kitakami und Blaubeer-Terrarium und unter „Innenräume“ rund 90 Räume und
 Höhlen. Von Legenden: Z-A zeigt er Illumina City mit 116 weiteren Gebieten und Räumen, von
 Legenden: Arceus Jubeldorf, die fünf Gebiete der Hisui-Region und die Räume. Schwert und Schild haben
-43 Gebiete im Freien, 147 Räume und 56 Kampfplätze, Let's Go Pikachu und Evoli 24 Gebiete und Höhlen und 120 Räume. Ein Klick auf einen Ort fliegt dorthin. Getestet mit
+43 Gebiete im Freien, 147 Räume und 56 Kampfplätze, Let's Go Pikachu und Evoli 24 Gebiete und Höhlen und 120 Räume. Strahlender Diamant zeigt Sinnoh als Ganzes, das Großmoor, 247 Räume und Höhlen und 114 Räume des Untergrunds. Ein Klick auf einen Ort fliegt dorthin. Getestet mit
 allen acht deutschen DS-Spielen außer Schwarz 2, mit Omega Rubin, mit X und mit Karmesin.
 
 Bei den DS-Spielen blendet die zweite Reihe der Leiste oben rechts ein, was auf den Karten ist:
@@ -366,7 +366,7 @@ Rocket-Schloss. Dort gibt es kein Raster mehr, alles steht frei in Metern. Die K
 
 Die Spiele für die Switch haben dieselbe Reihe. Dazu kommen Items, wilde Pokémon mit festem Platz,
 Raid-Kristalle, Flugpunkte und die Kollision: grün, worauf man steht, rot, woran man hängen bleibt.
-Die Kollision liest der Viewer erst, wenn man sie einschaltet.
+Die Kollision liest der Viewer erst, wenn man sie einschaltet. Strahlender Diamant hat wie die DS-Spiele ein Raster, dort färbt „Begehbarkeit“ jedes Feld.
 
 | Aktion | Eingabe |
 | --- | --- |
@@ -415,6 +415,9 @@ Die Kollision liest der Viewer erst, wenn man sie einschaltet.
   Gras verteilt erst das Spiel. Zu sehen sind nur die dunklen Bodenflächen, die Bereiche stehen unter „Wilde Pokémon“.
   Zu sehen ist der Stand am Anfang der Geschichte: Was das Skript für ein neues Spiel ausblendet, etwa heruntergefallene Felsen, fehlt.
   Wo die Editionen sich dabei unterscheiden, gilt Pikachu.
+- Strahlender Diamant: Sinnoh ist aus 14 Gebieten zusammengesetzt, die das Spiel einzeln lädt. Jeder Ort kommt aus dem Gebiet, zu dem er
+  gehört. Was dazwischen fehlt, baut auch das Spiel nicht, etwa das Innere des Kraterbergs. Wasser ist einfarbig, Nebel, Lichtkegel und
+  Schatten an Eingängen fehlen. Der Weg zum Blumenparadies steht immer da, obwohl er im Spiel erst mit einem Ereignis erscheint. Schwarze Flächen am Rand von Räumen gehören zur Kulisse.
 
 ## Export nach Godot
 
@@ -483,7 +486,7 @@ Auswahl der Variante wechselt zwischen zwei Frisuren mit passender Uniform.
 
 ## Reiter „Daten“
 
-Für die Spiele für Game Boy, Game Boy Advance und Nintendo DS sowie für X, Y, Omega Rubin, Alpha Saphir, Sonne, Mond, Ultrasonne, Ultramond, Karmesin, Purpur, Legenden: Z-A, Legenden: Arceus, Schwert, Schild und Let's Go Pikachu und Evoli gibt es
+Für die Spiele für Game Boy, Game Boy Advance und Nintendo DS sowie für X, Y, Omega Rubin, Alpha Saphir, Sonne, Mond, Ultrasonne, Ultramond, Karmesin, Purpur, Legenden: Z-A, Legenden: Arceus, Schwert, Schild, Let's Go Pikachu und Evoli und Strahlender Diamant gibt es
 neben Texturen und Sounds den Reiter „Daten“:
 
 - Links stehen die Tabellen. Die Suche darüber gilt für alle zugleich und findet auch, was auf den
@@ -501,7 +504,7 @@ neben Texturen und Sounds den Reiter „Daten“:
 
 ## Spieldaten im JSON-Format
 
-Aus den Pokémon-Spielen für Game Boy, Game Boy Advance und Nintendo DS sowie aus X, Y, Omega Rubin, Alpha Saphir, Sonne, Mond, Ultrasonne, Ultramond, Karmesin, Purpur, beiden Legenden, Schwert, Schild und Let's Go liest der Viewer auch Werte, Karten, Texte und Skripte. Jeder
+Aus den Pokémon-Spielen für Game Boy, Game Boy Advance und Nintendo DS sowie aus X, Y, Omega Rubin, Alpha Saphir, Sonne, Mond, Ultrasonne, Ultramond, Karmesin, Purpur, beiden Legenden, Schwert, Schild, Let's Go und Strahlender Diamant liest der Viewer auch Werte, Karten, Texte und Skripte. Jeder
 Datensatz ist ein JSON-Objekt mit `id` und `name`. Datensätze verweisen über diese IDs
 aufeinander, zum Beispiel `"move": "move/33"`. Die IDs bleiben gleich, solange sich die ROM nicht
 ändert. Bilder und Sounds nennen ihren Pfad im Viewer (`pokemon/25/front`, `cry/25`,
@@ -937,6 +940,41 @@ Woher die Daten kommen:
   das Preisgeld in Pokédollar und Musik, die nur zu bestimmten Zeiten der Geschichte läuft. Vom GO Park liegen nur Karten, Texte und
   Skripte im Spiel, keine Tabelle der übertragbaren Pokémon.
 
+**Zusätzlich in Strahlender Diamant**
+
+Alles liegt in Unity-Bundles unter `romfs/Data/StreamingAssets/AssetAssistant`. Sie beschreiben ihre Felder selbst, der Viewer findet
+Tabellen über ihren Namen.
+
+| Daten | Ort im Spiel |
+| --- | --- |
+| Pokémon, Attacken, Entwicklungen, Items | `Pml/personal_masterdatas` |
+| Trainer, Kampfturm, Läden | `Dpr/masterdatas` (`TrainerTable`, `TowerTrainerTable`, `ShopTable`, …) |
+| Wilde Pokémon, für beide Editionen | `Dpr/scriptableobjects/gamesettings` (`FieldEncountTable_d`, `…_p`) |
+| Untergrund: Räume, Pokémon, Statuen | `UnderGround/data`, `UnderGround/masterdata`, `Dpr/statueeffectdata`, `LightStone/…`, `UgFather/…` |
+| Karten: Felder, Personen, Schilder, Übergänge | `Dpr/scriptableobjects/gamesettings` (`MapInfo`, Raster) und `Dpr/masterdatas` (`PlaceData_…`, `StopData_…`, `MapWarp_…`), Türen der Häuser in den Modellen unter `Environments` |
+| Skripte | `Dpr/ev_script`: Listen aus Befehlsnummer und Argumenten je Sprungmarke, keine übersetzte Datei |
+| Texte, alle Sprachen | `Message/…` |
+| Namen der Befehle, Flags und Variablen, Typentabelle | `romfs/Data/Managed/Metadata/global-metadata.dat` |
+
+- Das Spiel enthält die Werte beider Editionen. Was sich unterscheidet, trägt `edition` (`brilliant_diamond`, `shining_pearl`), Texte
+  des Pokédex stehen in `texts_by_edition`. Bei Geschenken und Kämpfen folgt die Edition aus den Skripten.
+- Karten: Ein Feld ist ein Meter, sonst gilt alles wie bei den DS-Spielen. `matrix` ist das Raster, in dem die Karte liegt: 0 ist
+  Sinnoh, 1 das Großmoor, danach folgt je Raum eines. Türen tragen `"kind": "door"` und ihren Namen, `closed` heißt, dass sie zu Beginn versperrt ist.
+  `berry_soil` sind Beete für Beeren, `traders` Händler im Untergrund, `pokemon_spots` und `people_spots` die Stellen, an denen dort Pokémon und Personen erscheinen.
+  `music_event` steht statt `music`, wenn zum Namen des Stücks keine Aufnahme gehört.
+- Wilde Pokémon: `swarm`, `poke_radar` und `game_in_second_slot` heißen wie bei den DS-Spielen. Letztere stehen noch in den Tabellen, das Spiel
+  hat aber keinen zweiten Schacht. Räume des Untergrunds haben `method: underground`: `levels` nennt die Level je Zahl der Orden, `story_step` die Stufe
+  der Geschichte, ab der ein Pokémon vorkommt. Was die Stufen bedeuten, steht nicht in den Tabellen.
+- Tabelle `goods`: Waren des Untergrunds und Sammelstücke, die keine Items sind. Statuen nennen Pokémon, Größe in Feldern, Seltenheit und die Punkte, um die
+  sie Typen häufiger machen, dazu Sockel, Sphären, Schätze, Sticker und Kleidung.
+- Trainer des Kampfturms heißen `trainer/tower.<Nr>`. Sie haben statt `party` eine Liste `teams`.
+- Läden mit `"currency": "goods"` tauschen, etwa im Untergrund und im Ramanas-Park: `pays_with` nennt, womit man zahlt. `money_rate` bei Trainern ist der Rohwert für das Preisgeld.
+- Skripte: `script/<Datei>.<Marke>`. Befehle, Flags und Variablen tragen den Namen, den das Programm ihnen gibt. 88 Befehle haben im Spiel die
+  Nummer −1 und bleiben ohne Namen.
+- Nicht enthalten: geschenkte Pokémon, deren Art nur im Programm steht (wiederbelebte Fossilien und drei in Herzhofen), welcher Gegner im Kampfturm
+  in welcher Runde kommt, Sticker auf den Bällen der Trainer, Wettbewerbe, Sendungen im Fernsehen als eigene Tabelle, Grabungsfunde nach Wahrscheinlichkeit und
+  besondere Tage im Kalender. 18 Läden haben keinen Ort: das Sortiment, das alle Märkte teilen, der Untergrund, der Ramanas-Park und sechs, die kein Skript nennt.
+
 ## Bekannte Grenzen
 
 - Switch-Materialien sind angenähert. Spezialeffekte wie Feuer, Wasser und
@@ -993,7 +1031,8 @@ git push origin 0.6.0
 - `src/lua`: liest übersetzte Lua-Skripte und macht daraus lesbare Schritte
 - `src/pawn.rs`: dasselbe für die Pawn-Skripte aus Schwert, Schild, Let's Go und der 3DS-Spiele
 - `src/gfpak`: Let's Go und Schwert/Schild mit GFPAK-Archiven, Modellen und Animationen
-- `src/unity`: Strahlender Diamant mit Asset-Bundles, Modellen, Animationen und Bildern
+- `src/unity`: Strahlender Diamant mit Asset-Bundles, Modellen, Animationen und Bildern, `world.rs` setzt die Karten zusammen
+- `src/unity/data`: Spieldaten von Strahlender Diamant, `src/unity/metadata.rs` liest die Namen aus dem Programm
 - `src/katana`: Pokopia mit Archiv, Objektdatenbanken, Texttabellen, G1M, G1T, Animationen und Sounds
 - `src/gamedata.rs`: Spieldaten aller Spiele in einer gemeinsamen Form
 - `src/games.rs`: erkennt Spiele an ihren Kopfdaten, für die Startseite
