@@ -9,6 +9,7 @@ use super::people::{self, Person};
 use super::{bntx, data, events, flat, lumiose, model, sarc, world, wwise};
 use crate::audio::Sound;
 use crate::cast::{Cast, readable};
+use crate::folders;
 use crate::gamedata::Dataset;
 use crate::library::{Asset, Kind, LoadedModel, Source};
 use crate::scene::*;
@@ -120,7 +121,7 @@ impl SwitchSource {
         let romfs = arc.parent().unwrap_or(&arc);
         let audio = wwise::Banks::open(&romfs.join("audio/wwise/bin/Switch"));
 
-        let solved = fs.solve_paths();
+        let solved = fs.paths(folders::cache().as_deref());
         let mut models: HashSet<String> = HashSet::new();
         let mut textures: Vec<String> = Vec::new();
         let mut motions: HashMap<String, Vec<String>> = HashMap::new();
