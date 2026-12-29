@@ -280,6 +280,15 @@ fn cell_of(at: Vec3, size: f32) -> (i32, i32) {
     ((at.x / size).floor() as i32, (at.z / size).floor() as i32)
 }
 
+/// Draws water after the ground below it, whose upper layers would cover it. In Ultra Sun
+/// and Ultra Moon the sea comes first in the files of some areas.
+fn water_last(w: &mut World) {
+    let water: Vec<bool> = w.materials.iter().map(|m| m.alpha == Alpha::Blend && m.texture.is_some_and(|t| w.textures[t].name.starts_with("com_sea") && !w.textures[t].name.starts_with("com_seasand"))).collect();
+    if w.textures.iter().any(|t| t.name.starts_with("com_sea_")) {
+        w.cells.iter_mut().for_each(|c| c.batches.sort_by_key(|b| (b.layer, water[b.material])));
+    }
+}
+
 fn motions(parts: &Parts, model: &Model) -> Vec<Motion> {
     let clips = parts.motions.iter().filter_map(|m| gfmotion::parse(m.1).ok()).filter(|c| !c.uv.is_empty());
     let mut out: Vec<Motion> = Vec::new();
@@ -353,6 +362,7 @@ pub fn load(rom: &Rom, stock: &Stock, islands: &Islands, world: usize) -> Result
     let mut b = Builder::default();
     sorted.into_values().for_each(|c| b.cell(c));
     let mut out = b.finish();
+    water_last(&mut out);
     out.map = Some(islands.map(world));
     for z in islands.zones.iter().filter(|z| z.world == world) {
         if let Some(name) = islands.places.get(z.name).filter(|n| readable(n) && !out.places.iter().any(|p| p.name == **n)) {
@@ -514,6 +524,7 @@ fn below(shape: &[Vec3], limit: f32, sign: f32) -> Vec<Vec3> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::world::{Batch, Cell};
 
     #[test]
     fn walls_end_above_the_ground() {
@@ -553,6 +564,20 @@ mod tests {
         let height = |p: &Piece, x: std::ops::Range<f32>| p.model.indices.iter().map(|i| p.model.vertices[*i as usize].pos).filter(|p| x.contains(&p[0])).map(|p| p[1] as i32).collect::<BTreeSet<i32>>();
         assert_eq!((height(&a, 0.0..19.0), height(&a, 21.0..31.0), height(&b, 0.0..19.0), height(&b, 21.0..31.0)), ([1].into(), [-29].into(), [-28].into(), [2].into()));
         assert!(a.model.indices.iter().all(|i| { let v = &a.model.vertices[*i as usize]; (v.uv[0] - v.pos[0]).abs() < 1e-3 }));
+    }
+
+    #[test]
+    fn water_is_drawn_after_the_ground() {
+        let texture = |name: &str| crate::scene::Texture { name: name.into(), ..Default::default() };
+        let material = |t: usize| crate::scene::Material { texture: Some(t), alpha: Alpha::Blend, ..Default::default() };
+        let batch = |material: usize| Batch { layer: Layer::Ground, material, indices: 0..0 };
+        let sorted = |sea: &str| {
+            let cell = Cell { batches: vec![batch(0), batch(1)], ..Default::default() };
+            let mut w = World { textures: vec![texture(sea), texture("com_seasand02")], materials: vec![material(0), material(1)], cells: vec![cell], ..Default::default() };
+            water_last(&mut w);
+            w.cells[0].batches.iter().map(|b| b.material).collect::<Vec<_>>()
+        };
+        assert_eq!((sorted("com_sea_9"), sorted("com_seabase")), (vec![1, 0], vec![0, 1]));
     }
 
     #[test]
