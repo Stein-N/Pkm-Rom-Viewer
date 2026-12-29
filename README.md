@@ -415,7 +415,7 @@ Die Kollision liest der Viewer erst, wenn man sie einschaltet. Strahlender Diama
   Gras verteilt erst das Spiel. Zu sehen sind nur die dunklen Bodenflächen, die Bereiche stehen unter „Wilde Pokémon“.
   Zu sehen ist der Stand am Anfang der Geschichte: Was das Skript für ein neues Spiel ausblendet, etwa heruntergefallene Felsen, fehlt.
   Wo die Editionen sich dabei unterscheiden, gilt Pikachu.
-- Strahlender Diamant: Sinnoh ist aus 14 Gebieten zusammengesetzt, die das Spiel einzeln lädt. Jeder Ort kommt aus dem Gebiet, zu dem er
+- Strahlender Diamant: Sinnoh ist aus 13 Gebieten zusammengesetzt, die das Spiel einzeln lädt. Jeder Ort kommt aus dem Gebiet, zu dem er
   gehört. Was dazwischen fehlt, baut auch das Spiel nicht, etwa das Innere des Kraterbergs. Wasser ist einfarbig, Nebel, Lichtkegel und
   Schatten an Eingängen fehlen. Der Weg zum Blumenparadies steht immer da, obwohl er im Spiel erst mit einem Ereignis erscheint. Schwarze Flächen am Rand von Räumen gehören zur Kulisse.
 
