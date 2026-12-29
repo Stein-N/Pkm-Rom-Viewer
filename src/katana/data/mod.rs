@@ -10,6 +10,7 @@ use crate::library::{Asset, Kind};
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
+pub use tables::Liquid;
 use tables::{Game, character, item, part, recipe, resident, visitor};
 use texts::{List, Texts};
 
@@ -72,19 +73,55 @@ impl<'a> Files<'a> {
     }
 }
 
+/// Tables and texts, which the world views need as well
+pub struct Basics {
+    texts: Texts,
+    game: Game,
+}
+
+impl Basics {
+    pub fn read(tables: &Arc<Tables>) -> Self {
+        let texts = Texts::read(tables.clone());
+        let game = Game::read(tables, &texts);
+        Self { texts, game }
+    }
+
+    /// Internal name of the model of an object, "" without one
+    pub fn model(&self, object: usize) -> &str {
+        self.game.objects.model(object)
+    }
+
+    /// Japanese label of a block
+    pub fn block(&self, block: usize) -> &str {
+        self.game.objects.blocks.get(block).map_or("", String::as_str)
+    }
+
+    /// What a block is made of if one can swim in it
+    pub fn liquid(&self, block: usize) -> Option<Liquid> {
+        self.game.liquid(block)
+    }
+
+    /// Pictures of the items that place blocks, by block
+    pub fn cubes<'a>(&self, assets: &'a [Asset]) -> HashMap<usize, &'a str> {
+        let files = Files::read(assets, |n| n);
+        let start = picture_start(&self.game, &files);
+        let picture = |item: usize| self.game.items.short(item, item::PICTURE).checked_sub(start).and_then(|n| files.items.get(&n).copied());
+        self.game.item_of_block.iter().filter_map(|(b, i)| Some((*b, picture(*i)?))).collect()
+    }
+}
+
 /// Reads everything. Tables that are missing only cost what they contain.
 /// `species` are the German names by their number, `number` turns the number
 /// of a portrait into one of them.
-pub fn read(tables: &Arc<Tables>, assets: &[Asset], species: &[String], number: impl Fn(usize) -> usize) -> Dataset {
+pub fn read(basics: &Basics, assets: &[Asset], species: &[String], number: impl Fn(usize) -> usize) -> Dataset {
     let mut out = Dataset::default();
-    let texts = Texts::read(tables.clone());
-    let game = Game::read(tables, &texts);
+    let Basics { texts, game } = basics;
     let files = Files::read(assets, number);
-    let people = pokemon(&game, &texts, &files, species, &mut out);
-    lists(&texts, &mut out);
-    items(&game, &texts, &files, &mut out);
-    recipes(&game, &mut out);
-    habitats(&game, &texts, &people, &mut out);
+    let people = pokemon(game, texts, &files, species, &mut out);
+    lists(texts, &mut out);
+    items(game, texts, &files, &mut out);
+    recipes(game, &mut out);
+    habitats(game, texts, &people, &mut out);
     texts.write(&mut out);
     out
 }
@@ -360,7 +397,7 @@ mod tests {
         let assets = [asset(Kind::Texture, "item_0005"), asset(Kind::Texture, "item_0005_m"), asset(Kind::Texture, "item_0006_m"), asset(Kind::Texture, "icon_poke_0106_00"), asset(Kind::Model, "PM00006_X")];
         let mut species = vec![String::new(); 70];
         (species[6], species[66], species[25]) = ("Glurak".into(), "Machollo".into(), "Pikachu".into());
-        let d = read(&tables, &assets, &species, |n| if n == 106 { 6 } else { n });
+        let d = read(&Basics::read(&tables), &assets, &species, |n| if n == 106 { 6 } else { n });
         let get = |id: &str| d.get(id).map(|r| r.value.clone()).unwrap_or_default();
         assert_eq!(get("item/5"), json!({"id": "item/5", "name": "Dose", "number": 5, "description": null, "category": "Möbel", "value": 0, "picture": "item_0005_m", "object": 9, "model": null}));
         assert_eq!((get("item/6")["value"].clone(), get("item/6")["picture"].clone(), d.table("items").len()), (json!(300), json!("item_0006_m"), 2));
@@ -372,7 +409,7 @@ mod tests {
         assert_eq!((get("pokemon/66")["evolutions"].clone(), get("character/10")["pokemon"].clone()), (json!([{"to": "pokemon/6"}]), json!("pokemon/66")));
         assert_eq!((get("text/46/1")["mentions"].clone(), get("text/37/3")["text"].clone(), d.languages.len()), (json!(["item/5"]), json!("Grünes\nGras"), 8));
         assert_eq!(d.languages[0].texts().get("text/10/3").map(String::as_str), Some("grass"));
-        assert!(read(&Arc::new(Tables::open(&dir).unwrap()), &[], &[], |n| n).table("pokemon").is_empty());
+        assert!(read(&Basics::read(&tables), &[], &[], |n| n).table("pokemon").is_empty());
         drop((d, tables));
         let _ = std::fs::remove_dir_all(dir);
     }

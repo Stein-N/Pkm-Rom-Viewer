@@ -174,9 +174,24 @@ pub mod visitor {
     pub const WEATHER: usize = 36;
 }
 
+/// What blocks are made of that one can swim in
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Liquid {
+    Water,
+    Sea,
+    Lava,
+}
+/// Their labels begin so.
+const LIQUIDS: [(&str, Liquid); 3] = [("淡水", Liquid::Water), ("海水", Liquid::Sea), ("溶岩", Liquid::Lava)];
+const LIQUID: usize = 8;
+
 /// All tables that are read
 #[derive(Default)]
 pub struct Game {
+    /// Properties of the blocks
+    blocks: Table,
+    /// Numbers there that stand for a liquid
+    liquids: HashMap<usize, Liquid>,
     pub items: Table,
     pub recipes: Table,
     pub residents: Table,
@@ -190,9 +205,33 @@ pub struct Game {
 }
 
 impl Game {
+    pub fn liquid(&self, block: usize) -> Option<Liquid> {
+        self.liquids.get(&self.blocks.short(block, LIQUID)).copied()
+    }
+
+    /// All blocks with the label of a liquid share a number.
+    fn find_liquids(&mut self, shapes: &Shapes) {
+        let labels = &self.objects.blocks;
+        let of = |t: &Table, start: &str| {
+            let numbers: Vec<usize> = labels.iter().enumerate().filter(|(_, l)| l.starts_with(start)).map(|(b, _)| t.short(b, LIQUID)).collect();
+            let first = numbers.first().copied().filter(|n| *n > 0)?;
+            Some((first, numbers.iter().filter(|n| **n == first).count(), numbers.len()))
+        };
+        let points = |t: &Table| {
+            let list: Vec<_> = LIQUIDS.iter().filter_map(|l| of(t, l.0)).filter(|(_, same, all)| same * 2 > *all).collect();
+            let kinds: HashSet<usize> = list.iter().map(|l| l.0).collect();
+            if t.rows == labels.len() && kinds.len() == LIQUIDS.len() { list.iter().map(|l| l.1).sum() } else { 0 }
+        };
+        if let Some(t) = shapes.find(16, 1, points) {
+            self.liquids = LIQUIDS.iter().filter_map(|l| Some((of(&t, l.0)?.0, l.1))).collect();
+            self.blocks = t;
+        }
+    }
+
     pub fn read(tables: &Tables, texts: &Texts) -> Self {
         let shapes = Shapes::read(tables);
         let mut out = Self { objects: Objects::read(&shapes), ..Self::default() };
+        out.find_liquids(&shapes);
         let named = |list: List| -> HashSet<usize> { (0..texts.rows(list)).filter(|r| texts.id_of(list, *r).is_some()).collect() };
         let (items, categories, residents, characters, habitats, dex) =
             (named(List::Items), named(List::Categories), named(List::Residents), named(List::Characters), named(List::Habitats), named(List::DexTexts));

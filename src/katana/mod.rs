@@ -10,9 +10,11 @@ pub mod ka1a;
 pub mod ktsr;
 pub mod motions;
 pub mod objects;
+pub mod plans;
 pub mod sounds;
 pub mod source;
 pub mod tables;
+pub mod world;
 
 /// Names only exist as these numbers, for files as well as for objects.
 pub fn hash(name: &str) -> u32 {

@@ -227,7 +227,7 @@ impl Texts {
         if row < sheet.rows { mentions(sheet.get(row, 0)).pop_first() } else { None }
     }
 
-    pub fn write(self, out: &mut Dataset) {
+    pub fn write(&self, out: &mut Dataset) {
         for b in &self.blocks {
             each(b, |id, raw| {
                 let text = readable(raw);

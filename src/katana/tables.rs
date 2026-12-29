@@ -56,13 +56,14 @@ impl Tables {
             }
             let length = d.u32_at(12 + 4 * k)? as usize;
             let block = d.sub(at, length)?;
+            let most = size.saturating_sub(out.len() as u64);
+            let inner = block.u32_at(0).ok().and_then(|n| block.get(4..4 + n as usize)).unwrap_or(&[]);
+            let mut plain = Vec::new();
             // Blocks that did not get smaller are stored as they are.
-            match block.u32_at(0).ok().map(|n| n as usize).filter(|n| n + 4 <= length) {
-                Some(n) => {
-                    let most = size.saturating_sub(out.len() as u64);
-                    flate2::read::ZlibDecoder::new(&block[4..4 + n]).take(most).read_to_end(&mut out)?;
-                }
-                None => out.extend(block),
+            match flate2::read::ZlibDecoder::new(inner).take(most).read_to_end(&mut plain) {
+                Ok(n) if n > 0 => out.extend(plain),
+                _ if length as u64 <= most => out.extend(block),
+                e => _ = e?,
             }
             at = (at + length).next_multiple_of(128);
         }

@@ -994,6 +994,19 @@ fn main() -> Result<()> {
             }).collect();
             found.iter().for_each(|f| println!("{f}"));
         }
+        // props <game> <part of world names>: placed models with their corners, how often they are
+        // there and where the first one is; the same model only once
+        "props" => {
+            let lib = library::open(Path::new(arg(1)?))?;
+            let mut seen = std::collections::HashSet::new();
+            for i in (0..lib.assets().len()).filter(|i| { let a = &lib.assets()[*i]; a.kind == Kind::World && (a.name.contains(&args[2]) || a.path.ends_with(&args[2])) }) {
+                for p in lib.load_world(i, 0)?.props.iter().filter(|p| seen.insert(p.name.clone())) {
+                    let Some(l) = p.levels.first() else { continue };
+                    let (lo, hi) = l.vertices.iter().map(|v| glam::Vec3::from(v.pos)).fold((glam::Vec3::MAX, glam::Vec3::MIN), |a, p| (a.0.min(p), a.1.max(p)));
+                    println!("{}\tx{}\tfrom {lo:.2}\tto {hi:.2}\tat {:.1} in {}", p.name, p.spots.len(), p.spots[0].transform_point3(glam::Vec3::ZERO), lib.assets()[i].path);
+                }
+            }
+        }
         // worlds <game>: loads every map
         "worlds" => {
             use rayon::prelude::*;
