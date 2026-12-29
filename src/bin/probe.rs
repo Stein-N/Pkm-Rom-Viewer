@@ -1089,6 +1089,23 @@ fn main() -> Result<()> {
         }
         // licenses: the libraries inside of the program with their licenses, for THIRD-PARTY.txt
         "licenses" => print!("{}", licenses()?),
+        // drift <game> <model>: joints that end elsewhere than they began, for each clip
+        "drift" => {
+            let lib = library::open(Path::new(arg(1)?))?;
+            let i = lib.assets().iter().position(|a| a.kind == Kind::Model && (a.name.contains(&args[2]) || a.path.contains(&args[2]))).context("no such model")?;
+            let m = lib.load_model(i, 0)?;
+            for c in &m.clips {
+                let at = |frame: f32| {
+                    let mut p = m.model.rest_pose();
+                    c.clip.apply(&m.model, frame, &mut p);
+                    p.joints
+                };
+                let (a, b) = (at(0.0), at((c.clip.frames() - 1.0).max(0.0)));
+                let moved: Vec<String> = a.iter().zip(&b).enumerate().map(|(j, (a, b))| (j, b.trans - a.trans)).filter(|(_, d)| d.x.hypot(d.z) > 3.0)
+                    .map(|(j, d)| format!("{j} {} {d:.0}", m.model.joint_names.get(j).map_or("", String::as_str))).take(3).collect();
+                if !moved.is_empty() { println!("{}: {}", c.name, moved.join(" | ")); }
+            }
+        }
         // props <game> <part of world names>: placed models with their corners, how often they are
         // there and where the first one is; the same model only once
         "props" => {
