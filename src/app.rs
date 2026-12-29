@@ -2,6 +2,7 @@
 
 use crate::ui::{Output, amount};
 use crate::ui::agents::Agents;
+use crate::ui::licenses::Licenses;
 use crate::ui::browser::Browser;
 use crate::ui::data_view::{self, DataView};
 use crate::ui::download::Download;
@@ -19,8 +20,8 @@ use eframe::egui::containers::menu::{MenuButton, MenuConfig};
 use eframe::egui::{self, Ui};
 use pkm_rom_viewer::audio::Sound;
 use pkm_rom_viewer::batch::{self, Progress, Summary};
-use pkm_rom_viewer::export;
 use pkm_rom_viewer::crash;
+use pkm_rom_viewer::export;
 use pkm_rom_viewer::folders::{self, Folders, Stored};
 use pkm_rom_viewer::gamedata::{self, Dataset};
 use pkm_rom_viewer::games::{self, Info, display_name};
@@ -36,7 +37,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::Instant;
 
 /// `pkm-rom-viewer --mcp [--folder <folder>]` or
-/// `pkm-rom-viewer [game] [--select <name>] [--data <table or record>] [--clip <name>] [--place <name>] [--export <group>] [--download] [--agents] [--folder <folder>] [--screenshot <png>]`
+/// `pkm-rom-viewer [game] [--select <name>] [--data <table or record>] [--clip <name>] [--place <name>] [--export <group>] [--download] [--agents] [--licenses] [--folder <folder>] [--screenshot <png>]`
 #[derive(Default)]
 #[cfg_attr(test, derive(Debug, PartialEq))]
 pub struct Args {
@@ -51,6 +52,8 @@ pub struct Args {
     download: bool,
     /// Shows how to connect AI agents
     agents: bool,
+    /// Shows the licenses
+    licenses: bool,
     /// Used for this start instead of the chosen place
     pub folder: Option<PathBuf>,
     /// Serves AI agents instead of opening a window
@@ -70,6 +73,7 @@ impl Args {
                 "--export" => a.export = it.next(),
                 "--download" => a.download = true,
                 "--agents" => a.agents = true,
+                "--licenses" => a.licenses = true,
                 "--mcp" => a.mcp = true,
                 "--folder" => a.folder = it.next().map(Into::into),
                 "--screenshot" => a.screenshot = it.next().map(Into::into),
@@ -171,6 +175,7 @@ pub struct App {
     keyarts: Keyarts,
     update: Update,
     agents: Agents,
+    licenses: Licenses,
     args: Args,
     frames_idle: u32,
 }
@@ -213,6 +218,7 @@ impl App {
             keyarts: Keyarts::new(),
             update: Update::search(&cc.egui_ctx),
             agents: Agents::default(),
+            licenses: Licenses::default(),
             args,
             frames_idle: 0,
         };
@@ -239,6 +245,9 @@ impl App {
         }
         if app.args.agents {
             app.agents.ask();
+        }
+        if app.args.licenses {
+            app.licenses.ask();
         }
         app
     }
@@ -719,15 +728,6 @@ impl App {
                 ui.close();
             }
             ui.separator();
-            ui.label(theme::muted(format!("Version {}", env!("CARGO_PKG_VERSION"))));
-        });
-    }
-
-    /// Opens a game, or returns to it if it is still open.
-    fn enter(&mut self, ctx: &egui::Context, path: PathBuf) {
-        if self.game.as_ref().is_some_and(|g| g.path == path) {
-            self.at_home = false;
-        } else {
             if ui.button("Lizenzen …").clicked() {
                 self.licenses.ask();
                 ui.close();
@@ -737,6 +737,15 @@ impl App {
                 open_folder(&failures);
                 ui.close();
             }
+            ui.label(theme::muted(format!("Version {}", env!("CARGO_PKG_VERSION"))));
+        });
+    }
+
+    /// Opens a game, or returns to it if it is still open.
+    fn enter(&mut self, ctx: &egui::Context, path: PathBuf) {
+        if self.game.as_ref().is_some_and(|g| g.path == path) {
+            self.at_home = false;
+        } else {
             self.open(ctx, path);
         }
     }
@@ -923,6 +932,7 @@ impl eframe::App for App {
         }
         self.update.window(ui);
         self.agents.window(ui);
+        self.licenses.window(ui);
         self.show_setup(&ctx);
 
         if self.at_home {

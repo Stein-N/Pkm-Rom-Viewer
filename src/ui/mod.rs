@@ -4,6 +4,7 @@ pub mod data_view;
 pub mod download;
 pub mod home;
 pub mod keyart;
+pub mod licenses;
 pub mod map_view;
 pub mod model_view;
 pub mod pictures;

@@ -2,6 +2,10 @@
 name = "pkm-rom-viewer"
 version = "0.6.1"
 edition = "2024"
+license = "MIT"
+description = "Viewer for models, textures, animations, sounds, maps and data of Pokémon games"
+repository = "https://github.com/Stein-N/Pkm-Rom-Viewer"
+publish = false
 default-run = "pkm-rom-viewer"
 
 [dependencies]
