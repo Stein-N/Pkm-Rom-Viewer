@@ -15,7 +15,7 @@ Sounds aus eigenen Spiel-Dumps. Es läuft kein Browser und kein Webserver mit.
 | Switch (Let's Go, Schwert/Schild) | entpackter Spielordner mit `romfs/bin/archive` | GFBMDL-Modelle, GFBANM-Animationen, BNTX-Texturen, Menübilder, Wwise-Sound |
 | Switch (Legenden: Arceus, Legenden: Z-A) | entpackter Spielordner mit `romfs` | Trinity-Modelle, Figuren aus Einzelteilen, Animationen, Texturen, Menübilder, Wwise-Sound |
 | Switch (Strahlender Diamant) | entpackter Spielordner mit `romfs/Data` | Unity-Modelle mit Animationen, Texturen, Menübilder, Wwise-Sound, Weltansicht und Spieldaten |
-| Switch 2 (Pokopia) | entpackter Spielordner mit `base/romfs/motor_asset_re` | G1M-Modelle mit Skelett, G2A-Animationen, G1T-Texturen, Menübilder, KTSR-Sound |
+| Switch 2 (Pokopia) | entpackter Spielordner mit `base/romfs/motor_asset_re` | G1M-Modelle mit Skelett, G2A-Animationen, G1T-Texturen, Menübilder, KTSR-Sound, Kartenstücke als Weltansicht und Spieldaten |
 
 Andere NDS- und 3DS-Spiele mit denselben Formaten öffnen sich ebenfalls. Dort sortiert
 der Viewer nach dem Aufbau der Archive und den Namen im Spiel, das ist gröber.
@@ -238,8 +238,9 @@ Grafik zuordnet.
   weit abgedunkelt, dass ihre Abstufungen sichtbar sind.
 - Karmesin: Items ohne eigenes Bild stehen unter „Items · Nicht im Spiel“. Das
   graue Pokéball-Zeichen ist der Platzhalter des Spiels.
-- Pokopia: Die Bilder der Items haben nur Nummern, die nicht zu den Nummern der
-  Item-Namen passen.
+- Pokopia: Die Bilder der Items haben nur Nummern. Welches Item sie zeigen, steht im
+  Reiter „Daten“ beim Item.
+- Pokopia: „Karten · Draufsicht“ zeigt jedes Kartenstück von oben.
 - „Geglättet“ schaltet zwischen weichen Übergängen und harten Pixeln um.
 - Texturen ohne jede Deckkraft zeigt der Viewer deckend und weist darauf hin.
 
@@ -418,6 +419,12 @@ Die Kollision liest der Viewer erst, wenn man sie einschaltet. Strahlender Diama
 - Strahlender Diamant: Sinnoh ist aus 13 Gebieten zusammengesetzt, die das Spiel einzeln lädt. Jeder Ort kommt aus dem Gebiet, zu dem er
   gehört. Was dazwischen fehlt, baut auch das Spiel nicht, etwa das Innere des Kraterbergs. Wasser ist einfarbig, Nebel, Lichtkegel und
   Schatten an Eingängen fehlen. Der Weg zum Blumenparadies steht immer da, obwohl er im Spiel erst mit einem Ereignis erscheint. Schwarze Flächen am Rand von Räumen gehören zur Kulisse.
+- Pokopia: Das Spiel speichert seine Welt in 792 Kartenstücken aus Blöcken und Gegenständen. Jedes ist eine eigene Karte, ein Block ist ein Meter.
+  Wo die Stücke in der Welt liegen, haben wir nicht gefunden. Bei 19 Paaren und Gruppen setzen sich die Ränder Block für Block fort, sie stehen
+  zusätzlich als „Zusammenhängende Kartenstücke“ in der Liste. Die Flächen der Blöcke kommen aus den Bildern ihrer Items, auf denen jeder Block als
+  Würfel zu sehen ist. Blöcke ohne solches Bild sind grau, das sind vor allem Gestein tief im Boden und unbenannte Blöcke. Wasser und Lava sind einfarbig. Etwa jeder zwanzigste
+  Gegenstand fehlt, weil sein Modell nicht zu finden war. Personen stehen dort, wo ein Skript sie hinstellt oder sucht. Die Kollision umfasst nur
+  die Blöcke, nicht die Gegenstände.
 
 ## Export nach Godot
 
@@ -486,7 +493,7 @@ Auswahl der Variante wechselt zwischen zwei Frisuren mit passender Uniform.
 
 ## Reiter „Daten“
 
-Für die Spiele für Game Boy, Game Boy Advance und Nintendo DS sowie für X, Y, Omega Rubin, Alpha Saphir, Sonne, Mond, Ultrasonne, Ultramond, Karmesin, Purpur, Legenden: Z-A, Legenden: Arceus, Schwert, Schild, Let's Go Pikachu und Evoli und Strahlender Diamant gibt es
+Für die Spiele für Game Boy, Game Boy Advance und Nintendo DS sowie für X, Y, Omega Rubin, Alpha Saphir, Sonne, Mond, Ultrasonne, Ultramond, Karmesin, Purpur, Legenden: Z-A, Legenden: Arceus, Schwert, Schild, Let's Go Pikachu und Evoli, Strahlender Diamant und Pokopia gibt es
 neben Texturen und Sounds den Reiter „Daten“:
 
 - Links stehen die Tabellen. Die Suche darüber gilt für alle zugleich und findet auch, was auf den
@@ -504,7 +511,7 @@ neben Texturen und Sounds den Reiter „Daten“:
 
 ## Spieldaten im JSON-Format
 
-Aus den Pokémon-Spielen für Game Boy, Game Boy Advance und Nintendo DS sowie aus X, Y, Omega Rubin, Alpha Saphir, Sonne, Mond, Ultrasonne, Ultramond, Karmesin, Purpur, beiden Legenden, Schwert, Schild, Let's Go und Strahlender Diamant liest der Viewer auch Werte, Karten, Texte und Skripte. Jeder
+Aus den Pokémon-Spielen für Game Boy, Game Boy Advance und Nintendo DS sowie aus X, Y, Omega Rubin, Alpha Saphir, Sonne, Mond, Ultrasonne, Ultramond, Karmesin, Purpur, beiden Legenden, Schwert, Schild, Let's Go, Strahlender Diamant und Pokopia liest der Viewer auch Werte, Karten, Texte und Skripte. Jeder
 Datensatz ist ein JSON-Objekt mit `id` und `name`. Datensätze verweisen über diese IDs
 aufeinander, zum Beispiel `"move": "move/33"`. Die IDs bleiben gleich, solange sich die ROM nicht
 ändert. Bilder und Sounds nennen ihren Pfad im Viewer (`pokemon/25/front`, `cry/25`,
@@ -976,11 +983,49 @@ Tabellen über ihren Namen.
   in welcher Runde kommt, Sticker auf den Bällen der Trainer, Wettbewerbe, Sendungen im Fernsehen als eigene Tabelle, Grabungsfunde nach Wahrscheinlichkeit und
   besondere Tage im Kalender. 18 Läden haben keinen Ort: das Sortiment, das alle Märkte teilen, der Untergrund, der Ramanas-Park und sechs, die kein Skript nennt.
 
+**Zusätzlich in Pokopia**
+
+Pokopia hat statt Kampfdaten Bewohner mit Vorlieben, Lebensräume, Rezepte und Bausätze. Fast alles liegt in `LD_C0_R.BIN` mit dem Verzeichnis
+`LI_C0_R.IDX`: 12 897 Dateien ohne Namen. Der Viewer findet sie über ihren Inhalt, Texte über bekannte englische Zeilen und Tabellen über ihre
+Zeilenbreite und darüber, dass ihre Werte auf vorhandene Einträge zeigen.
+
+| Daten | Aufbau |
+| --- | --- |
+| Texte | Blöcke aus neun Dateien, eine je Sprache, mit gleicher Zeilenzahl. Eine Zelle nennt den Abstand zu ihrem Text |
+| Items | Zeilen zu 56 Byte: Name, Kategorie, Bild, Wert und was das Item setzt (Block oder Gegenstand) |
+| Rezepte | 44 Byte: Ergebnis, bis zu fünf Zutaten und deren Anzahl |
+| Pokémon | 104 Byte je Bewohner: Pokédex-Zeile, Typen, Talente, Vorlieben, Geschmack, liebste Umgebung |
+| Lebensräume | 16 Byte je Bestandteil, 40 Byte je Besucher mit Gewicht, Tageszeit, Wetter und Vorentwicklung |
+| Gegenstand → Modell | drei Tabellen hintereinander bis zum internen Namen des Modells |
+| Kartenstücke | Gegenstände mit Platz und Drehung, danach je Feld die Blöcke von unten nach oben. Größe und nummerierte Stellen stehen in einer eigenen Datei |
+| Gespräche | 16 Byte je Textzeile: Sprecher, Gespräch, Szene, Zeile |
+| Skripte | Schritte aus Bedingungen und Befehlen, beides Nummern mit fester Zahl von Werten |
+
+- `pokemon`: Zahl der Nationalen Zählung, Formen und besondere Bewohner als `pokemon/25.1`. `abilities` sind die Talente, `likes` die Vorlieben,
+  `flavor` der Geschmack, `environment` die liebste Umgebung, `habitats` die Lebensräume. `evolutions` nennt nur, was folgt, nicht wodurch.
+- `characters`: alle, die etwas sagen können, mit ihrem Pokémon. Für einige gibt es mehrere Nummern.
+- `habitats`: `parts` sind die Bestandteile, wie sie das Bild im Habitatdex zeigt, `group` steht für „beliebiger Tisch“ und Ähnliches. Unter `slots` ist
+  `weight` das Gewicht beim Erscheinen (1300 häufig, 6 selten). `time` und `weather` fehlen, wenn es keine Bedingung gibt. Beim Wetter ist nur Regen
+  gesichert, andere Werte bleiben Nummern.
+- `goods`: die Bausätze. `quests`: Wünsche der Bewohner (`request`) und Herausforderungen (`challenge`).
+- `shops`: Listen von Angeboten. Wer sie hat und womit man zahlt, steht nicht dabei. Dass die Zahl ein Preis ist, schließen wir aus den runden Beträgen.
+- `value` bei Items ist ein Rohwert.
+- Karten: `width`, `depth` und `height` in Blöcken. `points` sind nummerierte Stellen, auf die Skripte zeigen, `people` alle, die ein Skript an eine
+  davon stellt oder dort sucht. `place_numbers` nennt die Nummern, unter denen Skripte das Stück kennen. `connections` sind Stücke, deren
+  Rand sich mit mindestens 55 % gleichen Blöcken fortsetzt. `objects` und `blocks` nennen das Item oder die japanische Bezeichnung im Spiel (`inner_name`).
+- Texte: `{ITEM:2340}`, `{CHARACTER:44}` und Ähnliches meinen einen festen Eintrag, er steht auch unter `mentions`. `{ITEM:lnum1}` setzt das Spiel ein.
+  `{MOTION:…}`, `{FACE:…}`, `{VOICE:…}` steuern den Sprecher. Reine Hinweise für die Grammatik und Lesungen über japanischen Zeichen fallen weg.
+- Skripte: `when` beginnt einen Schritt, `condition` nennt seine Bedingungen, danach folgen die Befehle. Ihre Bedeutung steht nirgends, deshalb heißen sie
+  `condition_2020` und `action_2010` und tragen `unknown`. Wo ein Wert sicher ein Bewohner, Item, Wunsch oder Kartenstück ist, steht er zusätzlich als Verweis.
+  `all` und `any` sind Gruppen; welche davon „alle“ meint, schließen wir aus ihrem Gebrauch.
+- Nicht enthalten: Lage der Kartenstücke in der Welt, Namen, Musik, Wetter, Übergänge und Schilder der Karten, Nummern und Bilder der Lebensräume im Habitatdex,
+  Baustoffe der Bausätze, Belohnungen der Wünsche, Bedeutung der meisten Befehle in Skripten, die Verbindung zwischen Gespräch und Skript.
+
 ## Bekannte Grenzen
 
 - Switch-Materialien sind angenähert. Spezialeffekte wie Feuer, Wasser und
   Augenglanz sehen im Spiel anders aus.
-- Pokopia: Karten werden noch nicht gelesen. Etwa zehn Pokémon haben nur Gesichts-, aber keine
+- Pokopia: Etwa zehn Pokémon haben nur Gesichts-, aber keine
   Körperanimationen, darunter Mimigma und Gierspenst.
 - Pokopia: Das Spiel sagt nicht, welche Animation zu welchem Gegenstand gehört. Der Viewer bietet
   alle mit passendem Skelett an, manche stammen deshalb von einem ähnlichen Gegenstand.
@@ -1034,7 +1079,8 @@ git push origin 0.6.0
 - `src/gfpak`: Let's Go und Schwert/Schild mit GFPAK-Archiven, Modellen und Animationen
 - `src/unity`: Strahlender Diamant mit Asset-Bundles, Modellen, Animationen und Bildern, `world.rs` setzt die Karten zusammen
 - `src/unity/data`: Spieldaten von Strahlender Diamant, `src/unity/metadata.rs` liest die Namen aus dem Programm
-- `src/katana`: Pokopia mit Archiv, Objektdatenbanken, Texttabellen, G1M, G1T, Animationen und Sounds
+- `src/katana`: Pokopia mit Archiv, Objektdatenbanken, Texttabellen, G1M, G1T, Animationen und Sounds, `plans.rs` und `world.rs` für die Kartenstücke
+- `src/katana/data`: Spieldaten von Pokopia, `texts.rs` und `tables.rs` finden die Dateien ohne Namen
 - `src/gamedata.rs`: Spieldaten aller Spiele in einer gemeinsamen Form
 - `src/games.rs`: erkennt Spiele an ihren Kopfdaten, für die Startseite
 - `src/folders.rs`: Ordner für Spiele und Exporte, Einstellungen

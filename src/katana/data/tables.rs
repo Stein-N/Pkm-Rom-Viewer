@@ -206,6 +206,13 @@ pub enum Liquid {
 const LIQUIDS: [(&str, Liquid); 3] = [("淡水", Liquid::Water), ("海水", Liquid::Sea), ("溶岩", Liquid::Lava)];
 const LIQUID: usize = 8;
 
+pub mod offer {
+    pub const QUANTITY: usize = 0;
+    pub const ITEM: usize = 4;
+    pub const PRICE: usize = 12;
+    pub const LIST: usize = 14;
+}
+
 /// Who says which line of a conversation, with a table for each scene
 pub mod talk {
     pub const SPEAKER: usize = 0;
@@ -229,6 +236,7 @@ pub struct Game {
     pub characters: Table,
     pub parts: Table,
     pub visitors: Table,
+    pub offers: Table,
     /// Conversations by the number of their first text file
     pub talks: HashMap<usize, Table>,
     pub objects: Objects,
@@ -276,6 +284,9 @@ impl Game {
             !parts.is_empty() && parts.iter().all(|p| known.contains(p)) && (0..parts.len()).all(|k| (1..100).contains(&t.byte(r, recipe::COUNTS + k)))
         };
         out.recipes = shapes.find(44, known.len().div_ceil(10), |t| (0..t.rows).map(|r| both(known.contains(&t.short(r, recipe::RESULT)), is_recipe(t, r))).sum()).unwrap_or_default();
+        // Prices are round.
+        let is_offer = |t: &Table, r: usize| t.short(r, offer::QUANTITY) > 0 && t.short(r, offer::PRICE) > 0 && t.short(r, offer::PRICE).is_multiple_of(10) && t.byte(r, offer::LIST) > 0;
+        out.offers = shapes.find(20, known.len().div_ceil(20), |t| (0..t.rows).map(|r| both(known.contains(&t.short(r, offer::ITEM)), is_offer(t, r))).sum()).unwrap_or_default();
         out.residents = shapes.find(104, residents.len().div_ceil(2), |t| residents.iter().filter(|r| dex.contains(&t.short(**r, resident::DEX))).count()).unwrap_or_default();
         let same = |c: usize, r: usize| texts.name(List::Characters, c) == texts.name(List::Residents, r);
         out.characters = shapes.find(48, characters.len().div_ceil(2), |t| characters.iter().filter(|c| same(**c, t.short(**c, character::RESIDENT))).count()).unwrap_or_default();
