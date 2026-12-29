@@ -204,7 +204,7 @@ pub fn write(pieces: &Pieces, a: &Around, out: &mut Dataset) {
         });
         let [w, h, d] = plan.size;
         let mut value = json!({
-            "unit": "meters", "number": file, "bounds": {"min": [0, 0, 0], "max": [w, h, d]}, "picture": format!("map/{file}"), "place_numbers": numbers.remove(file).unwrap_or_default(),
+            "unit": "meters", "number": file, "bounds": {"min": [0, 0, 0], "max": [w, h, d]}, "picture": format!("map/{file}"), "world_view": format!("maps/{file}"), "place_numbers": numbers.remove(file).unwrap_or_default(),
             "people": standing, "points": points, "connections": ways(true).chain(ways(false)).collect::<Vec<_>>(), "objects": objects, "blocks": blocks,
         });
         for p in value["people"].as_array_mut().into_iter().flatten() {
