@@ -352,8 +352,9 @@ impl GfModel<'_> {
         }
         split(&mut out, &layers, &mut colored, uvs);
         // Some parts only hide what is behind them: nothing of their own color, all of what
-        // is there. Without them the rest is what one sees.
-        let unseen = |m: &Mesh| paints.get(m.material).is_some_and(|p| p.0.operation >> 8 & 1 == 1 && p.0.blend >> 16 & 0xFF == 0x10);
+        // is there. Without them the rest is what one sees. The low sun shines red on the sea
+        // of Ultra Sun and Ultra Moon, but here it is always noon.
+        let unseen = |m: &Mesh| paints.get(m.material).is_some_and(|p| p.0.operation >> 8 & 1 == 1 && (p.0.blend >> 16 & 0xFF == 0x10 || p.0.units[0].texture == "sky_shine"));
         if !out.meshes.iter().all(unseen) {
             out.meshes.retain(|m| !unseen(m));
         }
