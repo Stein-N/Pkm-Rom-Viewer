@@ -535,6 +535,10 @@ impl Source for GfpakSource {
     fn unit(&self) -> f32 {
         0.01
     }
+    fn world_unit(&self) -> f32 {
+        // Worlds become meters when they are read.
+        1.0
+    }
     fn title(&self) -> String {
         self.title.clone()
     }
