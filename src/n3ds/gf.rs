@@ -429,8 +429,9 @@ fn coordinate_sets(commands: &[(u32, u32)]) -> Option<[usize; 3]> {
 /// waves. Other materials look right without their own coordinates.
 fn has_waves_apart(sets: [usize; 3], [color, waves]: [&str; 2]) -> bool {
     let water = color.contains("water") || color.starts_with("com_sea_");
-    // Rivers in Ultra Space have the waves of the sea.
-    sets == [1, 0, 1] && water || sets[..2] == [1, 0] && waves == "com_seabase" && !color.starts_with("com_sea")
+    // Rivers in Ultra Space, whose maps are number 7, have the waves of the sea.
+    let river = color.starts_with("f07") && waves == "com_seabase";
+    sets == [1, 0, 1] && water || sets[..2] == [1, 0] && river
 }
 
 /// The color of the sea is a picture of a whole day, from noon to noon, and from deep
@@ -728,7 +729,7 @@ mod tests {
         assert_eq!(coordinate_sets(&value([0.0, 0.0, 4.0, 0.0])), None);
         assert_eq!(coordinate_sets(&value([0.0; 4])[..3]), None);
         assert!(has_waves_apart([1, 0, 1], ["f9_water02", "x"]) && !has_waves_apart([0, 1, 2], ["f9_water02", "x"]) && !has_waves_apart([1, 0, 1], ["f9_rock01", "x"]));
-        assert!(has_waves_apart([1, 0, 0], ["f9_gr06", "com_seabase"]) && !has_waves_apart([1, 0, 1], ["com_seacolor", "com_seabase"]));
+        assert!(has_waves_apart([1, 0, 0], ["f0701_gr06", "com_seabase"]) && !has_waves_apart([1, 0, 1], ["sea_m", "com_seabase"]));
         // The color comes from the first picture, and the waves are its mean in all places.
         let image = |name: &str, p: [[u8; 4]; 2]| Texture { name: name.into(), width: 2, height: 1, rgba: p.concat(), ..Default::default() };
         let mut paint = Paint { exact: true, sets, ..Default::default() };
