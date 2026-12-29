@@ -14,7 +14,7 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::rc::Rc;
 
 /// Files that need to have a function for it to count as one of the library
-const COMMON: usize = 6;
+pub(super) const COMMON: usize = 6;
 
 pub struct Source {
     /// Name of the file, without folder and ending
@@ -25,11 +25,11 @@ pub struct Source {
 }
 
 /// Functions by the cell they begin at
-type Functions = BTreeMap<usize, (usize, u64)>;
+pub(super) type Functions = BTreeMap<usize, (usize, u64)>;
 
 /// Same for two functions with the same code, wherever they are. What they
 /// call counts by its code as well.
-fn keys(s: &Script) -> Functions {
+pub(super) fn keys(s: &Script) -> Functions {
     let list = s.functions().unwrap_or_default();
     let own: BTreeMap<usize, (usize, u64)> = list.iter().map(|(a, b)| {
         let mut h = DefaultHasher::new();

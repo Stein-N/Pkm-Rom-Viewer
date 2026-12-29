@@ -73,6 +73,8 @@ struct Graph {
     actions: HashMap<u32, u32>,
     /// Event -> its actions
     events: Vec<(u32, Vec<u32>)>,
+    /// State, such as the place one is in, and the music for it
+    choices: Vec<(u32, u32)>,
 }
 
 /// Position of the parent behind the effects of an object
@@ -99,6 +101,43 @@ fn track(d: &[u8], at: usize, id: u32, g: &mut Graph) -> Result<()> {
     }
     g.parents.insert(id, parent(d, p)?);
     Ok(())
+}
+
+/// Ends of the tree by which music is chosen: a state, an object, the usual
+/// weight and the usual chance
+fn choices(d: &[u8]) -> Vec<(u32, u32)> {
+    let is_end = |w: &&[u8]| w[8..] == [50, 0, 100, 0];
+    d.windows(12).filter(is_end).map(|w| (u32::from_le_bytes([w[0], w[1], w[2], w[3]]), u32::from_le_bytes([w[4], w[5], w[6], w[7]]))).collect()
+}
+
+/// Streams of the music for each state
+pub fn by_state<'a>(banks: impl Iterator<Item = &'a [u8]>) -> HashMap<u32, Vec<u32>> {
+    let mut g = Graph::default();
+    for d in banks.filter(|d| d.magic(b"BKHD")) {
+        let _ = read(d, &mut g);
+    }
+    let within = |mut at: u32, object: u32| {
+        for _ in 0..32 {
+            if at == object {
+                return true;
+            }
+            match g.parents.get(&at) {
+                Some(&up) if up != 0 => at = up,
+                _ => break,
+            }
+        }
+        false
+    };
+    let mut out: HashMap<u32, Vec<u32>> = HashMap::new();
+    for (state, object) in g.choices.iter().filter(|c| g.parents.contains_key(&c.1)) {
+        let list = out.entry(*state).or_default();
+        for (o, stream) in g.sources.iter().filter(|s| within(s.0, *object)) {
+            if *o != 0 && !list.contains(stream) {
+                list.push(*stream);
+            }
+        }
+    }
+    out
 }
 
 fn read(d: &[u8], g: &mut Graph) -> Result<()> {
@@ -130,6 +169,9 @@ fn read(d: &[u8], g: &mut Graph) -> Result<()> {
                         }
                         10 | 12 | 13 => {
                             g.parents.insert(id, parent(d, at + 1)?);
+                            if kind == 12 {
+                                g.choices.extend(choices(d.sub(at, len.saturating_sub(4))?));
+                            }
                         }
                         11 => track(d, at, id, g)?,
                         _ => {}
@@ -212,6 +254,14 @@ mod tests {
         names.add_pokemon(2);
         assert_eq!(streams([&bank[..]].into_iter(), &names).get(&777).map(String::as_str), Some("Play_PV_001_00_00"));
         assert!(streams([&bank[..40]].into_iter(), &names).is_empty());
+    }
+
+    #[test]
+    fn music_depends_on_a_state() {
+        let words = |l: &[u32]| l.iter().flat_map(|w| w.to_le_bytes()).collect::<Vec<u8>>();
+        let d = [vec![1, 2, 3], words(&[7, 20, 100 << 16 | 50]), vec![9], words(&[8, 21, 1])].concat();
+        assert_eq!(choices(&d), [(7, 20)]);
+        assert!(choices(&[]).is_empty() && by_state([&b"BKHD"[..]].into_iter()).is_empty());
     }
 
     #[test]

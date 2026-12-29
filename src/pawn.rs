@@ -1,5 +1,6 @@
-//! Compiled Pawn scripts (AMX), with cells of 64 bits in Sword and Shield and of
-//! 32 bits on the Nintendo 3DS. They are turned into the same steps as Lua.
+//! Compiled Pawn scripts (AMX), with cells of 64 bits in Sword, Shield and both
+//! Let's Go games and of 32 bits on the Nintendo 3DS. They are turned into the
+//! same steps as Lua.
 //!
 //! The machine has two registers and a stack. Their contents are followed as
 //! expressions, so that a call shows what it is given.
@@ -676,7 +677,7 @@ impl Expr {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     fn packed(n: i64) -> Vec<u8> {
@@ -689,7 +690,7 @@ mod tests {
         out
     }
 
-    fn file(code: &[i64], natives: &[u32]) -> Vec<u8> {
+    pub fn file(code: &[i64], natives: &[u32]) -> Vec<u8> {
         let head = 60 + 12 * natives.len();
         let mut d = vec![0; 60];
         d[4..6].copy_from_slice(&MAGIC[0].0.to_le_bytes());

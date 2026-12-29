@@ -556,6 +556,17 @@ fn main() -> Result<()> {
                         }
                     }
                 }
+                // Worlds of placed models have their ground in them.
+                for (p, m) in w.props.iter().flat_map(|p| p.spots.iter().map(move |m| (p, m))) {
+                    let Some(l) = p.levels.first() else { continue };
+                    for t in l.batches.iter().flat_map(|b| l.indices[b.1.start as usize..b.1.end as usize].as_chunks::<3>().0) {
+                        let t = t.map(|i| m.transform_point3(l.vertices[i as usize].pos.into()));
+                        let (lo, hi) = (t[0].min(t[1]).min(t[2]), t[0].max(t[1]).max(t[2]));
+                        for x in square(lo.x)..=square(hi.x).min(square(lo.x) + 200) {
+                            (square(lo.z)..=square(hi.z).min(square(lo.z) + 200)).for_each(|z| near.entry((x, z)).or_default().push(t));
+                        }
+                    }
+                }
                 let reach: f32 = std::env::var("REACH").ok().and_then(|r| r.parse().ok()).unwrap_or(1.0);
                 let height = |p: glam::Vec3| near.get(&(square(p.x), square(p.z))).into_iter().flatten().filter_map(|t| {
                     let flat = t.map(|c| glam::Vec2::new(c.x, c.z));

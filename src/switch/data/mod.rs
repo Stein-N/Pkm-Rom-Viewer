@@ -2,6 +2,9 @@
 
 pub mod galar;
 pub mod hisui;
+mod kanto;
+mod kanto_places;
+pub mod kanto_scripts;
 pub mod lumiose;
 pub mod paldea;
 pub mod places;
@@ -118,8 +121,9 @@ fn without_items(texts: &Texts, out: &mut Dataset) {
     }
 }
 
-/// Reads everything about Sword or Shield. `root` is the folder `romfs`.
-pub fn read_galar(files: &crate::gfpak::files::Files, root: &Path, assets: &[Asset], areas: &[crate::gfpak::world::Area]) -> Dataset {
+/// Reads everything about Sword, Shield or one of the Let's Go games. `root` is the folder `romfs`,
+/// `music` finds the piece for a place by its number in the sound banks.
+pub fn read_galar(files: &crate::gfpak::files::Files, root: &Path, assets: &[Asset], areas: &[crate::gfpak::world::Area], music: &dyn Fn(u32) -> Option<String>) -> Dataset {
     let mut out = Dataset::default();
     let mut texts = Texts::read(Arc::new(texts::Loose(root.join("bin/message"))));
     let pictures = Pictures::read(assets);
@@ -127,7 +131,11 @@ pub fn read_galar(files: &crate::gfpak::files::Files, root: &Path, assets: &[Ass
     let icons: HashMap<(usize, usize), Option<String>> = (1..1000).flat_map(|n| (0..30).map(move |f| (n, f))).map(|k| (k, icon(k.0, k.1))).collect();
     let icon = |number: usize, form: usize| icons.get(&(number, form)).cloned().flatten();
     let game = root.parent().unwrap_or(root).to_owned();
-    galar::read(files, &game, areas, &pictures, &icon, &mut texts, &mut out);
+    if files.contains("bin/pokelib/personal/personal_total.bin") {
+        kanto::read(files, &game, assets, areas, &pictures, &icon, music, &mut texts, &mut out);
+    } else {
+        galar::read(files, &game, areas, &pictures, &icon, &mut texts, &mut out);
+    }
     without_items(&texts, &mut out);
     texts.finish(|_| None, &mut out);
     out

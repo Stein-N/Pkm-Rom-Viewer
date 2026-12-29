@@ -525,7 +525,7 @@ fn events(files: &Files, dir: &Path, audio: &wwise::Banks, species: usize) -> Ha
 
 /// Names of places by their labels
 fn romfs_names(root: &Path) -> HashMap<String, String> {
-    let get = |ext: &str| std::fs::read(root.join(format!("bin/message/German/script/place_name.{ext}"))).ok();
+    let get = |ext: &str| ["script", "common"].iter().find_map(|d| std::fs::read(root.join(format!("bin/message/German/{d}/place_name.{ext}"))).ok());
     let labels = get("tbl").and_then(|d| crate::text::labels(&d).ok()).unwrap_or_default();
     let lines = get("dat").and_then(|d| crate::text::lines(&d).ok()).unwrap_or_default();
     labels.into_iter().zip(lines).filter(|(_, l)| crate::cast::readable(l)).collect()
@@ -580,11 +580,16 @@ impl Source for GfpakSource {
     }
 
     fn has_data(&self) -> bool {
-        self.files.contains("bin/pml/personal/personal_total.bin")
+        ["bin/pml/personal/personal_total.bin", "bin/pokelib/personal/personal_total.bin"].iter().any(|p| self.files.contains(p))
     }
 
     fn data(&self) -> Option<Arc<Dataset>> {
-        self.has_data().then(|| self.data.get_or_init(|| Arc::new(crate::switch::data::read_galar(&self.files, &self.root, &self.assets, &self.areas))).clone())
+        let read = || {
+            let states = events::by_state(self.audio.files().map(|f| f.1));
+            let music = |state: u32| states.get(&state).and_then(|l| l.iter().map(|s| format!("wwise#{s}")).find(|p| self.assets.iter().any(|a| a.path == *p)));
+            Arc::new(crate::switch::data::read_galar(&self.files, &self.root, &self.assets, &self.areas, &music))
+        };
+        self.has_data().then(|| self.data.get_or_init(read).clone())
     }
 
     fn load_textures(&self, asset: usize) -> Result<Vec<Texture>> {
