@@ -64,7 +64,6 @@ pub struct N3dsSource {
 const TOP_VIEWS: &str = "Karten (Draufsicht)";
 const CHARACTERS: &str = "a/0/2/1";
 const POKEMON: &str = "a/0/0/8";
-const CRIES: &str = "a/1/0/0";
 /// Files per Pokémon after a few shared ones.
 const STRIDE: usize = 8;
 
@@ -83,6 +82,8 @@ fn shared(g: &Garc) -> usize {
 struct Found {
     assets: Vec<(Asset, Loc)>,
     textures: Vec<(String, (usize, usize, usize))>,
+    /// Numbers of the developers for Pokémon and the ones of the Pokédex
+    numbers: Vec<(usize, usize)>,
 }
 
 impl N3dsSource {
@@ -99,7 +100,9 @@ impl N3dsSource {
             (0..rom.files.len()).into_par_iter().map(|i| scan(&rom, i, pair, &names)).collect();
         let (mut assets, mut locs) = (Vec::new(), Vec::new());
         let mut textures: HashMap<String, Vec<_>> = HashMap::new();
+        let mut numbers: HashMap<usize, usize> = HashMap::new();
         for f in found {
+            numbers.extend(f.numbers);
             for (a, l) in f.assets {
                 assets.push(a);
                 locs.push(l);
@@ -109,6 +112,7 @@ impl N3dsSource {
             }
         }
         if pair.is_some() {
+            alola::name_cries(&rom, &numbers, &names, &mut assets);
             name_characters(&mut assets, &cast);
             name_items(&rom, xy, &names.items, &mut assets, &mut locs);
             name_pictures(&rom, &names, &mut assets);
@@ -589,6 +593,8 @@ fn scan(rom: &Rom, file: usize, pair: Option<data::Pair>, names: &Names) -> Foun
             // The number before it stops following the Pokédex at 650.
             let form = internal.split('_').nth(1).and_then(|n| n.parse().ok()).unwrap_or(0);
             let known = numbers[i].and_then(|s| Some((s, species.get(s.id).filter(|n| readable(n))?)));
+            let own = internal.get(2..6).and_then(|n| n.parse().ok());
+            out.numbers.extend(own.zip(known.map(|(s, _)| s.id)));
             let name = match known {
                 Some((s, n)) => format!("{:04} {n}{}", s.id, form_label(s, form, names)),
                 None if internal.starts_with("pm0000") && !species.is_empty() => format!("0000 {}", species[0]),
@@ -663,8 +669,7 @@ fn scan(rom: &Rom, file: usize, pair: Option<data::Pair>, names: &Names) -> Foun
             }
             let count = waves.len();
             for (i, (a, n)) in waves.into_iter().enumerate() {
-                let name = species.get(cries).filter(|n| known && role == CRIES && readable(n));
-                let mut label = name.map_or_else(|| format!("Ruf {cries:04}"), |n| format!("{cries:04} {n}"));
+                let mut label = format!("Ruf {cries:04}");
                 if count > 1 {
                     label += &format!(" ({})", i + 1);
                 }
