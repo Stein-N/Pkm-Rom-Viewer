@@ -449,6 +449,32 @@ pub fn doors(library: &Library, zones: &Zones) -> Vec<(Vec<usize>, Door)> {
     by.par_iter().flat_map_iter(read).collect()
 }
 
+/// The game counts the places one arrives at, which are in a list of their own.
+/// This turns them into the number of the exit at that place: one that leads
+/// back if there are several, or else the nearest one. In front of doors in a
+/// wall one arrives a few steps away, there only the way back counts.
+fn pair(ids: &[String], warps: &mut [Vec<Value>]) {
+    let index: HashMap<&str, usize> = ids.iter().enumerate().map(|(i, id)| (id.as_str(), i)).collect();
+    // Fields between a place and the area of an exit
+    let away = |w: &Value, x: i64, y: i64| {
+        let part = |at: &str, size: &str, p: i64| {
+            let first = w[at].as_i64()?;
+            Some((first - p).max(p - (first + w[size].as_i64().unwrap_or(1) - 1)).max(0))
+        };
+        Some(part("x", "width", x)?.max(part("y", "depth", y)?))
+    };
+    let find = |from: &str, w: &Value| {
+        let target = &warps[*index.get(w["to_map"].as_str()?)?];
+        let (x, y) = (w["to_x"].as_i64()?, w["to_y"].as_i64()?);
+        let near = target.iter().filter_map(|t| Some((t["to_map"].as_str() != Some(from), away(t, x, y)?, &t["number"])));
+        near.filter(|(other, d, _)| *d <= if *other { 1 } else { 3 }).min_by_key(|(other, d, _)| (*other, *d)).map(|(.., n)| n.clone())
+    };
+    let found: Vec<Vec<Value>> = ids.iter().zip(warps.iter()).map(|(id, l)| l.iter().map(|w| find(id, w).unwrap_or(Value::Null)).collect()).collect();
+    for (w, n) in warps.iter_mut().flatten().zip(found.into_iter().flatten()) {
+        w["to_warp"] = n;
+    }
+}
+
 /// Which map of the outside is behind each edge, and by how many fields its
 /// corner is shifted
 fn connections(zones: &Zones, z: &Zone, number: usize) -> Vec<Value> {
@@ -557,6 +583,10 @@ pub fn write(game: &Game, zones: &Zones, doors: &[(Vec<usize>, Door)], trainers:
             }
         }
     }
+    let ids: Vec<String> = zones.list.iter().map(|z| format!("map/{}", z.name)).collect();
+    let mut lists: Vec<Vec<Value>> = all.iter_mut().map(|t| std::mem::take(&mut t.warps)).collect();
+    pair(&ids, &mut lists);
+    all.iter_mut().zip(lists).for_each(|(t, l)| t.warps = l);
     let mut flights: HashMap<usize, Vec<Value>> = HashMap::new();
     let mut fly = |zone: i64, x: i64, y: i64, respawn: bool| {
         let Some(z) = usize::try_from(zone).ok().filter(|z| *z < zones.list.len()) else { return };
@@ -651,6 +681,23 @@ mod tests {
     fn stretches_cover_the_fields_in_them() {
         assert_eq!([covered(7.75, 1.5, false), covered(8.5, 2.0, false), covered(6.0, 1.0, true)], [(8, 1), (8, 2), (6, 1)]);
         assert_eq!((covered(3.5, 1.0, false), covered(3.5, 1.0, true), covered(3.0, 3.0, false)), ((3, 1), (4, 1), (2, 3)));
+    }
+
+    #[test]
+    fn exits_name_the_one_on_the_other_side() {
+        let exit = |n: i64, x: i64, y: i64, to: &str, place: i64, (tx, ty): (i64, i64)| json!({"number": n, "x": x, "y": y, "to_warp": place, "to_map": to, "to_x": tx, "to_y": ty});
+        let mut wide = exit(1, 4, 9, "map/town", 0, (20, 20));
+        wide["width"] = json!(3);
+        let mut all = vec![
+            // The second one is nearer, but only the third one leads back.
+            vec![exit(0, 1, 1, "map/cave", 5, (0, 0)), exit(1, 10, 5, "map/cave", 5, (0, 4)), exit(2, 10, 4, "map/house", 7, (6, 8))],
+            vec![exit(0, 0, 0, "map/town", 3, (10, 5)), wide],
+            // A way back counts from three fields away, but not from four.
+            vec![exit(0, 3, 0, "map/town", 2, (30, 30)), json!({"number": 1, "x": 3, "y": 3, "to_warp": 2, "to_map": null, "to_x": null, "to_y": null})],
+        ];
+        pair(&["map/town", "map/house", "map/cave"].map(String::from), &mut all);
+        let to = |m: usize| all[m].iter().map(|w| w["to_warp"].as_i64()).collect::<Vec<_>>();
+        assert_eq!((to(0), to(1), to(2)), (vec![Some(0), None, Some(1)], vec![Some(2), None], vec![None, None]));
     }
 
     #[test]
