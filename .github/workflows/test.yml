@@ -30,4 +30,4 @@ jobs:
       - name: Compare the list of libraries
         run: |
           cargo +stable run --locked --bin probe -- licenses | Out-File -Encoding utf8NoBOM new.txt
-          if (Compare-Object (Get-Content THIRD-PARTY.txt) (Get-Content new.txt)) { throw "THIRD-PARTY.txt is out of date: cargo run --bin probe -- licenses > THIRD-PARTY.txt" }
+          if (Compare-Object (Get-Content THIRD-PARTY.txt) (Get-Content new.txt)) { throw "THIRD-PARTY.txt is out of date, docs/Entwicklung.md tells how to renew it" }

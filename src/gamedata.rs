@@ -2,7 +2,7 @@
 //! scripts, in the same form for all games.
 //!
 //! Every record is a JSON object with a stable id such as `pokemon/25` or
-//! `map/24.4`. Records refer to each other by these ids. The README describes
+//! `map/24.4`. Records refer to each other by these ids. docs/Datenformat.md describes
 //! the fields, `check` makes sure that no reference leads nowhere.
 
 pub mod effects;
