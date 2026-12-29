@@ -17,13 +17,15 @@ Sounds aus eigenen Spiel-Dumps. Es läuft kein Browser und kein Webserver mit.
 | Switch (Strahlender Diamant) | entpackter Spielordner mit `romfs/Data` | Unity-Modelle mit Animationen, Texturen, Menübilder, Wwise-Sound, Weltansicht und Spieldaten |
 | Switch 2 (Pokopia) | entpackter Spielordner mit `base/romfs/motor_asset_re` | G1M-Modelle mit Skelett, G2A-Animationen, G1T-Texturen, Menübilder, KTSR-Sound, Kartenstücke als Weltansicht und Spieldaten |
 
+Spieldaten wie Pokémon, Trainer, Karten und Skripte gibt es für alle Pokémon-Spiele dieser Liste, Weltansichten ab
+Diamant und Perl. Masters EX enthält nur Modelle.
+
 Andere NDS- und 3DS-Spiele mit denselben Formaten öffnen sich ebenfalls. Dort sortiert
 der Viewer nach dem Aufbau der Archive und den Namen im Spiel, das ist gröber.
 
 Verschlüsselte ROMs und Container (auch NSP, XCI, NCA) liest das Programm nicht. 3DS-Dateien
 mit dem Zusatz `legit` oder `piratelegit` im Namen sind verschlüsselt. Die Startseite zeigt
 sie mit einem Schloss an und nennt den Ausweg: das Spiel noch einmal entschlüsselt auslesen.
-
 
 ## Herunterladen und starten
 
