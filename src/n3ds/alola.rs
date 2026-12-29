@@ -66,9 +66,16 @@ const MIRRORED: &str = "Gespiegelt";
 
 /// Whether an archive holds the models of all Pokémon
 fn is_pokemon(g: &Garc) -> bool {
-    let table = g.get(0);
+    has_all_pokemon(&g.get(0), g.members.len(), || g.get(1).starts_with(b"PC"))
+}
+
+/// The same by the list in front of the models, the number of files and whether the first
+/// model is a package. The archive with effects of battles is similar and as large in Ultra
+/// Sun and Ultra Moon.
+fn has_all_pokemon(table: &[u8], files: usize, packed: impl Fn() -> bool) -> bool {
     // Bulbasaur has the first model, Ivysaur the second.
-    g.members.len() > 700 * STRIDE && table.len() > 700 * 4 && table.starts_with(&[0, 0, 1]) && table.u16_at(4).is_ok_and(|n| n == 1)
+    let begins = table.len() > 700 * 4 && table.starts_with(&[0, 0, 1]) && table.u16_at(4).is_ok_and(|n| n == 1);
+    files > 700 * STRIDE && (files - 1).is_multiple_of(STRIDE) && begins && packed()
 }
 
 fn collect(d: &[u8]) -> Parts<'_> {
@@ -699,6 +706,17 @@ mod tests {
         assert_eq!(model_label("tr0007_00", &n).0, "Trainer (Kampf)");
         assert_eq!(model_label("ew033_hit", &n), ("Attacken", "0033 Attacke 33 · ew033_hit".into()));
         assert_eq!((model_label("f0201_bm_door02", &n).0, model_label("", &n).0), ("Gebäude & Objekte", "Karten"));
+    }
+
+    #[test]
+    fn only_one_archive_has_all_pokemon() {
+        let mut table = vec![0u8; 4000];
+        (table[2], table[4]) = (1, 1);
+        assert!(has_all_pokemon(&table, 801 * STRIDE + 1, || true));
+        assert!(!has_all_pokemon(&table, 801 * STRIDE + 5, || true) && !has_all_pokemon(&table, 801 * STRIDE + 1, || false));
+        assert!(!has_all_pokemon(&table, 600 * STRIDE + 1, || true));
+        table[4] = 0;
+        assert!(!has_all_pokemon(&table, 801 * STRIDE + 1, || true));
     }
 
     #[test]
