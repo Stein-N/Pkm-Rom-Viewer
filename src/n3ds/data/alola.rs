@@ -1,10 +1,10 @@
 //! What is on the maps of the seventh generation, their wild Pokémon, and the
 //! Pokémon and shops that are in tables of their own. Positions become meters.
 
-use super::files::{Files, Members, find_in};
+use super::files::{Files, Members, Pair, find_in};
 use super::islands::{self, Islands, entries, things};
 use super::scripts::Scripts;
-use super::tables::{Index, item_id, move_id, pokemon_id};
+use super::tables::{Index, item_id, move_id, pokemon_id, ultra_tutors};
 use super::texts::{STORY, SYSTEM, Texts};
 use super::super::alola_world::{METER, extent, ground, walls};
 use super::super::gf::{self, Parts};
@@ -551,7 +551,7 @@ pub fn gifts(small: &[Members], texts: &Texts, index: &Index, out: &mut Dataset)
 /// number of trials, the shops for points stand in front.
 pub fn shops(files: &Files, out: &mut Dataset) {
     const USUAL: usize = 8;
-    const POINTS: usize = 6;
+    let points = if files.pair == Pair::Ultra { 7 } else { 6 };
     let d = files.part("Shop");
     let word = |at: usize| d.u16_at(at).unwrap_or(0);
     let start = find_in(d, &[4u16, 17, 18, 22].iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<u8>>());
@@ -571,7 +571,7 @@ pub fn shops(files: &Files, out: &mut Dataset) {
         }
         Some((at, from))
     };
-    let found = (POINTS..d.len().saturating_sub(USUAL)).find_map(fits);
+    let found = (points..d.len().saturating_sub(USUAL)).find_map(fits);
     let (Some(first), Some((at, _))) = (start, found) else {
         out.notes.push("Die Listen der Händler wurden nicht gefunden.".into());
         return;
@@ -581,7 +581,7 @@ pub fn shops(files: &Files, out: &mut Dataset) {
     let mut offers: Vec<Value> = Vec::new();
     for (n, count) in d[at..].iter().take(40).map(|c| *c as usize).enumerate() {
         let list: Vec<(String, Value)> = (0..count).filter_map(|k| item(word(from + 2 * k), out)).collect();
-        if n >= USUAL && (count == 0 || from + 2 * count > at - POINTS || list.len() < count) {
+        if n >= USUAL && (count == 0 || from + 2 * count > at - points || list.len() < count) {
             break;
         }
         from += 2 * count;
@@ -601,7 +601,7 @@ pub fn shops(files: &Files, out: &mut Dataset) {
         }
     }
     // Pairs of item and price behind the counts
-    let counts = &d[at - POINTS..at];
+    let counts = &d[at - points..at];
     let total: usize = counts.iter().map(|c| *c as usize).sum();
     let pairs = |from: usize| (0..total).all(|k| (1..1000).contains(&word(from + 4 * k)) && (1..1000).contains(&word(from + 4 * k + 2)) && item(word(from + 4 * k), out).is_some());
     let Some(mut from) = (end..end + 8).filter(|p| p.is_multiple_of(2)).find(|p| pairs(*p)) else { return };
@@ -609,6 +609,17 @@ pub fn shops(files: &Files, out: &mut Dataset) {
         let offers: Vec<Value> = (0..*count as usize).filter_map(|k| Some(json!({"item": item(word(from + 4 * k), out)?.0, "price": word(from + 4 * k + 2)}))).collect();
         from += 4 * *count as usize;
         out.add("shops", format!("shop/points.{n}"), format!("Punkteladen {}", n + 1), json!({"currency": "battle_points", "offers": offers}));
+    }
+    // Four tutors, whose attacks and prices are in a list as well. The counts are before the
+    // ones of the shops for points.
+    let known = ultra_tutors(files);
+    let Some(counts) = (at - points).checked_sub(4).and_then(|c| d.get(c..c + 4)).filter(|c| !known.is_empty() && c.iter().map(|n| *n as usize).sum::<usize>() == known.len()) else { return };
+    let taught = |from: usize| (0..known.len()).all(|k| known.contains(&word(from + 4 * k)) && (1..100).contains(&word(from + 4 * k + 2)));
+    let Some(mut from) = (0..d.len().saturating_sub(4 * known.len())).step_by(2).find(|p| taught(*p)) else { return };
+    for (n, count) in counts.iter().enumerate() {
+        let offers: Vec<Value> = (0..*count as usize).map(|k| json!({"move": move_id(word(from + 4 * k)), "price": word(from + 4 * k + 2)})).collect();
+        from += 4 * *count as usize;
+        out.add("shops", format!("shop/tutor.{n}"), format!("Attacken-Lehrer {}", n + 1), json!({"currency": "battle_points", "offers": offers}));
     }
 }
 

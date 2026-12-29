@@ -80,6 +80,13 @@ fn machine_items(pair: Pair) -> Vec<u16> {
 /// The special attacks of starters and dragons in the order of their bits
 const PLEDGES: [u16; 8] = [520, 519, 518, 338, 307, 308, 434, 620];
 
+/// Attacks that tutors teach in Ultra Sun and Ultra Moon, in the order that Pokémon have
+/// them. An older list in the program has marks between its parts.
+pub fn ultra_tutors(files: &Files) -> Vec<u16> {
+    const START: [u16; 16] = [450, 343, 162, 530, 324, 442, 402, 529, 340, 67, 441, 253, 9, 7, 8, 277];
+    files.find_words(&START).map(|d| words(d, 128).into_iter().take_while(|m| *m != u16::MAX).collect()).unwrap_or_default()
+}
+
 fn tutors(files: &Files) -> Vec<(usize, Vec<u16>)> {
     let mut out = vec![(0x38, PLEDGES[..if files.pair == Pair::XY { 7 } else { 8 }].to_vec())];
     if files.pair == Pair::Oras && let Some(d) = files.find_words(&[450, 343, 162, 530]) {
@@ -87,6 +94,9 @@ fn tutors(files: &Files) -> Vec<(usize, Vec<u16>)> {
         const END: u16 = 622;
         let list = words(d, 80);
         out.extend(list.split(|m| *m == END).take(4).enumerate().map(|(i, l)| (0x40 + 4 * i, l.to_vec())));
+    }
+    if files.pair == Pair::Ultra {
+        out.push((0x3C, ultra_tutors(files)));
     }
     out
 }
@@ -214,11 +224,13 @@ const CONDITIONS: [(u16, &str); 7] =
 /// The same list of texts with whole sentences behind the names, or before them
 fn described(texts: &Texts, names: usize) -> Option<usize> {
     let count = texts.file(SYSTEM, names).len();
-    let long = |f: &usize| {
+    // Some editions have a line more behind the sentences.
+    let long = |f: &usize, more: usize| {
         let l = texts.file(SYSTEM, *f);
-        *f != names && l.len() == count && l[1..].iter().map(|t| t.chars().count()).sum::<usize>() > 24 * count
+        *f != names && l.len() == count + more && l[1..].iter().map(|t| t.chars().count()).sum::<usize>() > 24 * count
     };
-    (names + 1..names + 5).chain(names.saturating_sub(3)..names).find(long)
+    let near = || (names + 1..names + 5).chain(names.saturating_sub(3)..names);
+    near().find(|f| long(f, 0)).or_else(|| near().find(|f| long(f, 1)))
 }
 
 fn moves(files: &Files, texts: &Texts, index: &Index, out: &mut Dataset) {
@@ -307,7 +319,8 @@ fn natures(index: &Index, out: &mut Dataset) {
 }
 
 /// Z-Crystals come twice: one to hold and one that stays in the bag.
-const POCKETS: [&str; 7] = ["items", "medicine", "machines", "berries", "key_items", "z_crystals", "z_crystals"];
+/// In Ultra Sun and Ultra Moon the powers of Rotom come between them.
+const POCKETS: [&str; 8] = ["items", "medicine", "machines", "berries", "key_items", "z_crystals", "z_crystals", "z_crystals"];
 
 /// What the program knows of berries that grow: by item how long they take,
 /// and how many there are at least and at most
@@ -378,7 +391,8 @@ fn items(files: &Files, texts: &Texts, index: &Index, out: &mut Dataset) {
         if let Some(d) = files.items.get(i).filter(|d| d.len() >= 36) {
             let packed = u16::from_le_bytes([d[8], d[9]]);
             v["price"] = json!(u16::from_le_bytes([d[0], d[1]]) as u32 * 10);
-            v["pocket"] = json!(POCKETS.get((packed >> 7 & 15) as usize));
+            let pocket = packed >> 7 & 15;
+            v["pocket"] = json!(if files.pair == Pair::Ultra && pocket == 6 { Some(&"rotom_powers") } else { POCKETS.get(pocket as usize) });
             v["held_effect"] = json!(d[2]);
             v["parameter"] = json!(d[3]);
             v["fling_power"] = json!(d[6]);
@@ -501,7 +515,7 @@ struct Dex {
 impl Dex {
     fn find(texts: &Texts, last: usize, names: usize) -> Self {
         let line = |f: usize, n: usize| texts.get((SYSTEM, f, n)).map_or("", str::trim);
-        let fits = |f: &usize| *f != names && (last + 1..last + 300).contains(&texts.file(SYSTEM, *f).len());
+        let fits = |f: &usize| *f != names && (last + 1..last + if last > 802 { 330 } else { 300 }).contains(&texts.file(SYSTEM, *f).len());
         let all: Vec<usize> = (0..400).filter(fits).collect();
         // Nearly all Pokémon have an entry of several lines. In the seventh generation it
         // is only those of Alola.

@@ -165,7 +165,7 @@ const VALUES: &[(&str, &str)] = &[
     ("recharge", "muss sich aufladen"), ("red", "rot"), ("red_flowers", "rote Blumen"), ("rematch", "Revanche"), ("research", "Magnolias Forschung"), ("resets_lowered_stats", "hebt gesenkte Werte auf"), ("restaurant", "Restaurant"),
     ("returning", "bei der Rückkehr"), ("right", "rechts"), ("rippling_water", "bewegtes Wasser"), ("rising_rocks", "aufsteigende Felsen"),
     ("river", "Fluss"), ("rock_climb", "Kraxler"), ("rock_smash", "Zertrümmerer"), ("rocks", "Felsen"), ("room", "Raum"), ("rotation", "Reihumkampf"),
-    ("rough_terrain", "unwegsames Gelände"), ("route", "Route"), ("ruby", "Rubin"), ("ruins", "Ruinen"), ("rustling_grass", "raschelndes Gras"), ("same", "gleiche Art"),
+    ("rotom_powers", "Rotom-Kräfte"), ("rough_terrain", "unwegsames Gelände"), ("route", "Route"), ("ruby", "Rubin"), ("ruins", "Ruinen"), ("rustling_grass", "raschelndes Gras"), ("same", "gleiche Art"),
     ("sand", "Sand"), ("sandstorm", "Sandsturm"), ("sandwich", "Sandwich"), ("sapphire", "Saphir"), ("scarlet", "Karmesin"), ("script", "Skriptsprache"),
     ("second_after", "zweiter Trainer: nach dem Kampf"), ("second_beaten", "zweiter Trainer: bei Niederlage"),
     ("second_before", "zweiter Trainer: vor dem Kampf"), ("second_needs_two_pokemon", "zweiter Trainer: man hat nur ein Pokémon"),
