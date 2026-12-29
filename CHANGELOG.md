@@ -1,6 +1,6 @@
 # Neuerungen
 
-## 1.0.0 (noch nicht veröffentlicht)
+## 1.0.0 (29. Dezember 2026)
 
 **Mehr Spiele**
 
