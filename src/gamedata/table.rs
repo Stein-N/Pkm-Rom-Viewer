@@ -118,6 +118,8 @@ impl Dataset {
         for (title, field, width) in COLUMNS.iter().find(|c| c.0 == table).map_or(&[][..], |c| c.1) {
             if *field == "@factors" {
                 columns.extend(list.iter().map(|t| (t.name.clone(), Some(t.id.as_str()), *field, *width)));
+            } else if *field == "german" && list.iter().all(|r| r.value["german"].as_str().is_none_or(|g| g == r.name)) {
+                // German games would show every name twice.
             } else if field.starts_with('@') || list.iter().any(|r| !at(&r.value, field).is_null()) {
                 // Games do not have all of the fields.
                 columns.push(((*title).to_owned(), None, *field, *width));

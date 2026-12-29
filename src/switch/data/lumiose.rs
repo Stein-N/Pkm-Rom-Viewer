@@ -9,6 +9,7 @@ use super::triggers::{self, Triggers};
 use crate::bytes::Bytes;
 use crate::cast::readable;
 use crate::gamedata::Dataset;
+use crate::gamedata::effects;
 use crate::gamedata::Users;
 use crate::switch::havok::{self, Mesh};
 use crate::switch::{flat, scene};
@@ -64,9 +65,9 @@ pub fn items(fs: &Trpfs, texts: &Texts, icon: &dyn Fn(usize) -> Option<String>, 
                 effect.insert(word.into(), json!(t.i32(column, 0)));
             }
         }
-        let mut v = json!({
-            "number": id, "price": t.i32(4, 0), "pocket": POCKETS.get(t.i32(5, 0) as usize), "description": described.get(id), "effect": effect,
-        });
+        let mut v = json!({"number": id, "price": t.i32(4, 0), "pocket": POCKETS.get(t.i32(5, 0) as usize), "description": described.get(id)});
+        effects::usual(&mut effect, &mut v);
+        v["effect"] = effect.into();
         if teaches > 0 {
             v["teaches"] = move_id(teaches.into());
             machines.insert(teaches, id as i64);

@@ -5,6 +5,7 @@ use super::texts::{SYSTEM, Texts};
 use crate::bytes::Bytes;
 use crate::cast::readable;
 use crate::gamedata::Dataset;
+use crate::gamedata::effects::{edition, restored_hp, restored_pp};
 pub use crate::gamedata::ids::{item_id, move_id};
 use crate::gamedata::ids::{ability_id, type_id};
 use crate::n3ds::rom::package;
@@ -344,15 +345,10 @@ fn effects(d: &[u8], v: &mut Value) {
         v["cures"] = (0..6).filter(|k| d[16] >> k & 1 != 0).map(|k| CURES[k]).collect();
     }
     if d[29] != 0 {
-        v["restores_hp"] = match d[29] {
-            253 => json!("quarter"),
-            254 => json!("half"),
-            255 => json!("all"),
-            n => json!(n),
-        };
+        v["restores_hp"] = restored_hp(d[29].into());
     }
     if d[30] != 0 {
-        v["restores_pp"] = if d[30] == 127 { json!("all") } else { json!(d[30]) };
+        v["restores_pp"] = restored_pp(d[30].into());
     }
     let effort: serde_json::Map<String, Value> = STATS.iter().zip(&d[23..29]).filter(|(_, e)| **e != 0).map(|(s, e)| ((*s).to_owned(), json!(*e as i8))).collect();
     if !effort.is_empty() {
@@ -408,14 +404,6 @@ const EGG_GROUPS: [&str; 16] = [
 ];
 const COLORS: [&str; 10] = ["red", "blue", "yellow", "green", "black", "brown", "purple", "gray", "white", "pink"];
 
-/// Name of an edition by the number that all games use for it
-fn edition(n: u16) -> Value {
-    match n {
-        30..=33 => json!(["sun", "moon", "ultra_sun", "ultra_moon"][n as usize - 30]),
-        n => json!(n),
-    }
-}
-
 fn evolution(method: u16, parameter: u16) -> Option<Value> {
     let level = |mut v: Value| {
         v["method"] = json!("level");
@@ -458,8 +446,8 @@ fn evolution(method: u16, parameter: u16) -> Option<Value> {
         32 => level(json!({"time": "day"})),
         33 => level(json!({"time": "night"})),
         34 => level(json!({"gender": "female"})),
-        36 => json!({"method": "level", "edition": edition(parameter)}),
-        37 | 38 => json!({"method": "level", "edition": edition(parameter), "time": if method == 37 { "day" } else { "night" }}),
+        36 => json!({"method": "level", "edition": edition(parameter.into())}),
+        37 | 38 => json!({"method": "level", "edition": edition(parameter.into()), "time": if method == 37 { "day" } else { "night" }}),
         39 => json!({"method": "level", "condition": "mount_lanakila"}),
         40 => json!({"method": "level", "time": "dusk"}),
         41 | 42 => json!({"method": if method == 41 { "level" } else { "item" }, "condition": "ultra_space", "item": if method == 42 { item() } else { Value::Null }}),

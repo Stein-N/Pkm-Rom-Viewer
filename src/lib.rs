@@ -3,6 +3,7 @@ pub mod batch;
 pub mod bytes;
 pub mod cast;
 pub mod color;
+pub mod crash;
 pub mod export;
 pub mod folders;
 pub mod gb;

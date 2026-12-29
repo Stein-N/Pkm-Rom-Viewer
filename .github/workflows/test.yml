@@ -1,0 +1,33 @@
+# Runs the tests for every change on main and for pull requests.
+name: Test
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: test-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Rust
+        run: rustup toolchain install stable --profile minimal --no-self-update
+
+      - name: Test
+        run: cargo +stable test --locked
+
+      # The program contains this file, so it has to name the libraries that are really in it.
+      - name: Compare the list of libraries
+        run: |
+          cargo +stable run --locked --bin probe -- licenses | Out-File -Encoding utf8NoBOM new.txt
+          if (Compare-Object (Get-Content THIRD-PARTY.txt) (Get-Content new.txt)) { throw "THIRD-PARTY.txt is out of date, docs/Entwicklung.md tells how to renew it" }

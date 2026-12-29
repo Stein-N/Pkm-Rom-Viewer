@@ -9,6 +9,7 @@ use crate::bytes::Bytes;
 use anyhow::{Context, Result, anyhow, bail};
 use memmap2::Mmap;
 use crate::hashing::Mixed;
+use crate::sha256::sha256;
 use std::collections::{HashMap, HashSet};
 use std::hash::BuildHasherDefault;
 use std::fs::File;
@@ -72,6 +73,23 @@ pub struct Trpfs {
     cache: Mutex<Vec<(u32, Arc<UnpackedPack>)>>,
     /// Folders carry the mark of Legends: Z-A.
     marked: bool,
+    /// Tells games and their updates apart
+    print: String,
+}
+
+/// First line of a file with paths. A better search needs another number.
+const KNOWN: &str = "paths 1";
+
+/// Packs with the paths of their files, as they are kept for the next time
+fn write_paths(list: &[(u32, String)]) -> String {
+    let lines: Vec<String> = list.iter().map(|(i, p)| format!("{i} {p}\n")).collect();
+    format!("{KNOWN}\n{}end\n", lines.concat())
+}
+
+/// `None` for other versions and for files that are not whole
+fn read_paths(text: &str) -> Option<Vec<(u32, String)>> {
+    let list = text.strip_prefix(KNOWN)?.strip_prefix('\n')?.strip_suffix("end\n")?;
+    list.lines().map(|l| l.split_once(' ').and_then(|(i, p)| Some((i.parse().ok()?, p.to_owned())))).collect()
 }
 
 type UnpackedPack = HashMap<u64, Arc<Vec<u8>>>;
@@ -114,7 +132,8 @@ impl Trpfs {
             }
         }
         let marked = packs.iter().any(|p| p.name.starts_with("arc/ik_"));
-        Ok(Self { blob, packs, files, pack_files, cache: Mutex::default(), marked })
+        let print = sha256(&index)[..8].iter().map(|b| format!("{b:02x}")).collect();
+        Ok(Self { blob, packs, files, pack_files, cache: Mutex::default(), marked, print })
     }
 
     pub fn missing_packs(&self) -> usize {
@@ -140,8 +159,8 @@ impl Trpfs {
             return hash;
         }
         let marked = match path.strip_prefix("world/") {
-            Some(rest) => hash_path(&format!("world/{MARK}{rest}")),
-            None => hash_path(&format!("{MARK}{path}")),
+            Some(rest) => extend_hash(extend_hash(hash_path("world/"), MARK), rest),
+            None => extend_hash(hash_path(MARK), path),
         };
         if self.files.contains_key(&marked) { marked } else { hash }
     }
@@ -218,6 +237,23 @@ impl Trpfs {
             cache.remove(0);
         }
         Ok(out)
+    }
+
+    /// The paths of [`Self::solve_paths`]. Finding them takes a while, so they are
+    /// kept in `folder` for the next time.
+    pub fn paths(&self, folder: Option<&Path>) -> Vec<(u32, String)> {
+        let Some(file) = folder.map(|f| f.join(format!("{}.txt", self.print))) else { return self.solve_paths() };
+        // Whatever is in the file, only paths that exist in this game count.
+        let is_right = |(i, path): &(u32, String)| self.pack_of(path) == Some(*i);
+        let known = std::fs::read_to_string(&file).ok().and_then(|t| read_paths(&t));
+        known.filter(|l| l.par_iter().all(is_right)).unwrap_or_else(|| {
+            let found = self.solve_paths();
+            if !found.is_empty() && found.iter().all(is_right) {
+                // Without the file it only takes longer again.
+                let _ = crate::batch::write(&file, write_paths(&found).as_bytes());
+            }
+            found
+        })
     }
 
     /// Recovers the real path of every pack's namesake file. Text packs are
@@ -382,6 +418,15 @@ impl Ends {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn paths_are_kept_whole_or_not_at_all() {
+        let list = vec![(7, "a/b c.trmdl".to_owned()), (12, "d.bntx".to_owned())];
+        let text = write_paths(&list);
+        assert_eq!(read_paths(&text), Some(list));
+        assert_eq!(read_paths(&write_paths(&[])), Some(Vec::new()));
+        assert_eq!([read_paths(&text[..text.len() - 6]), read_paths(&text.replace(KNOWN, "paths 0")), read_paths("")], [None, None, None]);
+    }
 
     #[test]
     fn separators_are_found_again() {

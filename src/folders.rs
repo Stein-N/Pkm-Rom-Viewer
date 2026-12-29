@@ -120,6 +120,12 @@ pub fn settings() -> PathBuf {
     dir.join(NAME).join("settings.json")
 }
 
+/// Folder for what the viewer found out about games and can find out again
+pub fn cache() -> Option<PathBuf> {
+    let base = if cfg!(windows) { std::env::var_os("LOCALAPPDATA").map(PathBuf::from) } else { std::env::home_dir().map(|h| h.join(".cache")) };
+    base.map(|b| b.join(NAME).join("Cache"))
+}
+
 /// The place offered first
 pub fn suggestion() -> PathBuf {
     let home = std::env::home_dir().unwrap_or_default();

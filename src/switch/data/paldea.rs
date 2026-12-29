@@ -5,6 +5,7 @@ use super::tables::{Index, item_id, move_id, stats, type_id};
 use super::texts::Texts;
 use crate::cast::readable;
 use crate::gamedata::Dataset;
+use crate::gamedata::effects;
 use crate::switch::schema::{Row, Sheet, Sheets};
 use crate::switch::trpfs::Trpfs;
 use serde_json::{Map, Value, json};
@@ -156,9 +157,10 @@ impl Paldea<'_> {
             let mut v = json!({
                 "number": id, "price": r.int("Price"), "pocket": word("FieldPocket").map(|p| pocket(&p).to_owned()), "held_effect": r.int("EquipEffect"),
                 "parameter": r.int("EquipPower"), "fling_power": r.int("ThrowPower"), "use_in_field": r.int("FieldFunctionType") != 0,
-                "use_in_battle": r.int("BattleFunctionType") != 0, "description": described.get(id), "effect": effect, "battle_points": r.int("BP"),
-                "consumed": !r.flag("NoSpend"),
+                "use_in_battle": r.int("BattleFunctionType") != 0, "description": described.get(id), "battle_points": r.int("BP"), "consumed": !r.flag("NoSpend"),
             });
+            effects::usual(&mut effect, &mut v);
+            v["effect"] = effect.into();
             if r.int("MachineWaza") > 0 {
                 v["teaches"] = move_id(r.int("MachineWaza"));
             }
@@ -191,7 +193,7 @@ impl Paldea<'_> {
         for (i, r) in self.sheet("RecipeDataArray").iter().flat_map(Sheet::rows).enumerate() {
             let name = texts.name(&format!("pokepicnic_cookname_01_{:02}", i + 1)).unwrap_or_default();
             let part = |kind: &str, count: usize| -> Vec<Value> {
-                (0..count).filter_map(|k| r.word(&format!("{kind}{k}"))).filter(|w| *w != "NONE").map(|w| json!(snake(w))).collect()
+                (0..count).filter_map(|k| r.word(&format!("{kind}{k}"))).filter(|w| *w != "NONE").map(|w| json!({"inner_name": snake(w)})).collect()
             };
             let v = json!({
                 "kind": "sandwich", "number": i + 1, "ingredients": part("Ingredient", 6), "seasonings": part("Seasoning", 4),

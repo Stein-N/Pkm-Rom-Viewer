@@ -121,15 +121,28 @@ fn props(world: &World, view: View, blended: bool, rows: std::ops::Range<f32>, f
     }
 }
 
-/// A world with everything in it, as large as the bounds of its record
-pub fn of_world(world: &World, bounds: &serde_json::Value) -> anyhow::Result<Texture> {
-    use anyhow::Context;
+/// The view of a part of a world between two corners, as x and z
+fn between(corner: [f32; 2], end: [f32; 2]) -> View {
     /// Width of the picture in pixels, at most
     const SIZE: f32 = 2048.0;
-    let side = |end: &str, k: usize| bounds[end][k].as_f64().map(|v| v as f32).context("size of the map");
-    let (corner, end) = ([side("min", 0)?, side("min", 2)?], [side("max", 0)?, side("max", 2)?]);
     let size = [end[0] - corner[0], end[1] - corner[1]].map(|v| v.max(1.0));
-    Ok(draw(world, View { corner, size, scale: (SIZE / size[0].max(size[1])).min(64.0), open: true }))
+    View { corner, size, scale: (SIZE / size[0].max(size[1])).min(64.0), open: true }
+}
+
+/// The view of a whole map, as large as the bounds of its record
+pub fn of_bounds(bounds: &serde_json::Value) -> Option<View> {
+    let side = |end: &str| Some([bounds[end][0].as_f64()? as f32, bounds[end][2].as_f64()? as f32]);
+    Some(between(side("min")?, side("max")?))
+}
+
+/// A world with everything in it. The bounds of a few maps are not known, then
+/// the picture is as large as the world.
+pub fn of_world(world: &World, bounds: &serde_json::Value) -> Texture {
+    let whole = || {
+        let (lo, hi) = world.bounds();
+        between([lo.x, lo.z], [hi.x, hi.z])
+    };
+    draw(world, of_bounds(bounds).unwrap_or_else(whole))
 }
 
 /// Draws the part of a triangle that lies in some rows of the picture.

@@ -11,6 +11,99 @@ use pkm_rom_viewer::switch::{anim::TrinityClip, flat, model, trpfs::Trpfs};
 use std::path::Path;
 use std::time::Instant;
 
+/// For libraries that only name this license
+const BSD: &str = r#"All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are met:
+
+1. Redistributions of source code must retain the above copyright notice, this
+   list of conditions and the following disclaimer.
+
+2. Redistributions in binary form must reproduce the above copyright notice,
+   this list of conditions and the following disclaimer in the documentation
+   and/or other materials provided with the distribution.
+
+3. Neither the name of the copyright holder nor the names of its contributors
+   may be used to endorse or promote products derived from this software
+   without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND
+ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE FOR
+ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
+(INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
+LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON
+ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE."#;
+
+/// Asks cargo for all libraries that end up in the program for Windows, and
+/// collects the texts of their licenses.
+fn licenses() -> Result<String> {
+    use std::collections::{BTreeMap, BTreeSet, HashMap};
+    let cargo = |args: &[&str]| -> Result<Vec<u8>> {
+        let out = std::process::Command::new("cargo").args(args).output()?;
+        anyhow::ensure!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        Ok(out.stdout)
+    };
+    const TARGET: &str = "x86_64-pc-windows-msvc";
+    let tree = String::from_utf8(cargo(&["tree", "--locked", "-e", "normal", "--target", TARGET, "--prefix", "none", "-f", "{p}"])?)?;
+    let used: BTreeSet<(&str, &str)> = tree.lines().filter_map(|l| l.split_once(" v").map(|(n, v)| (n, v.split(' ').next().unwrap_or(v)))).collect();
+    let all: serde_json::Value = serde_json::from_slice(&cargo(&["metadata", "--locked", "--format-version", "1", "--filter-platform", TARGET])?)?;
+    let packages: HashMap<(&str, &str), &serde_json::Value> = all["packages"].as_array().context("packages")?.iter().filter_map(|p| Some(((p["name"].as_str()?, p["version"].as_str()?), p))).collect();
+    let mut list = String::new();
+    let mut texts: BTreeMap<String, (String, Vec<String>)> = BTreeMap::new();
+    for key in used.iter().filter(|k| k.0 != env!("CARGO_PKG_NAME")) {
+        let p = packages.get(key).with_context(|| format!("{} is unknown", key.0))?;
+        let dir = Path::new(p["manifest_path"].as_str().context("path")?).parent().context("folder")?;
+        let label = format!("{} {}", key.0, key.1);
+        list += &format!("{label}: {}{}\n", p["license"].as_str().unwrap_or("see below"), p["repository"].as_str().map_or(String::new(), |r| format!(", {r}")));
+        let mut files: Vec<_> = std::fs::read_dir(dir)?.flatten().map(|e| e.path()).filter(|f| f.is_file()).collect();
+        files.sort();
+        let name = |f: &Path| f.file_name().unwrap_or_default().to_string_lossy().to_uppercase();
+        files.retain(|f| ["LICENSE", "LICENCE", "COPYING", "COPYRIGHT", "NOTICE", "UNLICENSE", "OFL"].iter().any(|n| name(f).starts_with(n)));
+        let kind = p["license"].as_str().unwrap_or_default();
+        // Of several licenses to choose from, one is enough.
+        if !kind.contains("AND") && files.iter().any(|f| name(f).contains("MIT")) {
+            files.retain(|f| name(f).contains("MIT"));
+        }
+        let mut found: Vec<String> = Vec::new();
+        // Fonts have their own beside them, and the program around them another one.
+        let fonts: Vec<_> = std::fs::read_dir(dir.join("fonts")).into_iter().flatten().flatten().map(|e| e.path()).filter(|f| name(f).ends_with(".TXT")).collect();
+        let is_code_named = !files.is_empty();
+        files.extend(fonts);
+        files.sort();
+        for f in files {
+            found.push(String::from_utf8_lossy(&std::fs::read(&f)?).lines().map(str::trim_end).collect::<Vec<_>>().join("\n").trim().to_owned());
+        }
+        found.retain(|t| !t.is_empty());
+        if !is_code_named {
+            found.push(match kind {
+                k if k.contains("MIT") => include_str!("../../LICENSE").replace("\r\n", "\n").replace("(c) 2026 Stein-N", "the authors of the libraries above").trim().to_owned(),
+                "MPL-2.0" => "Mozilla Public License 2.0, https://mozilla.org/MPL/2.0/\nThe source code is available at the addresses in the list, unchanged.".to_owned(),
+                "BSD-3-Clause" => format!("Copyright (c) {}\n{BSD}", p["authors"].as_array().into_iter().flatten().filter_map(|a| a.as_str()).collect::<Vec<_>>().join(", ")),
+                "Apache-2.0" => "Apache License 2.0, https://www.apache.org/licenses/LICENSE-2.0\nThe whole text stands at other libraries in this file.".to_owned(),
+                k => anyhow::bail!("{label} has no text for {k}"),
+            });
+        }
+        for text in found {
+            // The same text with other line breaks
+            let key = text.split_whitespace().collect::<Vec<_>>().join(" ");
+            let entry = texts.entry(key).or_insert_with(|| (text, Vec::new()));
+            if !entry.1.contains(&label) {
+                entry.1.push(label.clone());
+            }
+        }
+    }
+    let mut out = format!("Libraries inside of the Pkm ROM Viewer\n\n{list}");
+    for (text, users) in texts.values() {
+        out += &format!("\n{}\n{}\n\n{text}\n", "=".repeat(78), users.join(", "));
+    }
+    Ok(out)
+}
+
 fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let arg = |i: usize| args.get(i).map(String::as_str).context("missing argument");
@@ -993,6 +1086,25 @@ fn main() -> Result<()> {
                 out
             }).collect();
             found.iter().for_each(|f| println!("{f}"));
+        }
+        // licenses: the libraries inside of the program with their licenses, for THIRD-PARTY.txt
+        "licenses" => print!("{}", licenses()?),
+        // drift <game> <model>: joints that end elsewhere than they began, for each clip
+        "drift" => {
+            let lib = library::open(Path::new(arg(1)?))?;
+            let i = lib.assets().iter().position(|a| a.kind == Kind::Model && (a.name.contains(&args[2]) || a.path.contains(&args[2]))).context("no such model")?;
+            let m = lib.load_model(i, 0)?;
+            for c in &m.clips {
+                let at = |frame: f32| {
+                    let mut p = m.model.rest_pose();
+                    c.clip.apply(&m.model, frame, &mut p);
+                    p.joints
+                };
+                let (a, b) = (at(0.0), at((c.clip.frames() - 1.0).max(0.0)));
+                let moved: Vec<String> = a.iter().zip(&b).enumerate().map(|(j, (a, b))| (j, b.trans - a.trans)).filter(|(_, d)| d.x.hypot(d.z) > 3.0)
+                    .map(|(j, d)| format!("{j} {} {d:.0}", m.model.joint_names.get(j).map_or("", String::as_str))).take(3).collect();
+                if !moved.is_empty() { println!("{}: {}", c.name, moved.join(" | ")); }
+            }
         }
         // props <game> <part of world names>: placed models with their corners, how often they are
         // there and where the first one is; the same model only once

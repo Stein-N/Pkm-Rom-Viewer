@@ -386,7 +386,9 @@ pub fn shops(game: &Game, out: &mut Dataset) {
                 l => json!(numbers(l)),
             };
             let (d, p) = if o.has("ExchangeItem") { (price("ExchangeItem"), price("ExchangeItem")) } else { (price("DExchangeItem"), price("PExchangeItem")) };
-            if d == p {
+            if let Some([low, high]) = d.as_array().filter(|_| d == p).map(Vec::as_slice) {
+                (v["price"], v["max_price"]) = (low.clone(), high.clone());
+            } else if d == p {
                 v["price"] = d;
             } else {
                 v["price_by_edition"] = json!({EDITIONS[0]: d, EDITIONS[1]: p});

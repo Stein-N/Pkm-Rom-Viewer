@@ -462,7 +462,7 @@ impl ArceusSource {
         let data = self.data().context("no data")?;
         let bounds = &data.get(path).context("no such map")?.value["bounds"];
         let world = hisui::load(&self.tree, self.area(path)?)?;
-        let mut picture = topview::of_world(&world, bounds)?;
+        let mut picture = topview::of_world(&world, bounds);
         picture.name = path.trim_start_matches("map/").to_owned();
         Ok(picture)
     }
