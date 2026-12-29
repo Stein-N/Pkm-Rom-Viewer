@@ -5,6 +5,7 @@
 //! `map/24.4`. Records refer to each other by these ids. The README describes
 //! the fields, `check` makes sure that no reference leads nowhere.
 
+pub mod ids;
 pub mod export;
 pub mod languages;
 pub mod table;

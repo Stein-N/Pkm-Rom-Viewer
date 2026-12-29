@@ -5,6 +5,8 @@ use super::texts::{SYSTEM, Texts};
 use crate::bytes::Bytes;
 use crate::cast::readable;
 use crate::gamedata::Dataset;
+pub use crate::gamedata::ids::{item_id, move_id};
+use crate::gamedata::ids::{ability_id, type_id};
 use crate::n3ds::rom::package;
 use serde_json::{Map, Value, json};
 use std::collections::HashMap;
@@ -32,24 +34,8 @@ pub struct Index {
     files: HashMap<&'static str, usize>,
 }
 
-pub fn move_id(m: u16) -> Value {
-    if m == 0 { Value::Null } else { json!(format!("move/{m}")) }
-}
-
-pub fn item_id(i: u16) -> Value {
-    if i == 0 { Value::Null } else { json!(format!("item/{i}")) }
-}
-
 pub fn pokemon_id(n: usize) -> Value {
     if (1..=807).contains(&n) { json!(format!("pokemon/{n}")) } else { Value::Null }
-}
-
-fn ability_id(a: u8) -> Value {
-    if a == 0 { Value::Null } else { json!(format!("ability/{a}")) }
-}
-
-fn type_id(t: u8) -> Value {
-    json!(format!("type/{t}"))
 }
 
 /// First words of the lists in the languages of the western games: German,

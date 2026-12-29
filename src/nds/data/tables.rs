@@ -5,6 +5,8 @@ use super::files::{Files, Pair};
 use super::texts::Texts;
 use crate::bytes::Bytes;
 use crate::gamedata::Dataset;
+pub use crate::gamedata::ids::{item_id, move_id};
+use crate::gamedata::ids::{ability_id, type_id};
 use crate::nds::rom::{Rom, narc};
 use crate::species;
 use serde_json::{Map, Value, json};
@@ -32,14 +34,6 @@ pub struct Index {
     files: HashMap<&'static str, usize>,
 }
 
-pub fn move_id(m: u16) -> Value {
-    if m == 0 { Value::Null } else { json!(format!("move/{m}")) }
-}
-
-pub fn item_id(i: u16) -> Value {
-    if i == 0 { Value::Null } else { json!(format!("item/{i}")) }
-}
-
 /// The highest number in the Pokédex
 pub fn last_pokemon(pair: Pair) -> usize {
     if pair.fifth() { 649 } else { 493 }
@@ -47,14 +41,6 @@ pub fn last_pokemon(pair: Pair) -> usize {
 
 pub fn pokemon_id(n: usize) -> Value {
     if (1..=649).contains(&n) { json!(format!("pokemon/{n}")) } else { Value::Null }
-}
-
-fn ability_id(a: u8) -> Value {
-    if a == 0 { Value::Null } else { json!(format!("ability/{a}")) }
-}
-
-fn type_id(t: u8) -> Value {
-    json!(format!("type/{t}"))
 }
 
 /// Forms with own values in the fourth generation, where only the program
