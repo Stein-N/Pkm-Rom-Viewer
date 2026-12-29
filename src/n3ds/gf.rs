@@ -395,7 +395,7 @@ impl GfModel<'_> {
         let shader = shaders.iter().find(|s| s.name == shader).with_context(|| format!("shader {shader} missing"))?;
         shader.commands.iter().for_each(|&(reg, v)| out.command(reg, v));
         let own = commands(r.bytes(length)?)?;
-        out.sets = coordinate_sets(&own).filter(|s| has_waves_apart(*s, &out.units[0].texture));
+        out.sets = coordinate_sets(&own).filter(|s| has_waves_apart(*s, [0, 1].map(|u| out.units[u].texture.as_str())));
         own.into_iter().for_each(|(reg, v)| out.command(reg, v));
         for (stage, n) in assigned.iter().enumerate() {
             let color = match n {
@@ -427,8 +427,10 @@ fn coordinate_sets(commands: &[(u32, u32)]) -> Option<[usize; 3]> {
 
 /// Whether it is water with a picture that has its color by depth and another one with its
 /// waves. Other materials look right without their own coordinates.
-fn has_waves_apart(sets: [usize; 3], first: &str) -> bool {
-    sets == [1, 0, 1] && (first.contains("water") || first.starts_with("com_sea_"))
+fn has_waves_apart(sets: [usize; 3], [color, waves]: [&str; 2]) -> bool {
+    let water = color.contains("water") || color.starts_with("com_sea_");
+    // Rivers in Ultra Space have the waves of the sea.
+    sets == [1, 0, 1] && water || sets[..2] == [1, 0] && waves == "com_seabase" && !color.starts_with("com_sea")
 }
 
 /// The color of the sea is a picture of a whole day, from noon to noon, and from deep
@@ -725,7 +727,8 @@ mod tests {
         // A reflection, and none at all
         assert_eq!(coordinate_sets(&value([0.0, 0.0, 4.0, 0.0])), None);
         assert_eq!(coordinate_sets(&value([0.0; 4])[..3]), None);
-        assert!(has_waves_apart([1, 0, 1], "f9_water02") && !has_waves_apart([0, 1, 2], "f9_water02") && !has_waves_apart([1, 0, 1], "f9_rock01"));
+        assert!(has_waves_apart([1, 0, 1], ["f9_water02", "x"]) && !has_waves_apart([0, 1, 2], ["f9_water02", "x"]) && !has_waves_apart([1, 0, 1], ["f9_rock01", "x"]));
+        assert!(has_waves_apart([1, 0, 0], ["f9_gr06", "com_seabase"]) && !has_waves_apart([1, 0, 1], ["com_seacolor", "com_seabase"]));
         // The color comes from the first picture, and the waves are its mean in all places.
         let image = |name: &str, p: [[u8; 4]; 2]| Texture { name: name.into(), width: 2, height: 1, rgba: p.concat(), ..Default::default() };
         let mut paint = Paint { exact: true, sets, ..Default::default() };
