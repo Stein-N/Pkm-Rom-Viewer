@@ -49,7 +49,7 @@ const FIELDS: &[(&str, &str)] = &[
     ("min_level", "ab Level"), ("missing_group", "Oberbegriff (ohne Namen)"), ("missing_item", "Item (nicht im Spiel)"), ("model", "Modell"), ("money_rate", "Preisgeld (Rohwert)"),
     ("motion", "Haltung"), ("move", "Attacke"), ("movement", "Bewegung"), ("moves", "Attacken"), ("music", "Musik"),
     ("music_by_time", "Musik nach Zeit"), ("music_changes", "Musik wechselt mit"), ("music_name", "Name der Musik"),
-    ("music_number", "Nummer der Musik"), ("natural_gift_power", "Stärke von Beerenkräfte"), ("natural_gift_type", "Typ von Beerenkräfte"), ("nature", "Wesen"), ("needs_flag", "Braucht Schalter"), ("needs_flash", "Braucht Blitz"),
+    ("music_number", "Nummer der Musik"), ("natural_gift_power", "Stärke von Beerenkräfte"), ("natural_gift_type", "Typ von Beerenkräfte"), ("nature", "Wesen"), ("needs_character", "Braucht Bewohner"), ("needs_flag", "Braucht Schalter"), ("needs_flash", "Braucht Blitz"),
     ("needs_itemfinder", "Nur mit Itemsucher"), ("needs_national_dex", "Braucht Nationaldex"), ("needs_objects", "Braucht Objekte"),
     ("needs_scenario", "Braucht Ereignis"), ("next", "Nächste Karten"), ("nickname", "Spitzname"), ("night", "Nacht"), ("note", "Hinweis"), ("number", "Nummer"),
     ("object", "Objekt"), ("objects", "Objekte"), ("offers", "Angebot"), ("offset", "Versatz"), ("on_rail", "Auf einer Linie statt im Raster"), ("one_of", "Eines davon"), ("only_if_event", "Nur bei Ereignis"),

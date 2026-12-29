@@ -422,7 +422,7 @@ Die Kollision liest der Viewer erst, wenn man sie einschaltet. Strahlender Diama
 - Pokopia: Das Spiel speichert seine Welt in 792 Kartenstücken aus Blöcken und Gegenständen. Jedes ist eine eigene Karte, ein Block ist ein Meter.
   Wo die Stücke in der Welt liegen, haben wir nicht gefunden. Bei 19 Paaren und Gruppen setzen sich die Ränder Block für Block fort, sie stehen
   zusätzlich als „Zusammenhängende Kartenstücke“ in der Liste. Die Flächen der Blöcke kommen aus den Bildern ihrer Items, auf denen jeder Block als
-  Würfel zu sehen ist. Blöcke ohne solches Bild sind grau, das sind vor allem Gestein tief im Boden und unbenannte Blöcke. Wasser und Lava sind einfarbig. Etwa jeder zwanzigste
+  Würfel zu sehen ist. Blöcke ohne solches Bild sind grau, die meisten davon haben auch keinen Namen. Wasser und Lava sind einfarbig. Etwa jeder zwanzigste
   Gegenstand fehlt, weil sein Modell nicht zu finden war. Personen stehen dort, wo ein Skript sie hinstellt oder sucht. Die Kollision umfasst nur
   die Blöcke, nicht die Gegenstände.
 
@@ -995,18 +995,19 @@ Zeilenbreite und darüber, dass ihre Werte auf vorhandene Einträge zeigen.
 | Items | Zeilen zu 56 Byte: Name, Kategorie, Bild, Wert und was das Item setzt (Block oder Gegenstand) |
 | Rezepte | 44 Byte: Ergebnis, bis zu fünf Zutaten und deren Anzahl |
 | Pokémon | 104 Byte je Bewohner: Pokédex-Zeile, Typen, Talente, Vorlieben, Geschmack, liebste Umgebung |
-| Lebensräume | 16 Byte je Bestandteil, 40 Byte je Besucher mit Gewicht, Tageszeit, Wetter und Vorentwicklung |
+| Lebensräume | 16 Byte je Bestandteil, 40 Byte je Besucher mit Gewicht, Tageszeit, Wetter und Bewohner, die dafür nötig sind |
 | Gegenstand → Modell | drei Tabellen hintereinander bis zum internen Namen des Modells |
 | Kartenstücke | Gegenstände mit Platz und Drehung, danach je Feld die Blöcke von unten nach oben. Größe und nummerierte Stellen stehen in einer eigenen Datei |
 | Gespräche | 16 Byte je Textzeile: Sprecher, Gespräch, Szene, Zeile |
 | Skripte | Schritte aus Bedingungen und Befehlen, beides Nummern mit fester Zahl von Werten |
 
 - `pokemon`: Zahl der Nationalen Zählung, Formen und besondere Bewohner als `pokemon/25.1`. `abilities` sind die Talente, `likes` die Vorlieben,
-  `flavor` der Geschmack, `environment` die liebste Umgebung, `habitats` die Lebensräume. `evolutions` nennt nur, was folgt, nicht wodurch.
+  `flavor` der Geschmack, `environment` die liebste Umgebung, `habitats` die Lebensräume.
 - `characters`: alle, die etwas sagen können, mit ihrem Pokémon. Für einige gibt es mehrere Nummern.
 - `habitats`: `parts` sind die Bestandteile, wie sie das Bild im Habitatdex zeigt, `group` steht für „beliebiger Tisch“ und Ähnliches. Unter `slots` ist
   `weight` das Gewicht beim Erscheinen (1300 häufig, 6 selten). `time` und `weather` fehlen, wenn es keine Bedingung gibt. Beim Wetter ist nur Regen
-  gesichert, andere Werte bleiben Nummern.
+  gesichert, andere Werte bleiben Nummern. `needs_character` ist meist die Vorentwicklung, bei Paaren wie Plusle und Minun der Partner; wir nehmen
+  an, dass er schon da sein muss.
 - `goods`: die Bausätze. `quests`: Wünsche der Bewohner (`request`) und Herausforderungen (`challenge`).
 - `shops`: Listen von Angeboten. Wer sie hat und womit man zahlt, steht nicht dabei. Dass die Zahl ein Preis ist, schließen wir aus den runden Beträgen.
 - `value` bei Items ist ein Rohwert.

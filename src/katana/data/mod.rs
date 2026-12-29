@@ -196,16 +196,10 @@ fn pokemon(game: &Game, texts: &Texts, files: &Files, species: &[String], out: &
     }
     let c = &game.characters;
     let people: HashMap<usize, String> = (0..c.rows).filter(|row| texts.name(List::Characters, *row).is_some()).filter_map(|row| Some((row, ids.get(&c.short(row, character::RESIDENT))?.clone()))).collect();
-    let (mut homes, mut later): (BTreeMap<String, Vec<Value>>, BTreeMap<String, Vec<Value>>) = Default::default();
+    let mut homes: BTreeMap<String, Vec<Value>> = BTreeMap::new();
     let v = &game.visitors;
     for row in 0..v.rows {
         let Some(who) = people.get(&v.short(row, visitor::CHARACTER)) else { continue };
-        if let Some(before) = people.get(&v.short(row, visitor::BEFORE)).filter(|b| *b != who) {
-            let (list, next) = (later.entry(before.clone()).or_default(), json!({"to": who}));
-            if !list.contains(&next) {
-                list.push(next);
-            }
-        }
         let habitat = v.short(row, visitor::HABITAT);
         if texts.name(List::Habitats, habitat).is_some() {
             let mut place = visit(v, row);
@@ -231,7 +225,7 @@ fn pokemon(game: &Game, texts: &Texts, files: &Files, species: &[String], out: &
                 "likes": list(resident::LIKES, &|l| texts.name(List::Likes, l).map(Value::from)),
                 "flavor": FLAVORS.get(r.byte(row, resident::FLAVOR)).filter(|f| !f.is_empty()),
                 "environment": surroundings.first(),
-                "habitats": homes.get(id).cloned().unwrap_or_default(), "evolutions": later.get(id).cloned().unwrap_or_default(),
+                "habitats": homes.get(id).cloned().unwrap_or_default(), 
                 "icon": nth(&files.portraits), "model": nth(&files.models), "cry": files.cries.get(n),
             });
             let mut value = value;
@@ -263,7 +257,8 @@ fn visit(v: &tables::Table, row: usize) -> Value {
         0 => Value::Null,
         n => json!(n),
     };
-    filled(json!({"weight": v.short(row, visitor::WEIGHT), "time": time, "weather": weather}))
+    let needs = Some(v.short(row, visitor::NEEDS)).filter(|n| *n > 0).map(|n| id_of("character", n));
+    filled(json!({"weight": v.short(row, visitor::WEIGHT), "time": time, "weather": weather, "needs_character": needs}))
 }
 
 fn lists(texts: &Texts, out: &mut Dataset) {
@@ -441,7 +436,7 @@ mod tests {
         files.push((77, table(20, 2, &[(1, offer::ITEM, 6), (1, offer::QUANTITY, 10), (1, offer::PRICE, 500), (1, offer::LIST, 81)])));
         files.push((73, table(104, 4, &[(1, resident::DEX, 1), (2, resident::DEX, 4), (3, resident::DEX, 4), (3, resident::FLAVOR, 1)])));
         files.push((74, table(48, 13, &[(10, character::RESIDENT, 2), (12, character::RESIDENT, 3)])));
-        files.push((75, table(40, 3, &[(1, visitor::CHARACTER, 12), (1, visitor::HABITAT, 3), (1, visitor::BEFORE, 10), (1, visitor::WEIGHT, 1300), (1, visitor::TIME, 4), (1, visitor::WEATHER, 5)])));
+        files.push((75, table(40, 3, &[(1, visitor::CHARACTER, 12), (1, visitor::HABITAT, 3), (1, visitor::NEEDS, 10), (1, visitor::WEIGHT, 1300), (1, visitor::TIME, 4), (1, visitor::WEATHER, 5)])));
         files.push((76, table(16, 4, &[(0, part::OBJECT, 9), (0, part::HABITAT, 3), (0, part::IS_GROUP, 1), (0, part::VIEW, 2), (1, part::OBJECT, 9), (1, part::HABITAT, 3), (1, part::IS_GROUP, 1), (1, part::VIEW, 2), (2, part::OBJECT, 9), (2, part::HABITAT, 1), (2, part::IS_GROUP, 1)])));
         let dir = std::env::temp_dir().join(format!("pkm-pokopia-data-{}", std::process::id()));
         write(&dir, &files);
@@ -458,10 +453,10 @@ mod tests {
         // The table with an item that has no name says less.
         assert_eq!(get("recipe/1"), json!({"id": "recipe/1", "name": "Topf", "number": 1, "result": "item/6", "quantity": 10, "ingredients": [{"item": "item/5", "quantity": 4}]}));
         assert_eq!(get("shop/81")["offers"], json!([{"item": "item/6", "quantity": 10, "price": 500}]));
-        assert_eq!(get("habitat/3")["slots"], json!([{"weight": 1300, "time": "night", "weather": "rain", "pokemon": "pokemon/6", "character": "character/12"}]));
+        assert_eq!(get("habitat/3")["slots"], json!([{"weight": 1300, "time": "night", "weather": "rain", "needs_character": "character/10", "pokemon": "pokemon/6", "character": "character/12"}]));
         assert_eq!((get("habitat/3")["parts"].clone(), get("habitat/1")["parts"].clone()), (json!([{"item": "item/5", "quantity": 2}]), json!([])));
         assert_eq!((get("pokemon/6")["icon"].clone(), get("pokemon/6")["model"].clone(), get("pokemon/6")["flavor"].clone()), (json!("icon_poke_0106_00"), json!("PM00006_X"), json!("spicy")));
-        assert_eq!((get("pokemon/66")["evolutions"].clone(), get("character/10")["pokemon"].clone()), (json!([{"to": "pokemon/6"}]), json!("pokemon/66")));
+        assert_eq!((get("pokemon/6")["habitats"][0]["habitat"].clone(), get("character/10")["pokemon"].clone()), (json!("habitat/3"), json!("pokemon/66")));
         assert_eq!((get("text/46/1")["mentions"].clone(), get("text/37/3")["text"].clone(), d.languages.len()), (json!(["item/5"]), json!("Grünes\nGras"), 8));
         assert_eq!(d.languages[0].texts().get("text/10/3").map(String::as_str), Some("grass"));
         assert!(read(&Basics::read(&tables), &tables, &plans, &[], &[], &[], |n| n).table("pokemon").is_empty());

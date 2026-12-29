@@ -189,7 +189,8 @@ pub mod part {
 pub mod visitor {
     pub const CHARACTER: usize = 4;
     pub const HABITAT: usize = 10;
-    pub const BEFORE: usize = 12;
+    /// Mostly what it evolves from, for some their counterpart
+    pub const NEEDS: usize = 12;
     pub const WEIGHT: usize = 28;
     pub const TIME: usize = 34;
     pub const WEATHER: usize = 36;
