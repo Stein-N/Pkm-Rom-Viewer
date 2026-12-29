@@ -537,6 +537,17 @@ fn main() -> Result<()> {
                     }
                 }
             }
+            // Some worlds have their ground in placed models.
+            for (p, m) in w.props.iter().flat_map(|p| p.spots.iter().map(move |m| (p, m))) {
+                let Some(l) = p.levels.first() else { continue };
+                for t in l.batches.iter().flat_map(|b| l.indices[b.1.start as usize..b.1.end as usize].as_chunks::<3>().0) {
+                    let t = t.map(|i| m.transform_point3(l.vertices[i as usize].pos.into())).map(|v| glam::Vec2::new(v.x, v.z));
+                    let (lo, hi) = (t[0].min(t[1]).min(t[2]), t[0].max(t[1]).max(t[2]));
+                    for x in square(lo.x)..=square(hi.x) {
+                        (square(lo.y)..=square(hi.y)).for_each(|y| ground.entry((x, y)).or_default().push(t));
+                    }
+                }
+            }
             let below = |p: glam::Vec2| ground.get(&(square(p.x), square(p.y))).into_iter().flatten().any(|t| {
                 let side = |a: glam::Vec2, b: glam::Vec2| (b - a).perp_dot(p - a);
                 let s = [side(t[0], t[1]), side(t[1], t[2]), side(t[2], t[0])];
@@ -594,14 +605,15 @@ fn main() -> Result<()> {
             for r in data.table("maps") {
                 let m = &r.value["matrix"];
                 let Some(g) = w.grids.iter().find(|g| m["number"].as_u64() == Some(g.matrix as u64)) else { continue };
-                let corner = [&m["x"], &m["y"]].map(|v| v.as_f64().unwrap_or(0.0) as f32 * m["fields"].as_f64().unwrap_or(1.0) as f32);
+                let corner = [&m["x"], &m["y"]].map(|v| v.as_f64().unwrap_or(0.0) as f32 * m["fields"].as_f64().unwrap_or(32.0) as f32);
+                let near = g.unit / 16.0;
                 let mut out = Vec::new();
                 for key in ["people", "warps", "signs", "triggers", "hidden_items"] {
                     let list = r.value[key].as_array().into_iter().flatten().filter_map(|e| Some([e["x"].as_f64()? as f32, e["y"].as_f64()? as f32]));
                     let list: Vec<bool> = list.map(|[x, y]| {
                         let p = (g.place)(glam::Vec3::new(corner[0] + x + 0.5, 0.0, corner[1] + y + 0.5) * g.unit);
                         // One on the edge may miss it by a hair.
-                        [[0.0, 0.0], [6.0, 0.0], [-6.0, 0.0], [0.0, 6.0], [0.0, -6.0]].iter().any(|[a, b]| below(glam::Vec2::new(p.x + a, p.z + b)))
+                        [[0.0, 0.0], [6.0, 0.0], [-6.0, 0.0], [0.0, 6.0], [0.0, -6.0]].iter().any(|[a, b]| below(glam::Vec2::new(p.x + a * near, p.z + b * near)))
                     }).collect();
                     let without = list.iter().filter(|b| !**b).count();
                     (all, missing) = (all + list.len(), missing + without);
