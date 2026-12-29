@@ -450,7 +450,10 @@ pub fn from_scripts(out: &mut Dataset) {
             continue;
         }
         let (mut open, mut seen) = (vec![s.id.as_str()], BTreeSet::new());
-        while let Some(id) = open.pop().filter(|i| seen.insert(*i)) {
+        while let Some(id) = open.pop() {
+            if !seen.insert(id) {
+                continue;
+            }
             let l = whose.entry(id).or_default();
             users.iter().for_each(|u| if !l.contains(u) { l.push(u.clone()) });
             let file = id.split('.').next().unwrap_or_default();

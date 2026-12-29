@@ -139,7 +139,7 @@ impl UnitySource {
 }
 
 /// The object a bundle is there for
-fn prefab(files: &Files, file: usize) -> Result<At> {
+pub(super) fn prefab(files: &Files, file: usize) -> Result<At> {
     let list = files.contained(file)?;
     let found = list.into_iter().find(|(name, at)| name.ends_with(".prefab") && files.class(*at) == class::GAME_OBJECT);
     Ok(found.context("Das Archiv enthält kein Modell")?.1)
@@ -373,7 +373,7 @@ fn places(spots: &[Spot], names: &Names) -> Vec<Entry> {
 }
 
 /// Bundle of a place by the name in the tables: "prefab_map/t01r0101"
-fn bundle(library: &Library, name: &str) -> Option<String> {
+pub(super) fn bundle(library: &Library, name: &str) -> Option<String> {
     let (dir, model) = name.rsplit_once('/')?;
     library.folder(dir).find(|(n, _)| n.eq_ignore_ascii_case(model)).map(|(_, p)| p.to_owned())
 }

@@ -155,6 +155,16 @@ impl Scripts {
         (hands_on && values.len() >= 2).then(|| (values[0], values[1]))
     }
 
+    /// Where doors of a zone lead by its scripts: name of the door, zone, place
+    pub fn doors(&self, zone: &str) -> HashMap<String, (String, usize)> {
+        let files = [format!("sp_{}", zone.to_lowercase()), zone.to_lowercase()].map(|n| self.names.get(&n).copied());
+        let of = |c: &Vec<Arg>| match (self.name(c), c.get(1), c.get(2), c.get(3)) {
+            (Some("_DOOR_TRANSITION_ZONE_SET"), Some(Arg::Text(door)), Some(Arg::Text(to)), Some(Arg::Number(n))) => Some((door.clone(), (to.clone(), *n as usize))),
+            _ => None,
+        };
+        self.list.iter().filter(|s| files.contains(&Some(s.file))).flat_map(|s| s.commands.iter().filter_map(of)).collect()
+    }
+
     /// Scripts that run by themselves on a map: at the start, or while a
     /// variable has a value
     pub fn setup(&mut self, zone: &str, map: &str, game: &Game) -> (Vec<Value>, Vec<Value>) {
@@ -295,7 +305,10 @@ impl Scripts {
         let mut whose: Vec<Users> = done.iter().map(|_| Users::new()).collect();
         for (start, users) in &self.users {
             let (mut open, mut seen) = (vec![*start], BTreeSet::new());
-            while let Some(i) = open.pop().filter(|i| seen.insert(*i)) {
+            while let Some(i) = open.pop() {
+                if !seen.insert(i) {
+                    continue;
+                }
                 users.iter().for_each(|u| if !whose[i].contains(u) { whose[i].push(u.clone()) });
                 open.extend(done[i].calls.iter().filter(|c| !seen.contains(c)));
             }

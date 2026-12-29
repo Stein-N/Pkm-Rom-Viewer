@@ -1,13 +1,17 @@
 //! Zones of the game as maps with fields, like those of the games for the DS:
 //! the outside is one large grid, rooms have a grid of their own.
 
+use super::super::files::{Files, Library};
+use super::super::model::{self, Door};
 use super::super::value::Value as Object;
+use super::super::{source, world};
 use super::scripts::Scripts;
 use super::texts::Texts;
 use super::{Game, id_of};
 use crate::gamedata::{Dataset, field, grid};
 use crate::nds::data::MOVEMENTS;
 use crate::switch::data::tables::item_id;
+use rayon::prelude::*;
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -44,7 +48,8 @@ pub struct Zone {
 
 pub struct Zones {
     pub list: Vec<Zone>,
-    outside: Vec<i64>,
+    /// Numbers of the zones in the pieces of the shared grids, and their width
+    grids: HashMap<usize, (Vec<i64>, i64)>,
 }
 
 /// Where a zone is, for worlds and pictures
@@ -82,7 +87,7 @@ impl Zones {
         let mut matrices: HashMap<i64, Option<(Object, i64)>> = HashMap::new();
         let mut blocks: HashMap<i64, Option<Vec<i64>>> = HashMap::new();
         let mut grids: HashMap<i64, Option<(Vec<i64>, i64)>> = HashMap::new();
-        let mut outside = Vec::new();
+        let mut shared: HashMap<usize, (Vec<i64>, i64)> = HashMap::new();
         let mut list: Vec<Zone> = Vec::new();
         // Several zones have the same rooms.
         let mut rooms: HashMap<String, usize> = HashMap::new();
@@ -109,9 +114,7 @@ impl Zones {
                     // Zones of the outside have some pieces of a common grid.
                     let mine: Vec<(i64, i64)> = ids.iter().enumerate().filter(|(_, id)| **id == number).map(|(i, _)| (i as i64 % *wide, i as i64 / *wide)).collect();
                     zone.matrix = if *wide == COLUMNS { OUTSIDE } else { SAFARI };
-                    if zone.matrix == OUTSIDE && outside.is_empty() {
-                        outside.clone_from(ids);
-                    }
+                    shared.entry(zone.matrix).or_insert_with(|| (ids.clone(), *wide));
                     if let (Some(x0), Some(y0), Some(x1), Some(y1)) = (mine.iter().map(|c| c.0).min(), mine.iter().map(|c| c.1).min(), mine.iter().map(|c| c.0).max(), mine.iter().map(|c| c.1).max()) {
                         (zone.x, zone.y, zone.width, zone.height) = (x0, y0, x1 - x0 + 1, y1 - y0 + 1);
                         for y in y0..=y1 {
@@ -134,7 +137,7 @@ impl Zones {
             zone.data = z.clone();
             list.push(zone);
         }
-        Self { list, outside }
+        Self { list, grids: shared }
     }
 
     pub fn spots(&self) -> Vec<Spot> {
@@ -154,10 +157,11 @@ impl Zones {
         Some(format!("map/{}", z.name))
     }
 
-    /// The zone at a field of the outside
-    fn at(&self, x: i64, y: i64) -> Option<usize> {
-        let cell = usize::try_from((y / PIECE) * COLUMNS + x / PIECE).ok().filter(|_| x >= 0 && y >= 0 && x < COLUMNS * PIECE)?;
-        usize::try_from(*self.outside.get(cell)?).ok().filter(|z| *z < self.list.len())
+    /// The zone at a field of a grid that several zones share
+    fn at(&self, matrix: usize, x: i64, y: i64) -> Option<usize> {
+        let (ids, wide) = self.grids.get(&matrix)?;
+        let cell = usize::try_from((y / PIECE) * wide + x / PIECE).ok().filter(|_| x >= 0 && y >= 0 && x < wide * PIECE)?;
+        usize::try_from(*ids.get(cell)?).ok().filter(|z| *z < self.list.len())
     }
 }
 
@@ -280,9 +284,12 @@ fn model(game: &Game, bundle: &str) -> Option<String> {
 impl Writer<'_, '_> {
     /// Zone and field of a thing. The outside counts from the corner of the
     /// grid, some things have their place in the world instead.
-    fn place(&self, own: Option<usize>, is_outside: bool, x: f32, y: f32) -> Option<(usize, i64, i64)> {
+    fn place(&self, own: Option<usize>, grid: Option<usize>, x: f32, y: f32) -> Option<(usize, i64, i64)> {
         let (x, y) = (corner_of(x), y.floor() as i64);
-        let zone = if is_outside { self.zones.at(x, y).filter(|z| self.zones.list[*z].matrix == OUTSIDE).or(own)? } else { own? };
+        let zone = match grid {
+            Some(g) => self.zones.at(g, x, y).or(own.filter(|z| self.zones.list[*z].matrix == g))?,
+            None => own?,
+        };
         let z = &self.zones.list[zone];
         Some((zone, x - z.x * PIECE, y - z.y * PIECE))
     }
@@ -327,8 +334,8 @@ impl Writer<'_, '_> {
         v
     }
 
-    fn placed(&self, d: &Object, own: Option<usize>, is_outside: bool, scripts: &mut Scripts, all: &mut [Things]) {
-        let Some((zone, x, y)) = self.place(own, is_outside, d.get("Position.x").float(), d.get("Position.y").float()) else { return };
+    fn placed(&self, d: &Object, own: Option<usize>, grid: Option<usize>, scripts: &mut Scripts, all: &mut [Things]) {
+        let Some((zone, x, y)) = self.place(own, grid, d.get("Position.x").float(), d.get("Position.y").float()) else { return };
         let near = self.zones.list[zone].name.to_lowercase();
         let map = format!("map/{}", self.zones.list[zone].name);
         let label = d.get("TalkLabel").text();
@@ -356,8 +363,8 @@ impl Writer<'_, '_> {
         all[zone].people.push(v);
     }
 
-    fn trigger(&self, d: &Object, own: Option<usize>, is_outside: bool, scripts: &mut Scripts, all: &mut [Things]) {
-        let Some((zone, x, y)) = self.place(own, is_outside, d.get("Position.x").float(), d.get("Position.y").float()) else { return };
+    fn trigger(&self, d: &Object, own: Option<usize>, grid: Option<usize>, scripts: &mut Scripts, all: &mut [Things]) {
+        let Some((zone, x, y)) = self.place(own, grid, d.get("Position.x").float(), d.get("Position.y").float()) else { return };
         let n = all[zone].triggers.len();
         let map = format!("map/{}", self.zones.list[zone].name);
         let script = scripts.used(d.get("ContactLabel").text(), &self.zones.list[zone].name.to_lowercase(), &map, &format!("trigger/{n}"));
@@ -368,12 +375,12 @@ impl Writer<'_, '_> {
         }));
     }
 
-    fn warp(&self, d: &Object, own: Option<usize>, is_outside: bool, all: &mut [Things]) {
+    fn warp(&self, d: &Object, own: Option<usize>, grid: Option<usize>, all: &mut [Things]) {
         // Which way one has to walk, none if it is enough to stand there
         let way = [None, Some("left"), Some("down"), Some("right"), Some("up")].get(d.get("InputDir").size()).copied().flatten();
         let (first, width) = covered(d.get("Position.x").float().abs(), d.get("Size.x").float(), way == Some("right"));
         let (top, depth) = covered(d.get("Position.z").float(), d.get("Size.y").float(), way == Some("down"));
-        let Some((zone, x, y)) = self.place(own, is_outside, first as f32, top as f32) else { return };
+        let Some((zone, x, y)) = self.place(own, grid, first as f32, top as f32) else { return };
         let n = all[zone].warps.len();
         let (to, place) = (d.get("WarpZone").int(), d.get("WarpIndex").size());
         let target = usize::try_from(to).ok().and_then(|t| self.zones.list.get(t));
@@ -391,6 +398,55 @@ impl Writer<'_, '_> {
         }
         all[zone].warps.push(v);
     }
+
+    /// The field in front of which a door stands is the nearest one that is a door.
+    fn door(&self, d: &Door, (to, place): (i64, usize), zone: usize, wet: &HashSet<i64>, all: &mut [Things]) {
+        let grid = Some(self.zones.list[zone].matrix).filter(|m| *m <= SAFARI);
+        let (x, z) = (d.at.x, d.at.z - 0.5);
+        let Some((zone, ..)) = self.place(Some(zone), grid, x, z) else { return };
+        let frame = &self.zones.list[zone];
+        let (x, z) = (x - (frame.x * PIECE) as f32, z - (frame.y * PIECE) as f32);
+        let is_door = |x: i64, y: i64| frame.ground(x, y).is_some_and(|g| sign(g, wet, &HashSet::new()).0 == field::DOOR);
+        let near = (-2..=2).flat_map(|b| (-2..=2).map(move |a| (a, b))).map(|(a, b)| (x.floor() as i64 + a, z.floor() as i64 + b)).filter(|(a, b)| *a >= 0 && *b >= 0 && is_door(*a, *b));
+        let away = |c: &(i64, i64)| (c.0 as f32 + 0.5 - x).hypot(c.1 as f32 + 0.5 - z);
+        let (fx, fy) = near.min_by(|a, b| away(a).total_cmp(&away(b))).unwrap_or((x.floor() as i64, z.floor() as i64));
+        let target = usize::try_from(to).ok().and_then(|t| self.zones.list.get(t));
+        // Tables may already have the same one.
+        let Some(to) = self.zones.id(to).filter(|_| fx >= 0 && fy >= 0 && fx < frame.width * PIECE && fy < frame.height * PIECE) else { return };
+        if all[zone].warps.iter().any(|w| w["to_map"] == json!(to) && w["x"] == json!(fx) && w["y"] == json!(fy)) {
+            return;
+        }
+        let mut v = json!({"number": all[zone].warps.len(), "inner_name": d.name, "kind": "door", "x": fx, "y": fy, "height": tidy(d.at.y), "to_warp": place, "to_map": to, "to_x": null, "to_y": null, "enter_facing": "up"});
+        if let (Some(t), Some(e)) = (target, target.and_then(|t| t.data.get("Locators").list().get(place))) {
+            (v["to_x"], v["to_y"]) = (json!(corner_of(e.get("x").float()) - t.x * PIECE), json!(e.get("y").float().floor() as i64 - t.y * PIECE));
+        }
+        if !d.open {
+            v["closed"] = json!(true);
+        }
+        all[zone].warps.push(v);
+    }
+}
+
+/// Doors of the buildings, which are in the models: zones of the bundle and door
+pub fn doors(library: &Library, zones: &Zones) -> Vec<(Vec<usize>, Door)> {
+    let mut by: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+    for (i, z) in zones.list.iter().enumerate() {
+        if let Some(b) = source::bundle(library, z.data.get("AssetBundleName").text()) {
+            by.entry(b).or_default().push(i);
+        }
+    }
+    let shared = |z: usize| zones.list[z].matrix <= SAFARI;
+    let bundles: Vec<String> = by.iter().filter(|(_, z)| shared(z[0])).map(|e| e.0.clone()).collect();
+    let owners: Vec<(String, String)> = by.iter().flat_map(|(b, l)| l.iter().map(|z| (zones.list[*z].name.clone(), b.clone()))).filter(|(_, b)| bundles.contains(b)).collect();
+    let parts: HashMap<String, HashSet<String>> = world::parts(&bundles, &owners).into_iter().map(|p| (p.bundle, p.others)).collect();
+    let read = |(b, list): (&String, &Vec<usize>)| -> Vec<(Vec<usize>, Door)> {
+        let mut files = Files::new(library);
+        let none = HashSet::new();
+        let others = parts.get(b).unwrap_or(&none);
+        let found = files.open(b).and_then(|f| source::prefab(&files, f)).and_then(|top| model::doors(&mut files, top, &|n| others.contains(&n.to_uppercase())));
+        found.unwrap_or_default().into_iter().map(|d| (list.clone(), d)).collect()
+    };
+    by.par_iter().flat_map_iter(read).collect()
 }
 
 /// Which map of the outside is behind each edge, and by how many fields its
@@ -403,7 +459,7 @@ fn connections(zones: &Zones, z: &Zone, number: usize) -> Vec<Value> {
     for (i, _) in z.cells.iter().enumerate().filter(|c| *c.1) {
         let (x, y) = (z.x + i as i64 % z.width, z.y + i as i64 / z.width);
         for (d, (name, dx, dy)) in [("north", 0, -1), ("south", 0, 1), ("west", -1, 0), ("east", 1, 0)].into_iter().enumerate() {
-            let Some(other) = zones.at((x + dx) * PIECE, (y + dy) * PIECE).filter(|o| *o != number) else { continue };
+            let Some(other) = zones.at(OUTSIDE, (x + dx) * PIECE, (y + dy) * PIECE).filter(|o| *o != number) else { continue };
             let f = &zones.list[other];
             let offset = if dx == 0 { f.x - z.x } else { f.y - z.y };
             out.entry((d, other)).or_insert_with(|| json!({"direction": name, "map": format!("map/{}", f.name), "offset": offset * PIECE}));
@@ -421,7 +477,40 @@ fn name_of(texts: &Texts, z: &Zone) -> String {
     title(texts, z).map_or(z.name.clone(), |t| format!("{t} · {}", z.name))
 }
 
-pub fn write(game: &Game, zones: &Zones, trainers: &HashMap<i64, String>, scripts: &mut Scripts, texts: &mut Texts, out: &mut Dataset) {
+/// Things of the zones that have tables of their own: where berries grow, and
+/// in the Grand Underground where Pokémon and people appear
+fn extras(game: &Game, zones: &Zones) -> HashMap<usize, BTreeMap<&'static str, Vec<Value>>> {
+    let mut out: HashMap<usize, BTreeMap<&'static str, Vec<Value>>> = HashMap::new();
+    let mut add = |zone: &Object, key: &'static str, x: i64, y: i64, v: Value| {
+        let Some((n, z)) = usize::try_from(zone.int()).ok().and_then(|n| Some((n, zones.list.get(n)?))) else { return };
+        let mut v = v;
+        (v["x"], v["y"]) = (json!(x - z.x * PIECE), json!(y - z.y * PIECE));
+        out.entry(n).or_default().entry(key).or_default().push(v);
+    };
+    for k in game.table("KinomiPlaceData").get("Sheet1").list() {
+        let at = |c: &str| corner_of(k.get("Position").get(c).float());
+        add(k.get("ZoneID"), "berry_soil", at("x"), at("z"), json!({"height": tidy(k.get("Position.y").float()), "item": item_id(k.get("ItemNo").int()), "quantity": k.get("SeedNum").int()}));
+    }
+    for (table, key) in [("UgPokemonPos", "pokemon_spots"), ("UgNpcPos", "people_spots")] {
+        for z in game.table(table).get("Sheet1").list() {
+            for l in z.get("Locator").list() {
+                // The first number is the height where there are three.
+                let deep = l.has("z");
+                let (x, y) = if deep { (l.get("y").int(), l.get("z").int()) } else { (l.get("x").int(), l.get("y").int()) };
+                if (deep && l.get("x").int() < 0) || (x == 0 && y == 0) {
+                    continue;
+                }
+                add(z.get("ZoneID"), key, x, y, if deep { json!({"height": l.get("x").int()}) } else { json!({}) });
+            }
+        }
+    }
+    for t in game.table("UgFatherPos").get("Pos").list() {
+        add(t.get("ZoneID"), "traders", t.get("Locator.x").int(), t.get("Locator.y").int(), json!({"category": t.get("ugfatherCategory").int()}));
+    }
+    out
+}
+
+pub fn write(game: &Game, zones: &Zones, doors: &[(Vec<usize>, Door)], trainers: &HashMap<i64, String>, scripts: &mut Scripts, texts: &mut Texts, out: &mut Dataset) {
     if zones.list.is_empty() {
         out.notes.push("Die Karten wurden nicht gefunden.".into());
         return;
@@ -437,14 +526,16 @@ pub fn write(game: &Game, zones: &Zones, trainers: &HashMap<i64, String>, script
     for t in tables {
         let Some((kind, name)) = t.split_once('_').filter(|(k, _)| ["placedata", "mapwarp", "stopdata"].contains(k)) else { continue };
         // "a01" are the areas of the outside.
-        let is_outside = name.len() == 3 && name.starts_with('a');
+        let grid = if name == "safari" { Some(SAFARI) } else { (name.len() == 3 && name.starts_with('a')).then_some(OUTSIDE) };
         let named = zones.named(name);
         for d in game.table(t).get("Data").list() {
-            let own = named.or_else(|| usize::try_from(d.get("zoneID").int()).ok()).filter(|z| *z < zones.list.len());
+            // Without a zone of that name the thing itself may know one.
+            let known = || Some(d.get("zoneID")).filter(|_| d.has("zoneID")).and_then(|z| usize::try_from(z.int()).ok());
+            let own = named.or_else(known).filter(|z| *z < zones.list.len());
             match kind {
-                "placedata" => w.placed(d, own, is_outside, scripts, &mut all),
-                "stopdata" => w.trigger(d, own, is_outside, scripts, &mut all),
-                _ => w.warp(d, own, is_outside, &mut all),
+                "placedata" => w.placed(d, own, grid, scripts, &mut all),
+                "stopdata" => w.trigger(d, own, grid, scripts, &mut all),
+                _ => w.warp(d, own, grid, &mut all),
             }
         }
     }
@@ -453,6 +544,19 @@ pub fn write(game: &Game, zones: &Zones, trainers: &HashMap<i64, String>, script
     let wet = kinds(&|k| k.get("Water").flag());
     // Grass where Pokémon appear has battles that look like grass.
     let grass = kinds(&|k| k.get("Encount").flag() && k.get("FieldEncount").text().contains("kusa") && !k.get("Water").flag());
+    for (of, d) in doors {
+        if zones.list[of[0]].matrix <= SAFARI {
+            w.door(d, (d.zone, d.place), of[0], &wet, &mut all);
+            continue;
+        }
+        for z in of {
+            // Scripts say where the doors of rooms lead that several zones share.
+            let by = scripts.doors(&zones.list[*z].name).get(&d.name).and_then(|(to, place)| Some((zones.named(to)? as i64, *place)));
+            if let Some(to) = by.or((of.len() == 1).then_some((d.zone, d.place))) {
+                w.door(d, to, *z, &wet, &mut all);
+            }
+        }
+    }
     let mut flights: HashMap<usize, Vec<Value>> = HashMap::new();
     let mut fly = |zone: i64, x: i64, y: i64, respawn: bool| {
         let Some(z) = usize::try_from(zone).ok().filter(|z| *z < zones.list.len()) else { return };
@@ -473,6 +577,7 @@ pub fn write(game: &Game, zones: &Zones, trainers: &HashMap<i64, String>, script
     for d in game.table("ZenmetuZone").get("data").list() {
         fly(d.get("zoneID").int(), d.get("gridX").int(), d.get("gridZ").int(), true);
     }
+    let mut more = extras(game, zones);
     let names: Vec<String> = zones.list.iter().map(|z| name_of(texts, z)).collect();
     for (number, ((z, things), name)) in zones.list.iter().zip(all).zip(names).enumerate() {
         let id = format!("map/{}", z.name);
@@ -508,6 +613,9 @@ pub fn write(game: &Game, zones: &Zones, trainers: &HashMap<i64, String>, script
         }
         if let Some(l) = flights.remove(&number) {
             v["fly_points"] = l.into();
+        }
+        for (key, list) in more.remove(&number).unwrap_or_default() {
+            v[key] = list.into();
         }
         let (callbacks, scenes) = scripts.setup(&z.name, &id, game);
         (v["callbacks"], v["scenes"]) = (callbacks.into(), scenes.into());

@@ -44,7 +44,8 @@ pub fn load(library: &Library, name: &str, parts: &[Part], matrix: usize, is_roo
         let top = root(&files, file)?;
         if is_room {
             let model = model::load(&mut files, top, name, 0, &[])?.model;
-            b.cell(vec![Piece { backdrop: Vec::new(), model, motions: Vec::new(), transform: Mat4::IDENTITY, layer: Layer::Ground }]);
+            let transform = Mat4::from_translation(model::corner(&mut files, top));
+            b.cell(vec![Piece { backdrop: Vec::new(), model, motions: Vec::new(), transform, layer: Layer::Ground }]);
             continue;
         }
         let (model, shapes) = model::load_map(&mut files, top, name, &|n| part.others.contains(&n.to_uppercase()))?;

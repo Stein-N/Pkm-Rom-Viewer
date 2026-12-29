@@ -22,7 +22,7 @@ use std::sync::Arc;
 
 /// Bundles with tables, below the folder of all bundles
 const BUNDLES: [&str; 7] = [
-    "Pml/personal_masterdatas", "Dpr/masterdatas", "UIs/masterdatas", "UnderGround/data", "UgFather/ugfdata", "Dpr/statueeffectdata", "LightStone/uglightstonedata",
+    "Pml/personal_masterdatas", "Dpr/masterdatas", "UIs/masterdatas/uimasterdatas", "UnderGround/data/ugdata", "UgFather/ugfdata", "Dpr/statueeffectdata", "LightStone/uglightstonedata",
 ];
 const SETTINGS: &str = "Dpr/scriptableobjects/gamesettings";
 const METADATA: &str = "Data/Managed/Metadata/global-metadata.dat";
@@ -70,7 +70,13 @@ impl<'a> Game<'a> {
         let files = &mut out.files;
         let mut list: Vec<(String, At)> = Vec::new();
         for b in BUNDLES {
-            let Ok(all) = files.open(b).and_then(|f| files.contained(f)) else { continue };
+            let all = match files.open(b).and_then(|f| files.contained(f)) {
+                Ok(l) => l,
+                Err(e) => {
+                    eprintln!("{b}: {e:#}");
+                    continue;
+                }
+            };
             list.extend(all.into_iter().map(|(p, at)| (p.rsplit('/').next().unwrap_or(&p).trim_end_matches(".asset").to_lowercase(), at)));
         }
         let read = |(n, at): &(String, At)| Some((n.clone(), files.read(*at).ok()?));
@@ -137,12 +143,13 @@ pub fn read(library: &Arc<Library>, romfs: &Path, assets: &[Asset], songs: &[Son
     let mut scripts = scripts::Scripts::read(library);
     scripts.learn(&game);
     let zones = maps::Zones::read(&game);
+    let doors = maps::doors(library, &zones);
     lists::trades(&game, &mut texts, &mut out);
     lists::underground(&game, &texts, &mut out);
     lists::shops(&game, &mut out);
     lists::rewards(&game, &mut out);
     lists::encounters(&game, &zones, &texts, &mut out);
-    maps::write(&game, &zones, &trainers, &mut scripts, &mut texts, &mut out);
+    maps::write(&game, &zones, &doors, &trainers, &mut scripts, &mut texts, &mut out);
     scripts.finish(&game, &zones, &mut texts, &mut out);
     lists::from_scripts(&mut out);
     texts.finish(&mut out);
