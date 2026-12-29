@@ -5,6 +5,7 @@
 //! Godot imports since 4.4. Other programs ignore the extension and still get
 //! mesh, skeleton and movement.
 
+use crate::color::to_light;
 use crate::library::LoadedModel;
 use crate::scene::*;
 
@@ -570,8 +571,7 @@ impl Baked {
 // ------------------------------------------------------------- materials
 
 fn linear(c: [f32; 4]) -> [f32; 4] {
-    let f = |v: f32| if v <= 0.040_45 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) };
-    [f(c[0]), f(c[1]), f(c[2]), c[3]]
+    [to_light(c[0]), to_light(c[1]), to_light(c[2]), c[3]]
 }
 
 fn uv_distance(a: &UvTransform, b: &UvTransform) -> f32 {

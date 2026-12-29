@@ -2,6 +2,7 @@
 //! and copies of the same model share their geometry.
 
 use super::*;
+use crate::color::{decode_srgb, to_srgb};
 use crate::world::{Cell, Layer, Motion, Terrain, Tile, World};
 use glam::Vec2;
 use std::collections::BTreeMap;
@@ -504,7 +505,7 @@ fn tint(t: &Texture, color: [f32; 4]) -> Texture {
         let c = linear(p.map(|v| v as f32 / 255.0));
         *p = std::array::from_fn(|k| {
             let v = (c[k] * factor[k]).clamp(0.0, 1.0);
-            ((if k < 3 { encode(v) } else { v }) * 255.0).round() as u8
+            ((if k < 3 { to_srgb(v) } else { v }) * 255.0).round() as u8
         });
     }
     t
@@ -585,15 +586,10 @@ fn bake(t: &Terrain, tile: &Tile, size: u32) -> Vec<u8> {
                     sum += color(b[0], at) * share * (1.0 - k);
                 }
             }
-            *px = sum.to_array().map(|v| (encode(v) * 255.0).round() as u8);
+            *px = sum.to_array().map(|v| (to_srgb(v) * 255.0).round() as u8);
         }
     });
     out
-}
-
-/// Inverse of `linear`
-fn encode(v: f32) -> f32 {
-    if v <= 0.003_130_8 { v * 12.92 } else { 1.055 * v.min(1.0).powf(1.0 / 2.4) - 0.055 }
 }
 
 /// A repeating texture in linear colors, reduced to about the size at which it
@@ -606,8 +602,7 @@ struct Small {
 
 impl Small {
     fn new(t: &Texture, wanted: u32) -> Self {
-        let table: Vec<f32> = (0..256).map(|v| linear([v as f32 / 255.0; 4])[0]).collect();
-        let pixels = t.rgba.as_chunks::<4>().0.iter().map(|p| Vec3::new(table[p[0] as usize], table[p[1] as usize], table[p[2] as usize]));
+        let pixels = t.rgba.as_chunks::<4>().0.iter().map(|p| Vec3::new(decode_srgb(p[0]), decode_srgb(p[1]), decode_srgb(p[2])));
         let mut s = Self { width: t.width, height: t.height, pixels: pixels.collect() };
         while s.width > wanted.max(1) && s.width % 2 == 0 && s.height % 2 == 0 {
             let (w, h) = (s.width / 2, s.height / 2);
