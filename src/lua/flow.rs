@@ -79,29 +79,30 @@ impl Expr {
         }
     }
 
-    fn parts(&self) -> Vec<&E> {
+    /// Whether `f` holds for one of the parts, in their order
+    fn any_part(&self, f: &mut impl FnMut(&E) -> bool) -> bool {
         match self {
-            Expr::Field(a, b) | Expr::Binary(_, a, b) => vec![a, b],
-            Expr::Unary(_, a) => vec![a],
-            Expr::Joined(l) => l.iter().collect(),
-            Expr::Table(_, l) => l.iter().flat_map(|(k, v)| k.iter().chain([v])).collect(),
-            _ => Vec::new(),
+            Expr::Field(a, b) | Expr::Binary(_, a, b) => f(a) || f(b),
+            Expr::Unary(_, a) => f(a),
+            Expr::Joined(l) => l.iter().any(f),
+            Expr::Table(_, l) => l.iter().any(|(k, v)| k.iter().any(&mut *f) || f(v)),
+            _ => false,
         }
     }
 
     pub fn any(&self, f: &mut impl FnMut(&Expr) -> bool) -> bool {
-        f(self) || self.parts().into_iter().any(|p| p.any(f))
+        f(self) || self.any_part(&mut |p| p.any(f))
     }
 
     /// Amount of its parts, as far as `limit`
     fn size(&self, limit: usize) -> usize {
         let mut n = 1;
-        for p in self.parts() {
-            if n >= limit {
-                break;
+        self.any_part(&mut |p| {
+            if n < limit {
+                n += p.size(limit - n);
             }
-            n += p.size(limit - n);
-        }
+            n >= limit
+        });
         n
     }
 
