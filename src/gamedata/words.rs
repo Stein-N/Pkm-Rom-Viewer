@@ -179,7 +179,7 @@ const VALUES: &[(&str, &str)] = &[
     ("steps_together", "gemeinsame Schritte"), ("still", "bleibt stehen"), ("sub", "Teilgebiet"), ("summer", "Sommer"), ("sun", "Sonne"), ("sunny", "sonnig"),
     ("sunny_clouds", "sonnig mit Wolken"), ("super_rod", "Superangel"), ("super_rod_rippling_water", "Superangel (bewegtes Wasser)"),
     ("swamp", "Sumpf"), ("sword", "Schwert"), ("tall_grass", "hohes Gras"), ("tera_shard", "Tera-Stück"), ("thunderstorm", "Gewitter"),
-    ("town", "Stadt"), ("trade", "Tausch"), ("trainer", "Trainer"), ("treasures", "Schätze"), ("tree", "Kampfbaum"), ("tree_super", "Kampfbaum (Super)"), ("triple", "Dreierkampf"), ("ultra_moon", "Ultramond"), ("ultra_space", "in der Ultradimension"), ("ultra_sun", "Ultrasonne"), ("uncommon", "ungewöhnlich"),
+    ("totem_sticker", "Herrscher-Sticker"), ("town", "Stadt"), ("trade", "Tausch"), ("trainer", "Trainer"), ("treasures", "Schätze"), ("tree", "Kampfbaum"), ("tree_super", "Kampfbaum (Super)"), ("triple", "Dreierkampf"), ("ultra_moon", "Ultramond"), ("ultra_space", "in der Ultradimension"), ("ultra_sun", "Ultrasonne"), ("uncommon", "ungewöhnlich"),
     ("underground", "Untergrund"), ("underwater", "Unter Wasser"), ("unknown", "unbekannt"), ("unown", "Icognito"), ("up", "oben"),
     ("used_move", "eingesetzte Attacke"), ("user", "Anwender"), ("user_field", "eigenes Feld"), ("user_or_ally", "Anwender oder Partner"),
     ("user_or_selected", "Anwender oder Ziel"), ("user_team", "eigenes Team"), ("varies", "wechselnd"), ("vertical", "senkrecht"), ("violet", "Purpur"),

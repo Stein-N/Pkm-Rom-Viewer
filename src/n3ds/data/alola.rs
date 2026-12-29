@@ -82,6 +82,7 @@ fn object_kind(model: &str) -> &'static str {
         m if m.contains("_board") || m.contains("_sign") => "sign",
         "com_bm_itemspecial04" => "zygarde_cell",
         "com_bm_itemspecial03" => "zygarde_core",
+        "com_bm_itemspecial08" => "totem_sticker",
         _ => "object",
     }
 }
@@ -656,7 +657,7 @@ mod tests {
         let (flag, variable) = (spot(&entry(608), 0).unwrap(), spot(&entry(16689), 1).unwrap());
         assert_eq!((&flag["position"], &flag["event_hides"], flag.contains_key("variable")), (&json!([1.0, 0.0, 0.0]), &json!(608), false));
         assert_eq!((&variable["variable"], &variable["value"], variable.contains_key("event_hides")), (&json!(16689), &json!(3), false));
-        assert_eq!(["com_bm_boardtoku", "f0201h0401_bm_sign01", "com_bm_itemspecial04", "com_bm_tv01"].map(object_kind), ["sign", "sign", "zygarde_cell", "object"]);
+        assert_eq!(["com_bm_boardtoku", "f0201h0401_bm_sign01", "com_bm_itemspecial04", "com_bm_itemspecial08", "com_bm_tv01"].map(object_kind), ["sign", "sign", "zygarde_cell", "totem_sticker", "object"]);
     }
 
     #[test]
