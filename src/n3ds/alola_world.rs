@@ -85,11 +85,13 @@ impl Owners {
     fn choose(&self, land: &[(BTreeSet<usize>, &mut Piece)]) -> Vec<[Option<usize>; 2]> {
         /// Something that is not solid, as the bottom of the sea alone or a shadow, the sea with
         /// its surface, and solid land
-        const THIN: u8 = 2;
-        const SEA: u8 = 3;
-        const LAND: u8 = 4;
-        /// The sea fades away far from its area.
+        const THIN: u8 = 3;
+        const SEA: u8 = 4;
+        const LAND: u8 = 5;
+        /// The sea fades away far from its area. In Ultra Sun and Ultra Moon its color is so
+        /// strong that one sees where it begins to.
         const FAINT: u8 = 1;
+        const PALE: u8 = 2;
         /// Places in a square, near its corners and in the middle
         const SPOTS: [Vec2; 5] = [Vec2::new(0.5, 0.5), Vec2::new(0.05, 0.05), Vec2::new(0.95, 0.05), Vec2::new(0.05, 0.95), Vec2::new(0.95, 0.95)];
         let parts: Vec<(&BTreeSet<usize>, Vec<[u8; 5]>)> = land.par_iter().map(|(areas, p)| {
@@ -102,6 +104,7 @@ impl Owners {
                     _ if material.alpha == Alpha::Blend => THIN,
                     _ => LAND,
                 };
+                let strong = material.texture.is_some_and(|t| m.textures[t].name.starts_with("com_sea_"));
                 for t in m.indices[x.indices.start as usize..x.indices.end as usize].as_chunks::<3>().0 {
                     let alpha = t.map(|i| m.vertices[i as usize].color[3]);
                     let t = t.map(|i| Vec2::new(m.vertices[i as usize].pos[0], m.vertices[i as usize].pos[2]));
@@ -112,10 +115,14 @@ impl Owners {
                                 let p = self.corner + (Vec2::new(x as f32, y as f32) + *spot) * self.side;
                                 let s = [0, 1, 2].map(|i| (t[(i + 1) % 3] - t[i]).perp_dot(p - t[i]));
                                 let all: f32 = s.iter().sum();
-                                let is_seen = || material.alpha != Alpha::Blend || (0..3).map(|i| s[i] * alpha[(i + 2) % 3]).sum::<f32>() / all > 0.5;
+                                let opacity = || if material.alpha == Alpha::Blend { (0..3).map(|i| s[i] * alpha[(i + 2) % 3]).sum::<f32>() / all } else { 1.0 };
                                 if s.iter().any(|v| *v != 0.0) && (s.iter().all(|v| *v >= 0.0) || s.iter().all(|v| *v <= 0.0)) {
                                     let c = &mut out[y * self.columns + x][k];
-                                    *c = (*c).max(if is_seen() { what } else { FAINT });
+                                    *c = (*c).max(match opacity() {
+                                        a if a <= 0.5 => FAINT,
+                                        a if a < 0.98 && strong => PALE,
+                                        _ => what,
+                                    });
                                 }
                             }
                         }
@@ -133,10 +140,10 @@ impl Owners {
         // The least and the most of the places in a square
         let has = |area: usize, square: usize| covers.get(&area).map_or((0, 0), |c| (c[square].into_iter().min().unwrap_or(0), c[square].into_iter().max().unwrap_or(0)));
         let first: Vec<Option<usize>> = self.areas.iter().enumerate().map(|(i, list)| {
-            let own = list.first().filter(|a| a.0 == 0.0 && has(a.1, i).0 >= THIN);
+            let own = list.first().filter(|a| a.0 == 0.0 && has(a.1, i).0 >= PALE);
             let with = |least: u8, most: u8| list.iter().find(move |a| { let h = has(a.1, i); h.0 >= least && h.1 >= most });
             // Those without a gap first
-            let next = [(THIN, LAND), (SEA, SEA), (0, LAND), (THIN, THIN), (0, SEA), (0, THIN), (FAINT, FAINT), (0, FAINT)];
+            let next = [(THIN, LAND), (SEA, SEA), (0, LAND), (THIN, THIN), (PALE, PALE), (0, SEA), (0, THIN), (0, PALE), (FAINT, FAINT), (0, FAINT)];
             own.or_else(|| next.iter().find_map(|(least, most)| with(*least, *most))).map(|a| a.1)
         }).collect();
         // Then whoever has the sea in most of the places that are left. The sea of an area often
