@@ -1,6 +1,7 @@
 //! BNTX textures: container parsing, Tegra X1 deswizzling and decoding.
 
 use crate::bytes::Bytes;
+pub use crate::color::{decode_srgb, encode_srgb};
 use crate::scene::Texture;
 use anyhow::{Context, Result, anyhow, bail};
 
@@ -341,16 +342,6 @@ pub fn half(v: u16) -> f32 {
         31 => f32::INFINITY,
         _ => (1.0 + m / 1024.0) * 2f32.powi(e - 15),
     }
-}
-
-pub fn encode_srgb(v: f32) -> u8 {
-    let v = v.clamp(0.0, 1.0);
-    let s = if v <= 0.003_130_8 { v * 12.92 } else { 1.055 * v.powf(1.0 / 2.4) - 0.055 };
-    (s * 255.0 + 0.5) as u8
-}
-pub fn decode_srgb(v: u8) -> f32 {
-    let v = v as f32 / 255.0;
-    if v <= 0.040_45 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
 }
 
 #[cfg(test)]

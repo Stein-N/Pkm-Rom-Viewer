@@ -11,7 +11,7 @@ use super::ranges::{self, Range};
 use super::tables::{item_id, move_id, pokemon_id};
 use super::texts::Texts;
 use crate::bytes::Bytes;
-use crate::gamedata::{Dataset, Users, title, used_by};
+use crate::gamedata::{Dataset, Users, note, title, used_by};
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -160,10 +160,9 @@ impl<'a> Scripts<'a> {
         }
         let Some(key) = self.key(number, own) else { return Value::Null };
         let users = self.users.entry(key).or_default();
-        let user = (map.to_owned(), who.to_owned());
         // The scripts of all trainers and items would list half the game.
-        if users.len() < 200 && !users.contains(&user) {
-            users.push(user);
+        if users.len() < 200 {
+            note(users, map, who);
         }
         json!(id(key))
     }

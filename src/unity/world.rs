@@ -2,11 +2,13 @@
 
 use super::files::{At, Files, Library};
 use super::model;
-use crate::scene::{Alpha, Cull};
+use crate::scene::{Alpha, Cull, Model};
 use crate::world::{Builder, FieldGrid, Layer, Piece, World};
 use anyhow::{Result, bail};
 use glam::{Mat4, Vec3};
+use rayon::prelude::*;
 use std::collections::{HashMap, HashSet};
+use std::ops::Range;
 use std::sync::Arc;
 
 /// A bundle of a world and the names of the places in it that belong to others
@@ -37,26 +39,39 @@ pub fn parts(bundles: &[String], zones: &[(String, String)]) -> Vec<Part> {
     }).collect()
 }
 
+enum Loaded {
+    Room(Model, Mat4),
+    /// Name, meshes, places and layer of its parts
+    Area(Model, Vec<(String, Range<usize>, Vec<Mat4>, Layer)>),
+}
+
 /// `root` finds the object that a bundle is there for. Rooms are in one piece,
 /// the outside has thousands of equal trees and stones.
-pub fn load(library: &Library, name: &str, parts: &[Part], matrix: usize, is_room: bool, root: &dyn Fn(&Files, usize) -> Result<At>) -> Result<World> {
+pub fn load(library: &Library, name: &str, parts: &[Part], matrix: usize, is_room: bool, root: &(dyn Fn(&Files, usize) -> Result<At> + Sync)) -> Result<World> {
     let mut b = Builder::default();
-    for part in parts {
-        let mut files = Files::new(library);
-        let file = files.open(&part.bundle)?;
-        let top = root(&files, file)?;
-        if is_room {
-            let model = model::load(&mut files, top, name, 0, &[])?.model;
-            let transform = Mat4::from_translation(model::corner(&mut files, top));
-            b.cell(vec![Piece { backdrop: Vec::new(), model, motions: Vec::new(), transform, layer: Layer::Ground }]);
-            continue;
+    // Each area is large, so only a few of them at the same time
+    for some in parts.chunks(4) {
+        let read = |part: &Part| -> Result<Loaded> {
+            let mut files = Files::new(library);
+            let file = files.open(&part.bundle)?;
+            let top = root(&files, file)?;
+            if is_room {
+                let model = model::load(&mut files, top, name, 0, &[])?.model;
+                return Ok(Loaded::Room(model, Mat4::from_translation(model::corner(&mut files, top))));
+            }
+            let (model, shapes) = model::load_map(&mut files, top, name, &|n| part.others.contains(&n.to_uppercase()), &|n| part.own.contains(&n.to_uppercase()))?;
+            let list = shapes.into_iter().map(|s| {
+                let layer = if s.spots.len() == 1 { Layer::Ground } else { Layer::Objects };
+                (s.name, s.meshes, s.spots, layer)
+            });
+            Ok(Loaded::Area(model, list.collect()))
+        };
+        for loaded in some.par_iter().map(read).collect::<Result<Vec<_>>>()? {
+            match loaded {
+                Loaded::Room(model, transform) => b.cell(vec![Piece { backdrop: Vec::new(), model, motions: Vec::new(), transform, layer: Layer::Ground }]),
+                Loaded::Area(model, list) => b.parts(model, list),
+            }
         }
-        let (model, shapes) = model::load_map(&mut files, top, name, &|n| part.others.contains(&n.to_uppercase()), &|n| part.own.contains(&n.to_uppercase()))?;
-        let list = shapes.into_iter().map(|s| {
-            let layer = if s.spots.len() == 1 { Layer::Ground } else { Layer::Objects };
-            (s.name, s.meshes, s.spots, layer)
-        }).collect();
-        b.parts(model, list);
     }
     let mut world = b.finish();
     if is_room {

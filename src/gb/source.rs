@@ -13,6 +13,7 @@ use crate::bytes::Bytes;
 use crate::library::{Asset, Kind, LoadedModel, Source};
 use crate::scene::Texture;
 use crate::species;
+use crate::once::once;
 use anyhow::{Context, Result, bail};
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
@@ -333,7 +334,7 @@ impl Source for GbSource {
         true
     }
     fn data(&self) -> Option<Arc<Dataset>> {
-        Some(self.data.get_or_init(|| Arc::new(data::read(&self.rom, &self.maps))).clone())
+        Some(once(&self.data, || Arc::new(data::read(&self.rom, &self.maps))).clone())
     }
     fn load_model(&self, _asset: usize, _variant: usize) -> Result<LoadedModel> {
         bail!("Game-Boy-Spiele enthalten keine 3D-Modelle.")

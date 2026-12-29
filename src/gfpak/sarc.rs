@@ -4,28 +4,8 @@
 use crate::bytes::Bytes;
 use crate::scene::Texture;
 use crate::switch::bntx;
-use anyhow::{Context, Result, ensure};
-
-/// Name and data of every file
-pub fn files(d: &[u8]) -> Result<Vec<(String, &[u8])>> {
-    ensure!(d.magic(b"SARC"), "no SARC archive");
-    let (table, data) = (d.u16_at(4)? as usize, d.u32_at(12)? as usize);
-    ensure!(d.sub(table, 4)? == b"SFAT", "SARC without file table");
-    let count = d.u16_at(table + 6)? as usize;
-    let nodes = table + 12;
-    let names = nodes + 16 * count + 8;
-    (0..count)
-        .map(|i| {
-            let n = nodes + 16 * i;
-            let at = names + 4 * (d.u32_at(n + 4)? & 0xFF_FFFF) as usize;
-            let rest = d.get(at..).context("file name")?;
-            let len = rest.iter().take(1024).position(|&b| b == 0).context("file name without end")?;
-            let (start, end) = (d.u32_at(n + 8)? as usize, d.u32_at(n + 12)? as usize);
-            let content = d.sub(data + start, end.checked_sub(start).context("file ends before it starts")?)?;
-            Ok((String::from_utf8_lossy(&rest[..len]).into_owned(), content))
-        })
-        .collect()
-}
+use crate::switch::sarc::files;
+use anyhow::Result;
 
 /// Pictures of a layout. Their names end with a mark for the format.
 pub fn textures(d: &[u8]) -> Result<Vec<Texture>> {

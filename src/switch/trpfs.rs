@@ -8,7 +8,9 @@ use super::flat;
 use crate::bytes::Bytes;
 use anyhow::{Context, Result, anyhow, bail};
 use memmap2::Mmap;
+use crate::hashing::Mixed;
 use std::collections::{HashMap, HashSet};
+use std::hash::BuildHasherDefault;
 use std::fs::File;
 use rayon::prelude::*;
 use std::path::Path;
@@ -318,7 +320,7 @@ impl Solver {
 
 /// Hash states from which the rest of a name leads to one of the files, by
 /// position and state. The value holds the separators that are still missing.
-struct Ends(HashMap<(usize, u64), [usize; 2]>);
+struct Ends(HashMap<(usize, u64), [usize; 2], BuildHasherDefault<Mixed>>);
 
 impl Ends {
     fn new(s: &[u8], targets: &[u64]) -> Self {
@@ -326,7 +328,7 @@ impl Ends {
         let twins: Vec<(usize, usize)> = (1..s.len())
             .flat_map(|c| (3..=c.min(s.len() - c)).filter(move |n| s[c - n..c] == s[c..c + n]).map(move |n| (c - n, c)))
             .collect();
-        let mut out = HashMap::new();
+        let mut out = HashMap::with_capacity_and_hasher(targets.len() * s.len(), Default::default());
         for &target in targets {
             let mut h = target;
             let mut after = vec![target; s.len() + 1];

@@ -217,22 +217,29 @@ fn lz(d: &[u8]) -> Option<Vec<u8>> {
     }
     let mut out = Vec::with_capacity(size);
     let mut p = 4;
-    let mut next = || {
-        let b = d.get(p).copied();
-        p += 1;
-        b.map(usize::from)
-    };
     while out.len() < size {
-        let flags = next()?;
+        let flags = *d.get(p)?;
+        p += 1;
+        // Eight plain bytes in a row
+        if flags == 0 && size - out.len() >= 8 {
+            out.extend_from_slice(d.get(p..p + 8)?);
+            p += 8;
+            continue;
+        }
         for bit in (0..8).rev() {
             if out.len() >= size {
                 break;
             }
+            let mut next = || {
+                let b = d.get(p).copied();
+                p += 1;
+                b.map(usize::from)
+            };
+            let a = next()?;
             if flags >> bit & 1 == 0 {
-                out.push(next()? as u8);
+                out.push(a as u8);
                 continue;
             }
-            let a = next()?;
             let (len, hi) = match (ext, a >> 4) {
                 (false, n) => (n + 3, a),
                 (true, 0) => {
@@ -247,12 +254,22 @@ fn lz(d: &[u8]) -> Option<Vec<u8>> {
             };
             let back = ((hi & 15) << 8 | next()?) + 1;
             let start = out.len().checked_sub(back)?;
-            for k in 0..len.min(size - out.len()) {
-                out.push(out[start + k]);
-            }
+            let left = size - out.len();
+            repeat(&mut out, start, len.min(left));
         }
     }
     Some(out)
+}
+
+/// Appends `len` bytes from `start` on, which may reach into what is appended.
+pub fn repeat(out: &mut Vec<u8>, start: usize, len: usize) {
+    let mut left = len;
+    // What is there doubles with every step.
+    while left > 0 {
+        let n = left.min(out.len() - start);
+        out.extend_from_within(start..start + n);
+        left -= n;
+    }
 }
 
 const NITRO: [&[u8; 4]; 8] =

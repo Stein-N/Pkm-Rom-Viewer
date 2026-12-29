@@ -336,17 +336,8 @@ fn fields(rom: &Rom, l: &Layout, out: &mut Value) {
             let kind = behavior((v & 0x3FF) as usize);
             signs.push(sign(kind, v >> 10 & 3 != 0, wide));
             levels.push(char::from_digit((v >> 12) as u32, 16).unwrap_or('0'));
-            let sides: &[&str] = match kind {
-                0x30 => &["right"],
-                0x31 => &["left"],
-                0x32 => &["up"],
-                0x33 => &["down"],
-                0x34 => &["up", "right"],
-                0x35 => &["up", "left"],
-                0x36 => &["down", "right"],
-                0x37 => &["down", "left"],
-                _ => &[],
-            };
+            // The two kinds with opposite sides came with the next generation.
+            let sides = if kind < 0x38 { field::sides(kind.into()) } else { &[] };
             barriers.extend(sides.iter().map(|s| json!({"x": x, "y": y, "side": s})));
         }
         rows.push(signs);

@@ -8,7 +8,7 @@ use super::rom::{ANY, BANK, Rom};
 use super::tables::{Index, item_id, pokemon_id};
 use super::texts::{self, End};
 use crate::bytes::Bytes;
-use crate::gamedata::{Dataset, Users, title, used_by};
+use crate::gamedata::{Dataset, Users, note, title, used_by};
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -321,11 +321,7 @@ impl Scripts {
 
     /// Notes a script of the second generation and returns its id.
     pub fn second(&mut self, _rom: &Rom, at: usize, place: &str, who: &str) -> Value {
-        let users = self.found.entry(at).or_default();
-        let user = (place.to_owned(), who.to_owned());
-        if !users.contains(&user) {
-            users.push(user);
-        }
+        note(self.found.entry(at).or_default(), place, who);
         json!(format!("script/{}", address(at)))
     }
 

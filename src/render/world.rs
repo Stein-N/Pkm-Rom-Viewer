@@ -32,7 +32,8 @@ impl Default for WorldOptions {
 struct GpuCell {
     vertices: wgpu::Buffer,
     indices: wgpu::Buffer,
-    wire: wgpu::Buffer,
+    /// Only filled once the wireframe is shown
+    wire: Option<wgpu::Buffer>,
 }
 
 /// Rows of an instance's matrix
@@ -174,12 +175,10 @@ impl Renderer {
             mapped_at_creation: false,
         });
         let cells = w.cells.iter().map(|c| {
-            let wire: Vec<u32> =
-                c.indices.as_chunks::<3>().0.iter().flat_map(|t| [t[0], t[1], t[1], t[2], t[2], t[0]]).collect();
             GpuCell {
                 vertices: init(wgpu::BufferUsages::VERTEX, bytemuck::cast_slice(&c.vertices)),
                 indices: init(wgpu::BufferUsages::INDEX, bytemuck::cast_slice(&c.indices)),
-                wire: init(wgpu::BufferUsages::INDEX, bytemuck::cast_slice(&wire)),
+                wire: None,
             }
         });
         let normals: std::collections::HashSet<usize> = w.materials.iter().filter_map(|m| m.normal_map).collect();
@@ -290,6 +289,12 @@ impl Renderer {
             self.queue.write_buffer(gpu.spots.as_ref().unwrap(), 0, bytes);
         }
 
+        if opts.wireframe {
+            for &(_, i) in &order {
+                gpu.cells[i].wire.get_or_insert_with(|| wire_buffer(&self.device, &w.cells[i].indices));
+            }
+        }
+
         let t = self.target.as_ref().unwrap();
         let resolve = t.output.create_view(&wgpu::TextureViewDescriptor { format: Some(FORMAT_SRGB), ..Default::default() });
         let mut enc = self.device.create_command_encoder(&Default::default());
@@ -347,8 +352,9 @@ impl Renderer {
             if opts.wireframe {
                 pass.set_pipeline(&self.wire);
                 for &(_, i) in &order {
+                    let Some(wire) = &gpu.cells[i].wire else { continue };
                     pass.set_vertex_buffer(0, gpu.cells[i].vertices.slice(..));
-                    pass.set_index_buffer(gpu.cells[i].wire.slice(..), wgpu::IndexFormat::Uint32);
+                    pass.set_index_buffer(wire.slice(..), wgpu::IndexFormat::Uint32);
                     for b in w.cells[i].batches.iter().filter(|b| opts.shows(b.layer)) {
                         pass.draw_indexed(b.indices.start * 2..b.indices.end * 2, 0, 0..1);
                     }

@@ -7,7 +7,7 @@ use super::super::value::Value as Object;
 use super::maps::Zones;
 use super::texts::Texts;
 use super::{Game, id_of};
-use crate::gamedata::{Dataset, Users, used_by};
+use crate::gamedata::{Dataset, Users, note, used_by};
 use crate::switch::data::tables::{item_id, move_id};
 use rayon::prelude::*;
 use serde_json::{Value, json};
@@ -127,11 +127,7 @@ impl Scripts {
     /// Notes who starts a script and returns its id.
     pub fn used(&mut self, label: &str, near: &str, map: &str, who: &str) -> Value {
         let Some(i) = Some(label).filter(|l| !l.is_empty()).and_then(|l| self.find(l, self.names.get(near).copied())) else { return Value::Null };
-        let users = self.users.entry(i).or_default();
-        let user = (map.to_owned(), who.to_owned());
-        if !users.contains(&user) {
-            users.push(user);
-        }
+        note(self.users.entry(i).or_default(), map, who);
         json!(self.id(i))
     }
 

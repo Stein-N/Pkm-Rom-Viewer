@@ -69,8 +69,11 @@ impl Code {
                 let (commands, list, count) = (word(at), word(at + 4), word(at + 8) as usize);
                 let parts = [word(at + 12), word(at + 16)];
                 let fits = place(commands) && place(list) && (1..64).contains(&count) && parts[0] > 0 && parts.iter().all(|p| *p < 1000 || *p == u32::MAX);
+                if !fits {
+                    return None;
+                }
                 let zones = words(d.get(list.checked_sub(*base)? as usize..)?, count);
-                (fits && zones.len() == count && zones.iter().all(|z| *z < 1000)).then_some(zones)
+                (zones.len() == count && zones.iter().all(|z| *z < 1000)).then_some(zones)
             };
             let mut at = 0;
             while at + SIZE <= d.len() {

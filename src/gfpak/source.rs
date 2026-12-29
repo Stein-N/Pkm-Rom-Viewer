@@ -19,6 +19,7 @@ use std::sync::{Arc, OnceLock};
 use crate::gamedata::Dataset;
 use crate::topview;
 use crate::world::{Collision, World};
+use crate::once::once;
 
 /// Archives without models or pictures: effects, shaders and animations. The
 /// second set of people is the same with fewer details.
@@ -589,7 +590,7 @@ impl Source for GfpakSource {
             let music = |state: u32| states.get(&state).and_then(|l| l.iter().map(|s| format!("wwise#{s}")).find(|p| self.assets.iter().any(|a| a.path == *p)));
             Arc::new(crate::switch::data::read_galar(&self.files, &self.root, &self.assets, &self.areas, &music))
         };
-        self.has_data().then(|| self.data.get_or_init(read).clone())
+        self.has_data().then(|| once(&self.data, read).clone())
     }
 
     fn load_textures(&self, asset: usize) -> Result<Vec<Texture>> {

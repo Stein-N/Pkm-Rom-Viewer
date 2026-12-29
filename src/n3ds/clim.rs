@@ -4,6 +4,7 @@
 use super::bch::decode_texture;
 use crate::bytes::Bytes;
 use crate::scene::Texture;
+use crate::switch::sarc;
 use anyhow::{Context, Result, bail};
 use std::borrow::Cow;
 
@@ -88,20 +89,13 @@ pub struct Menu<'a> {
     pub images: Vec<(String, &'a [u8])>,
 }
 
-/// Files of a `SARC` archive with their names
-fn sarc(d: &[u8]) -> Result<Vec<(String, &[u8])>> {
-    let (head, data) = (d.u16_at(4)? as usize, d.u32_at(12)? as usize);
-    let count = d.u16_at(head + 6)? as usize;
-    let names = head + 12 + 16 * count + 8;
-    (0..count).map(|i| {
-        let e = head + 12 + 16 * i;
-        let (name, from, to) = (d.u32_at(e + 4)?, d.u32_at(e + 8)? as usize, d.u32_at(e + 12)? as usize);
-        let at = names + 4 * (name & 0xFF_FFFF) as usize;
-        let path = d.fixed_str(at, 256.min(d.len().saturating_sub(at)))?;
+/// Files of a `SARC` archive with their names, without folder and ending
+fn members(d: &[u8]) -> Result<Vec<(String, &[u8])>> {
+    let stem = |path: String| {
         let file = path.rsplit('/').next().unwrap_or_default();
-        let stem = file.rsplit_once('.').map_or(file, |s| s.0).to_owned();
-        Ok((stem, d.sub(data + from, to.saturating_sub(from))?))
-    }).collect()
+        file.rsplit_once('.').map_or(file, |s| s.0).to_owned()
+    };
+    Ok(sarc::files(d)?.into_iter().map(|(path, data)| (stem(path), data)).collect())
 }
 
 /// All archives with pictures inside `d`.
@@ -121,7 +115,7 @@ pub fn menus(d: &[u8]) -> Vec<Menu<'_>> {
             }
             at += (d.u32_at(12).unwrap_or(0) as usize).max(4) & !3;
         } else if d.starts_with(b"SARC\x14\0\xFF\xFE") {
-            let list = sarc(d).unwrap_or_default();
+            let list = members(d).unwrap_or_default();
             let layouts: Vec<&str> = list.iter().filter(|f| f.1.starts_with(b"FLYT")).map(|f| f.0.as_str()).collect();
             let title = topic(&layouts);
             let images: Vec<_> = list.into_iter().filter(|f| is_image(f.1)).collect();

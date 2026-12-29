@@ -4,7 +4,7 @@
 //! triggers use, with classes. Each function of such a class is a record.
 
 use super::texts::Texts;
-use crate::gamedata::{Dataset, Users, used_by};
+use crate::gamedata::{Dataset, Users, note, used_by};
 use crate::lua::chunk::{self, Constant, Function};
 use crate::lua::flow::{self, Action, Expr, Step};
 use crate::lua::names::{Names, is_hash, is_native};
@@ -196,11 +196,7 @@ impl Scripts {
 
     /// Notes who starts an event.
     pub fn used(&mut self, event: &str, map: &str, who: &str) {
-        let users = self.users.entry(event.to_owned()).or_default();
-        let user = (map.to_owned(), who.to_owned());
-        if !users.contains(&user) {
-            users.push(user);
-        }
+        note(self.users.entry(event.to_owned()).or_default(), map, who);
     }
 
     fn show(&self, word: &str) -> String {

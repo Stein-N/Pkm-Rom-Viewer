@@ -926,7 +926,7 @@ fn main() -> Result<()> {
             r.set_world(Some(&w));
             let width = num(9, 1200.0) as u32;
             let size = [width, width * 2 / 3];
-            let opts = render::WorldOptions { objects: std::env::var("BARE").is_err(), ..Default::default() };
+            let opts = render::WorldOptions { objects: std::env::var("BARE").is_err(), wireframe: std::env::var("WIRE").is_ok(), ..Default::default() };
             if std::env::var("PROPS").is_ok() {
                 let mut list: Vec<_> = w.props.iter().map(|p| (p.radius * p.spots[0].x_axis.length(), p)).collect();
                 list.sort_by(|a, b| b.0.total_cmp(&a.0));

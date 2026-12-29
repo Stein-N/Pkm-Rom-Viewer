@@ -4,6 +4,8 @@ use super::rom::{ANY, BANK, Rom, best_list, list, text};
 use super::texts;
 use crate::bytes::Bytes;
 use crate::gamedata::Dataset;
+pub use crate::gamedata::ids::{item_id, move_id};
+use crate::gamedata::ids::type_id;
 use crate::species;
 use serde_json::{Map, Value, json};
 use std::collections::HashMap;
@@ -94,14 +96,6 @@ impl Index {
     }
 }
 
-pub fn move_id(m: u8) -> Value {
-    if m == 0 { Value::Null } else { json!(format!("move/{m}")) }
-}
-
-pub fn item_id(i: u8) -> Value {
-    if i == 0 { Value::Null } else { json!(format!("item/{i}")) }
-}
-
 pub fn pokemon_id(n: usize) -> Value {
     if (1..=251).contains(&n) { json!(format!("pokemon/{n}")) } else { Value::Null }
 }
@@ -113,10 +107,6 @@ fn percent(v: u8) -> f64 {
 
 /// "???", the type of the attack Curse
 const NO_TYPE: u8 = 0x13;
-
-fn type_id(t: u8) -> Value {
-    json!(format!("type/{t}"))
-}
 
 fn types(rom: &Rom, out: &mut Dataset) {
     let Some(normal) = rom.find_bytes(&[0x8D, 0x8E, 0x91, 0x8C, 0x80, 0x8B, 0x50]) else { return };

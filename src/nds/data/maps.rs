@@ -80,19 +80,7 @@ fn inner_name(files: &Files, zone: usize) -> Option<String> {
 /// Sign for a kind of ground of the fourth generation, and the sides one
 /// cannot cross
 fn fourth_sign(t: Tile, johto: bool) -> (char, &'static [&'static str]) {
-    let sides: &[&str] = match t.kind {
-        0x30 => &["right"],
-        0x31 => &["left"],
-        0x32 => &["up"],
-        0x33 => &["down"],
-        0x34 => &["up", "right"],
-        0x35 => &["up", "left"],
-        0x36 => &["down", "right"],
-        0x37 => &["down", "left"],
-        0x49 => &["up", "down"],
-        0x4A => &["left", "right"],
-        _ => &[],
-    };
+    let sides = field::sides(t.kind.into());
     let sign = match t.kind {
         0x38 | 0x5D => field::LEDGE_RIGHT,
         0x39 | 0x5C => field::LEDGE_LEFT,

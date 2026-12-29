@@ -50,7 +50,7 @@ impl Language {
 
     /// All texts, which stay in memory from now on
     pub fn texts(&self) -> &Texts {
-        self.texts.get_or_init(|| (self.load)())
+        crate::once::once(&self.texts, || (self.load)())
     }
 
     /// The texts if they were read already

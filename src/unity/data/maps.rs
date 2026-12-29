@@ -3,7 +3,7 @@
 
 use super::super::files::{Files, Library};
 use super::super::model::{self, Door};
-use super::super::value::Value as Object;
+use super::super::value::{Value as Object, numbers};
 use super::super::{source, world};
 use super::scripts::Scripts;
 use super::texts::Texts;
@@ -70,14 +70,6 @@ pub struct Spot {
 pub fn corner_of(x: f32) -> i64 {
     // The world runs to the other side than the grid.
     if x < 0.0 { (-x).floor() as i64 } else { x.floor() as i64 }
-}
-
-fn numbers(v: &Object) -> Vec<i64> {
-    match v {
-        Object::Ints(l) => l.iter().map(|n| i64::from(*n)).collect(),
-        Object::List(l) => l.iter().map(Object::int).collect(),
-        _ => Vec::new(),
-    }
 }
 
 impl Zones {
@@ -192,19 +184,7 @@ impl Zone {
 /// kind, the rest tells whether something is in the way.
 fn sign(value: i64, wet: &HashSet<i64>, grass: &HashSet<i64>) -> (char, &'static [&'static str]) {
     let (kind, blocked) = (value / 1000, value % 1000 != 0);
-    let sides: &[&str] = match kind {
-        0x30 => &["right"],
-        0x31 => &["left"],
-        0x32 => &["up"],
-        0x33 => &["down"],
-        0x34 => &["up", "right"],
-        0x35 => &["up", "left"],
-        0x36 => &["down", "right"],
-        0x37 => &["down", "left"],
-        0x49 => &["up", "down"],
-        0x4A => &["left", "right"],
-        _ => &[],
-    };
+    let sides = field::sides(kind);
     let sign = match kind {
         0x38 => field::LEDGE_RIGHT,
         0x39 => field::LEDGE_LEFT,

@@ -20,6 +20,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 use crate::gamedata::Dataset;
+use crate::once::once;
 
 /// Folder of nearly all models of the field
 const FIELD: &str = "bin/field/model/pack/";
@@ -621,7 +622,7 @@ impl Source for ArceusSource {
     }
 
     fn data(&self) -> Option<Arc<Dataset>> {
-        self.has_data().then(|| self.data.get_or_init(|| Arc::new(data::read_hisui(&self.tree, &self.assets))).clone())
+        self.has_data().then(|| once(&self.data, || Arc::new(data::read_hisui(&self.tree, &self.assets))).clone())
     }
 
     fn load_world(&self, asset: usize, _: usize) -> Result<World> {
