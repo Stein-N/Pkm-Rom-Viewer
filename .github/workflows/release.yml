@@ -35,10 +35,7 @@ jobs:
       - name: Test
         run: cargo +stable test --locked
 
-      # Static C runtime, so the exe runs without the Visual C++ Redistributable
       - name: Build
-        env:
-          RUSTFLAGS: -C target-feature=+crt-static
         run: cargo +stable build --locked --profile dist --bin pkm-rom-viewer
 
       - name: Rename the exe
