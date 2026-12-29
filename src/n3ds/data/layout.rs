@@ -190,7 +190,13 @@ impl Tile {
 /// Fields of a map piece, and heights of the ground in fields
 pub struct Ground {
     pub tiles: Vec<Tile>,
-    triangles: Vec<[[f32; 3]; 3]>,
+    /// Triangles by the rows of fields that they reach
+    rows: Vec<Vec<[[f32; 3]; 3]>>,
+}
+
+/// Position of the middle of a field, counted from the middle of its piece
+fn middle(n: usize) -> f32 {
+    (n as f32 + 0.5 - SIDE as f32 / 2.0) * UNIT
 }
 
 impl Ground {
@@ -203,16 +209,20 @@ impl Ground {
         let end = coll.u32_at(4).unwrap_or(0) as usize + 16;
         let corner = |c: &[u8]| -> [f32; 3] { std::array::from_fn(|k| c.f32_at(4 * k).unwrap_or(0.0)) };
         let list = coll.get(BOXES..end).unwrap_or(&[]).as_chunks::<48>().0;
-        let triangles = list.iter().map(|t| [corner(&t[..16]), corner(&t[16..32]), corner(&t[32..])]).filter(|t| t.iter().flatten().all(|v| v.is_finite())).collect();
-        Some(Self { tiles, triangles })
+        let mut rows = vec![Vec::new(); SIDE];
+        for t in list.iter().map(|t| [corner(&t[..16]), corner(&t[16..32]), corner(&t[32..])]).filter(|t| t.iter().flatten().all(|v| v.is_finite())) {
+            let (lo, hi) = t.iter().fold((f32::MAX, f32::MIN), |a, c| (a.0.min(c[2]), a.1.max(c[2])));
+            // Edges count a little beyond their ends.
+            rows.iter_mut().enumerate().filter(|(y, _)| (lo - 1.0..=hi + 1.0).contains(&middle(*y))).for_each(|(_, r)| r.push(t));
+        }
+        Some(Self { tiles, rows })
     }
 
     /// Heights in the middle of a field from top to bottom. Positions are
     /// counted from the middle of the piece.
     pub fn heights(&self, x: usize, y: usize) -> Vec<f32> {
-        let middle = |n: usize| (n as f32 + 0.5 - SIDE as f32 / 2.0) * UNIT;
         let (px, pz) = (middle(x), middle(y));
-        let mut out: Vec<f32> = self.triangles.iter().filter_map(|t| height(t, px, pz)).map(|h| h / UNIT).collect();
+        let mut out: Vec<f32> = self.rows.get(y).into_iter().flatten().filter_map(|t| height(t, px, pz)).map(|h| h / UNIT).collect();
         out.sort_by(|a, b| b.total_cmp(a));
         out.dedup_by(|a, b| (*a - *b).abs() < 0.5);
         out
