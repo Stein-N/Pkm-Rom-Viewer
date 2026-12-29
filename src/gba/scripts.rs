@@ -6,7 +6,7 @@ use super::names::{self, Edition};
 use super::rom::Rom;
 use super::tables::{Index, move_id};
 use crate::bytes::Bytes;
-use crate::gamedata::{Dataset, Users, title, used_by};
+use crate::gamedata::{Dataset, Users, note, title, used_by};
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -431,9 +431,8 @@ impl<'a> Scripts<'a> {
     /// Notes a script and returns its id.
     pub fn script(&mut self, at: usize, place: &str, who: &str) -> Value {
         let users = self.found.entry(at).or_default();
-        let user = (place.to_owned(), who.to_owned());
-        if !place.is_empty() && !users.contains(&user) {
-            users.push(user);
+        if !place.is_empty() {
+            note(users, place, who);
         }
         json!(format!("script/{}", address(at)))
     }

@@ -4,7 +4,7 @@
 use super::files::{Members, members};
 use crate::bytes::Bytes;
 use crate::gamedata::languages::{self, Language};
-use crate::gamedata::{Dataset, Users, used_by};
+use crate::gamedata::{Dataset, Users, note, used_by};
 use crate::n3ds::chinese;
 use crate::n3ds::rom::{Garc, Rom};
 use crate::text;
@@ -152,11 +152,7 @@ impl Texts {
     pub fn used(&mut self, place: Place, map: &str, who: &str) -> Value {
         let id = self.id(place);
         if !id.is_null() && !map.is_empty() {
-            let users = self.users.entry(place).or_default();
-            let user = (map.to_owned(), who.to_owned());
-            if !users.contains(&user) {
-                users.push(user);
-            }
+            note(self.users.entry(place).or_default(), map, who);
         }
         id
     }

@@ -3,7 +3,7 @@
 use super::super::files::{Files, Library};
 use super::super::value::Value as Object;
 use crate::gamedata::languages::{self, Language};
-use crate::gamedata::{Dataset, Users, used_by};
+use crate::gamedata::{Dataset, Users, note, used_by};
 use rayon::prelude::*;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap};
@@ -163,11 +163,7 @@ impl Texts {
             return Value::Null;
         }
         if !map.is_empty() {
-            let users = self.users.entry(place).or_default();
-            let user = (map.to_owned(), who.to_owned());
-            if !users.contains(&user) {
-                users.push(user);
-            }
+            note(self.users.entry(place).or_default(), map, who);
         }
         json!(id(&self.files[place.0], place.1))
     }

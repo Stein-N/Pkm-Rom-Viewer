@@ -6,7 +6,7 @@
 
 use super::files::Files;
 use crate::bytes::Bytes;
-use crate::gamedata::{Dataset, Users, used_by};
+use crate::gamedata::{Dataset, Users, note, used_by};
 use anyhow::{Result, bail};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -63,11 +63,7 @@ impl Texts {
     pub fn used(&mut self, place: Place, map: &str, who: &str) -> Value {
         let id = self.id(place);
         if !id.is_null() && !map.is_empty() {
-            let users = self.users.entry(place).or_default();
-            let user = (map.to_owned(), who.to_owned());
-            if !users.contains(&user) {
-                users.push(user);
-            }
+            note(self.users.entry(place).or_default(), map, who);
         }
         id
     }

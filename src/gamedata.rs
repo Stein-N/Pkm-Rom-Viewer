@@ -280,6 +280,13 @@ pub fn grid(rows: Vec<String>) -> Value {
     json!({"legend": legend, "rows": rows})
 }
 
+/// Notes somebody once.
+pub fn note(users: &mut Users, map: &str, who: &str) {
+    if !users.iter().any(|(m, w)| m == map && w == who) {
+        users.push((map.to_owned(), who.to_owned()));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -8,7 +8,7 @@
 use super::files::Files;
 use super::tables::{item_id, move_id, pokemon_id};
 use super::texts::{STORY, SYSTEM, Texts};
-use crate::gamedata::{Dataset, Users, used_by};
+use crate::gamedata::{Dataset, Users, note, used_by};
 use crate::lua::chunk::Constant;
 use crate::lua::flow::{self, Action, Expr, Step};
 use crate::pawn::{self, Script};
@@ -460,10 +460,9 @@ impl Scripts {
     pub fn used(&mut self, number: u16, zone: usize, who: &str) -> Value {
         let Some((_, _, id)) = self.place(number, zone).filter(|_| number != 0) else { return Value::Null };
         let users = self.users.entry(id.clone()).or_default();
-        let user = (format!("map/{zone}"), who.to_owned());
         // The scripts of all trainers and items would list half the game.
-        if users.len() < 200 && !users.contains(&user) {
-            users.push(user);
+        if users.len() < 200 {
+            note(users, &format!("map/{zone}"), who);
         }
         json!(id)
     }
