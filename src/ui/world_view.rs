@@ -437,7 +437,10 @@ impl WorldView {
                     theme::toggle(ui, &mut self.moving, "Animation");
                 }
                 theme::toggle(ui, &mut o.textures, "Texturen");
-                theme::toggle(ui, &mut o.wireframe, "Drahtgitter");
+                // Models that stand in many places are drawn without.
+                if !c.world.cells.is_empty() {
+                    theme::toggle(ui, &mut o.wireframe, "Drahtgitter");
+                }
                 ui.separator();
                 if ui.button("Übersicht").on_hover_text("Auch per Doppelklick").clicked() {
                     c.flight = None;
