@@ -652,9 +652,10 @@ impl Run<'_> {
         Ok(true)
     }
 
-    /// Takes what a function is given off the stack. The first argument lies on top.
+    /// Takes what a function is given off the stack. The first argument lies on top. A script
+    /// of Ultra Sun and Ultra Moon gives less than it says. What is not there is a "?".
     fn take(&self, s: &mut State, n: usize, out: &mut [Step]) -> Result<Vec<E>> {
-        ensure!(n <= s.stack.len(), "too few values on the stack");
+        ensure!(n < 100, "too many values");
         let mut one = |l: Slot| match l.made {
             // It was no variable after all.
             Some(i) => {
@@ -663,8 +664,8 @@ impl Run<'_> {
             }
             None => l.shown,
         };
-        let l = s.stack.split_off(s.stack.len() - n);
-        Ok(l.into_iter().rev().map(&mut one).collect())
+        let l = s.stack.split_off(s.stack.len().saturating_sub(n));
+        Ok(l.into_iter().rev().map(&mut one).chain(std::iter::repeat_with(|| word("?"))).take(n).collect())
     }
 }
 
@@ -728,6 +729,15 @@ mod tests {
         })).collect();
         let at = |n: usize| (shown[n].0, shown[n].1, shown[n].2.as_str());
         assert_eq!([at(0), at(1), at(2), at(3), at(4)], [(4, false, "if 10"), (8, false, "set 1"), (8, false, "goto 11"), (10, true, "set 0"), (11, true, "if 18")]);
+    }
+
+    #[test]
+    fn a_value_that_a_call_lacks_is_unknown() {
+        // native(7, ?), then the function goes on.
+        let s = read(&file(&[46, 39, 7, 135, 0, 16, 89, 48], &[0xABCD])).unwrap();
+        let steps = s.steps(0, 8, &|_| None, &|_| "native".into()).unwrap();
+        let Action::Call { arguments, .. } = &steps[0].action else { panic!() };
+        assert_eq!((arguments.len(), arguments[1].as_ref(), steps.len()), (2, &Expr::Name("?".into()), 2));
     }
 
     #[test]

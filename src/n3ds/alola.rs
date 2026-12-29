@@ -66,9 +66,16 @@ const MIRRORED: &str = "Gespiegelt";
 
 /// Whether an archive holds the models of all Pokémon
 fn is_pokemon(g: &Garc) -> bool {
-    let table = g.get(0);
+    has_all_pokemon(&g.get(0), g.members.len(), || g.get(1).starts_with(b"PC"))
+}
+
+/// The same by the list in front of the models, the number of files and whether the first
+/// model is a package. The archive with effects of battles is similar and as large in Ultra
+/// Sun and Ultra Moon.
+fn has_all_pokemon(table: &[u8], files: usize, packed: impl Fn() -> bool) -> bool {
     // Bulbasaur has the first model, Ivysaur the second.
-    g.members.len() > 700 * STRIDE && table.len() > 700 * 4 && table.starts_with(&[0, 0, 1]) && table.u16_at(4).is_ok_and(|n| n == 1)
+    let begins = table.len() > 700 * 4 && table.starts_with(&[0, 0, 1]) && table.u16_at(4).is_ok_and(|n| n == 1);
+    files > 700 * STRIDE && (files - 1).is_multiple_of(STRIDE) && begins && packed()
 }
 
 fn collect(d: &[u8]) -> Parts<'_> {
@@ -351,8 +358,9 @@ pub fn name_icons(assets: &mut [Asset]) {
         *end = (*end).max(member(a).unwrap_or(0));
     }
     let last = small.keys().max().copied();
-    // The last ones have names that say nothing.
-    let icons = ends.iter().find(|c| last.is_some_and(|l| (l..l + 4).contains(c.1))).map(|c| c.0.clone());
+    // The last ones have names that say nothing. Ultra Sun and Ultra Moon have another
+    // archive with a few more pictures than icons.
+    let icons = ends.iter().filter(|c| last.is_some_and(|l| (l..l + 4).contains(c.1))).min_by_key(|c| (*c.1, c.0.as_str())).map(|c| c.0.clone());
     for a in assets.iter_mut().filter(|a| single(a)) {
         if icons.as_deref() == a.path.split('#').next() && let Some(n) = member(a).and_then(|m| small.get(&m)) {
             (a.group, a.name) = ("Pokémon-Icons".into(), n.clone());
@@ -699,6 +707,31 @@ mod tests {
         assert_eq!(model_label("tr0007_00", &n).0, "Trainer (Kampf)");
         assert_eq!(model_label("ew033_hit", &n), ("Attacken", "0033 Attacke 33 · ew033_hit".into()));
         assert_eq!((model_label("f0201_bm_door02", &n).0, model_label("", &n).0), ("Gebäude & Objekte", "Karten"));
+    }
+
+    #[test]
+    fn icons_are_the_archive_with_as_many_pictures() {
+        let picture = |group: &str, name: String, path: String| Asset { kind: Kind::Texture, group: group.into(), name, path };
+        // Each map of the standard library has another order.
+        for _ in 0..8 {
+            let mut a: Vec<Asset> = (0..5).map(|i| picture(SMALL, format!("{i:04} Name"), format!("a/9/0/0#{i}"))).collect();
+            a.extend((0..7).map(|i| picture("Overlay · Weitere", format!("Bild {i}"), format!("a/9/0/1#{i}"))));
+            a.extend((0..5).map(|i| picture("Overlay · Weitere", format!("Bild {i}"), format!("a/9/0/2#{i}"))));
+            name_icons(&mut a);
+            assert!(a.iter().filter(|a| a.group == "Pokémon-Icons").all(|a| a.path.starts_with("a/9/0/2")));
+            assert_eq!(a.last().unwrap().name, "0004 Name");
+        }
+    }
+
+    #[test]
+    fn only_one_archive_has_all_pokemon() {
+        let mut table = vec![0u8; 4000];
+        (table[2], table[4]) = (1, 1);
+        assert!(has_all_pokemon(&table, 801 * STRIDE + 1, || true));
+        assert!(!has_all_pokemon(&table, 801 * STRIDE + 5, || true) && !has_all_pokemon(&table, 801 * STRIDE + 1, || false));
+        assert!(!has_all_pokemon(&table, 600 * STRIDE + 1, || true));
+        table[4] = 0;
+        assert!(!has_all_pokemon(&table, 801 * STRIDE + 1, || true));
     }
 
     #[test]

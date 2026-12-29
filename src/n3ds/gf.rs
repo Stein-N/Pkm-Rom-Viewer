@@ -347,13 +347,14 @@ impl GfModel<'_> {
         let mut uvs = Vec::new();
         for _ in 0..head.meshes {
             let end = r.section("mesh")?;
-            mesh(&mut r, n, &mut out, &mut uvs)?;
+            mesh(&mut r, n, &mut out, &mut uvs, &|m| paints.get(m).and_then(|p: &(Paint, Option<Share>)| p.0.sets).unwrap_or([0, 1, 2]))?;
             r.at = end;
         }
         split(&mut out, &layers, &mut colored, uvs);
         // Some parts only hide what is behind them: nothing of their own color, all of what
-        // is there. Without them the rest is what one sees.
-        let unseen = |m: &Mesh| paints.get(m.material).is_some_and(|p| p.0.operation >> 8 & 1 == 1 && p.0.blend >> 16 & 0xFF == 0x10);
+        // is there. Without them the rest is what one sees. The low sun shines red on the sea
+        // of Ultra Sun and Ultra Moon, but here it is always noon.
+        let unseen = |m: &Mesh| paints.get(m.material).is_some_and(|p| p.0.operation >> 8 & 1 == 1 && (p.0.blend >> 16 & 0xFF == 0x10 || p.0.units[0].texture == "sky_shine"));
         if !out.meshes.iter().all(unseen) {
             out.meshes.retain(|m| !unseen(m));
         }
@@ -393,7 +394,9 @@ impl GfModel<'_> {
         r.at += 28;
         let shader = shaders.iter().find(|s| s.name == shader).with_context(|| format!("shader {shader} missing"))?;
         shader.commands.iter().for_each(|&(reg, v)| out.command(reg, v));
-        commands(r.bytes(length)?)?.into_iter().for_each(|(reg, v)| out.command(reg, v));
+        let own = commands(r.bytes(length)?)?;
+        out.sets = coordinate_sets(&own).filter(|s| has_waves_apart(*s, [0, 1].map(|u| out.units[u].texture.as_str())));
+        own.into_iter().for_each(|(reg, v)| out.command(reg, v));
         for (stage, n) in assigned.iter().enumerate() {
             let color = match n {
                 0..=5 => colors[*n as usize],
@@ -411,6 +414,24 @@ impl GfModel<'_> {
         out.diffuse = colors[11].to_le_bytes();
         Ok(out)
     }
+}
+
+/// Which coordinates of the vertices each unit takes. The first value of the program for
+/// vertices tells it, the first unit last. Other numbers stand for reflections.
+fn coordinate_sets(commands: &[(u32, u32)]) -> Option<[usize; 3]> {
+    let i = commands.iter().position(|c| *c == (0x2C0, 1 << 31))?;
+    let [_, z, y, x] = commands.get(i + 1..i + 5)? else { return None };
+    let sets = [x, y, z].map(|c| f32::from_bits(c.1) as usize);
+    sets.iter().all(|s| *s < 3).then_some(sets)
+}
+
+/// Whether it is water with a picture that has its color by depth and another one with its
+/// waves. Other materials look right without their own coordinates.
+fn has_waves_apart(sets: [usize; 3], [color, waves]: [&str; 2]) -> bool {
+    let water = color.contains("water") || color.starts_with("com_sea_");
+    // Rivers in Ultra Space, whose maps are number 7, have the waves of the sea.
+    let river = color.starts_with("f07") && waves == "com_seabase";
+    sets == [1, 0, 1] && water || sets[..2] == [1, 0] && river
 }
 
 /// The color of the sea is a picture of a whole day, from noon to noon, and from deep
@@ -619,7 +640,7 @@ struct Head {
 }
 
 /// A mesh with a part for each material
-fn mesh(r: &mut Reader, bones: usize, out: &mut Model, uvs: &mut Vec<Coordinates>) -> Result<()> {
+fn mesh(r: &mut Reader, bones: usize, out: &mut Model, uvs: &mut Vec<Coordinates>, sets: &dyn Fn(usize) -> [usize; 3]) -> Result<()> {
     /// Factors for signed and unsigned bytes, words and floats
     const SCALES: [f32; 4] = [1.0 / 127.0, 1.0 / 255.0, 1.0 / 32767.0, 1.0];
     r.at += 4;
@@ -663,14 +684,15 @@ fn mesh(r: &mut Reader, bones: usize, out: &mut Model, uvs: &mut Vec<Coordinates
         let wide = draw.iter().find(|c| c.0 == 0x227).is_some_and(|c| c.1 >> 31 != 0);
         let raw: Vec<u32> = (0..p.count).map(|k| Ok(if wide { indices.u16_at(2 * k)? as u32 } else { indices.u8_at(k)? as u32 })).collect::<Result<_>>()?;
         let material = out.materials.iter().position(|m| m.name == p.material).unwrap_or(0);
-        let unit = out.materials[material].unit as u64;
+        let sets = sets(material);
+        let unit = sets[out.materials[material].unit] as u64;
         let skin = if bones == 0 { Skin::Fixed } else { Skin::Smooth(bones) };
         let first = out.vertices.len();
         layout.add(vertices, &raw, 0, &p.table, skin, (&name, material, unit), out)?;
         if layout.has_one_normal() {
             face_forward(out, first);
         }
-        uvs.extend(layout.coordinates(vertices, &raw)?);
+        uvs.extend(layout.coordinates(vertices, &raw)?.into_iter().map(|c| sets.map(|s| c[s])));
     }
     Ok(())
 }
@@ -696,6 +718,33 @@ fn face_forward(out: &mut Model, first: usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn water_has_its_color_apart_from_its_waves() {
+        let value = |v: [f32; 4]| -> Vec<(u32, u32)> { [(0x2C0, 1 << 31)].into_iter().chain((0..).zip(v).map(|(k, v)| (0x2C1 + k, v.to_bits()))).collect() };
+        let sets = coordinate_sets(&[vec![(0x40, 2)], value([0.0, 1.0, 0.0, 1.0])].concat());
+        assert_eq!(sets, Some([1, 0, 1]));
+        assert_eq!(coordinate_sets(&value([0.0, 2.0, 1.0, 0.0])), Some([0, 1, 2]));
+        // A reflection, and none at all
+        assert_eq!(coordinate_sets(&value([0.0, 0.0, 4.0, 0.0])), None);
+        assert_eq!(coordinate_sets(&value([0.0; 4])[..3]), None);
+        assert!(has_waves_apart([1, 0, 1], ["f9_water02", "x"]) && !has_waves_apart([0, 1, 2], ["f9_water02", "x"]) && !has_waves_apart([1, 0, 1], ["f9_rock01", "x"]));
+        assert!(has_waves_apart([1, 0, 0], ["f0701_gr06", "com_seabase"]) && !has_waves_apart([1, 0, 1], ["sea_m", "com_seabase"]));
+        // The color comes from the first picture, and the waves are its mean in all places.
+        let image = |name: &str, p: [[u8; 4]; 2]| Texture { name: name.into(), width: 2, height: 1, rgba: p.concat(), ..Default::default() };
+        let mut paint = Paint { exact: true, sets, ..Default::default() };
+        for (unit, name) in paint.units.iter_mut().zip(["color", "waves"]) {
+            (unit.texture, unit.mapped) = (name.into(), true);
+        }
+        // Stage 0: the first picture times the second one
+        paint.command(0xC0, 0x000F_0043);
+        paint.command(0xC2, 1);
+        let mut get = |n: &str| Some(if n == "color" { image(n, [[200, 0, 0, 255], [0, 200, 0, 255]]) } else { image(n, [[255; 4], [1, 1, 1, 255]]) });
+        let (m, baked, _) = paint.bake(&mut get, Look::default());
+        let p = baked.unwrap().rgba;
+        assert_eq!(m.unit, 0);
+        assert!((95..=105).contains(&p[0]) && (95..=105).contains(&p[5]), "{p:?}");
+    }
 
     #[test]
     fn single_normals_face_the_way_of_the_triangles() {

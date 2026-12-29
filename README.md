@@ -10,7 +10,7 @@ Sounds aus eigenen Spiel-Dumps. Es läuft kein Browser und kein Webserver mit.
 | Game Boy | `.gb`, `.gbc` | Sprites, Trainer, Karten, Kacheln, Musik, Effekte und Rufe von Rot bis Kristall |
 | Game Boy Advance | `.gba` | Sprites, Icons, Trainer, Items, Figuren, Karten, Kacheln, Menüs, Musik, Effekte und Rufe von Rubin, Saphir, Smaragd, Feuerrot und Blattgrün |
 | Nintendo DS | `.nds` | Nitro-3D-Modelle, Texturen, 5 Animationstypen, 2D-Grafiken, SDAT-Sound, zusammengesetzte Karten von Diamant bis Weiß 2 |
-| Nintendo 3DS | entschlüsselte `.cia`, `.3ds`, `.cci`, `.cxi` | BCH-Modelle, die Modelle aus Sonne und Mond, PICA-Texturen, CLIM- und FLIM-Menübilder, Skelett-, Material- und Sichtbarkeitsanimationen, CSTM-, CWAV-, CSAR- und AAC-Sound |
+| Nintendo 3DS | entschlüsselte `.cia`, `.3ds`, `.cci`, `.cxi` | BCH-Modelle, die Modelle aus Sonne, Mond, Ultrasonne und Ultramond, PICA-Texturen, CLIM- und FLIM-Menübilder, Skelett-, Material- und Sichtbarkeitsanimationen, CSTM-, CWAV-, CSAR- und AAC-Sound |
 | Switch | entpackter Spielordner mit `romfs/arc/data.trpfd` | Trinity-Modelle, BNTX-Texturen, Skelett- und Materialanimationen, Wwise-Sound |
 | Switch (Let's Go, Schwert/Schild) | entpackter Spielordner mit `romfs/bin/archive` | GFBMDL-Modelle, GFBANM-Animationen, BNTX-Texturen, Menübilder, Wwise-Sound |
 | Switch (Legenden: Arceus, Legenden: Z-A) | entpackter Spielordner mit `romfs` | Trinity-Modelle, Figuren aus Einzelteilen, Animationen, Texturen, Menübilder, Wwise-Sound |
@@ -96,7 +96,7 @@ Drop öffnen.
 
 ## Namen der Charaktere
 
-In Omega Rubin, X, Sonne und Karmesin steht hinter Charaktermodellen in Klammern, wen sie
+In Omega Rubin, X, Sonne, Ultrasonne und Karmesin steht hinter Charaktermodellen in Klammern, wen sie
 zeigen, zum Beispiel `rstr0012_00_fi (Troy, Champ)`. Die Zuordnung stammt aus den
 Trainertabellen des Spiels. Teilen sich mehrere Trainer ein Modell, steht dort
 nur die Klasse, etwa `(Käfersammler)`. Modelle ohne Eintrag in diesen Tabellen
@@ -201,8 +201,8 @@ steht am Ende unter „Weitere“.
   `0011 Klammer · ew0011_hasami`.
 - Omega Rubin und X: Die Namen der Sound-Effekte stammen aus dem Soundarchiv des Spiels.
 - Sonne und Mond: Sound-Effekte haben im Spiel keinen Namen mehr, nur eine Nummer. Die Rufe tragen die Namen der
-  Pokémon, Mega-Entwicklungen und Formen eingeschlossen. 22 Rufe ohne Namen sind leer oder gleichen dem von Bisasam.
-  Pikachus gesprochene Stimme steht in einer eigenen Gruppe.
+  Pokémon, Mega-Entwicklungen und Formen eingeschlossen. 22 Rufe ohne Namen sind leer oder gleichen dem von Bisasam,
+  in Ultrasonne und Ultramond sind es 17. Pikachus gesprochene Stimme steht in einer eigenen Gruppe.
 - Karmesin: Welches Pokémon ein Modell zeigt, steht im Katalog des Spiels. Die
   Nummer im Dateinamen (`pm0720`) ist nicht die Pokédex-Nummer.
 - Pokopia: Pokémon tragen ihre deutschen Namen, Möbel und Bauteile nur, wenn das
@@ -231,7 +231,8 @@ Grafik zuordnet.
 - Omega Rubin: Items, Pokémon-Icons, Pokémon-Bilder und Trainer tragen ihre
   deutschen Namen, Formen eingeschlossen. Die Trainer-Avatare haben nur Nummern.
   X und Y enthalten keine gezeichneten Bilder der Pokémon, nur Icons.
-- Sonne und Mond: Items, Pokémon-Icons und Pokémon-Bilder tragen ihre deutschen Namen, auch schillernde und Alola-Formen.
+- Sonne, Mond, Ultrasonne und Ultramond: Items, Pokémon-Icons und Pokémon-Bilder tragen ihre deutschen Namen, auch schillernde
+  und Alola-Formen.
 - Karmesin: Normal-Maps erhalten ihren Blaukanal zurück, Lichtkarten werden so
   weit abgedunkelt, dass ihre Abstufungen sichtbar sind.
 - Karmesin: Items ohne eigenes Bild stehen unter „Items · Nicht im Spiel“. Das
@@ -337,7 +338,7 @@ speichern, Sounds als WAV.
 ## Weltansicht
 
 Der Reiter „Welt“ setzt bei Pokémon Diamant/Perl, Platin, HeartGold/SoulSilver, Schwarz/Weiß,
-Schwarz 2/Weiß 2, X/Y, Omega Rubin/Alpha Saphir und Sonne/Mond die ganze Overworld aus ihren Kartenteilen
+Schwarz 2/Weiß 2, X/Y, Omega Rubin/Alpha Saphir, Sonne/Mond und Ultrasonne/Ultramond die ganze Overworld aus ihren Kartenteilen
 zusammen, mit Gebäuden, Türen und bewegtem Wasser, in Schwarz/Weiß auch mit den vier
 Jahreszeiten. Höhlen und
 Innenräume sind eigene Karten in derselben Liste. Bei Karmesin/Purpur zeigt er die
@@ -358,8 +359,9 @@ Pokémon-Center, lässt sich in der Leiste wählen, wessen Personen und Warps er
 X, Y, Omega Rubin und Alpha Saphir haben dieselben Einblendungen, auch auf der zusammengesetzten Overworld. Personen erscheinen
 dort als Punkt, ihr Modell steht unter „Charaktere“.
 
-Sonne und Mond zeigen die Inseln Mele-Mele, Akala, Ula-Ula und Poni und 208 Räume, Höhlen und Sonderkarten. Dort gibt es kein Raster
-mehr, alles steht frei in Metern. Die Kollision färbt grün, worauf man steht, und rot die Wände bis 2,5 Meter über dem Boden.
+Sonne und Mond zeigen die Inseln Mele-Mele, Akala, Ula-Ula und Poni und 208 Räume, Höhlen und Sonderkarten, Ultrasonne und
+Ultramond dieselben Inseln, Lili’i und Hauholi City für den Anfang des Spiels und 298 Räume, darunter die Ultradimension und das
+Rocket-Schloss. Dort gibt es kein Raster mehr, alles steht frei in Metern. Die Kollision färbt grün, worauf man steht, und rot die Wände bis 2,5 Meter über dem Boden.
 
 Die Spiele für die Switch haben dieselbe Reihe. Dazu kommen Items, wilde Pokémon mit festem Platz,
 Raid-Kristalle, Flugpunkte und die Kollision: grün, worauf man steht, rot, woran man hängen bleibt.
@@ -394,9 +396,9 @@ Die Kollision liest der Viewer erst, wenn man sie einschaltet.
 - X und Y: Zwischen den Teilkarten liegen Torhäuser, sie fehlen in der Overworld und hinterlassen Lücken.
   Cromlexia und Frescora erscheinen so, wie sie am Anfang des Spiels sind, ihre späteren Fassungen sind eigene
   Karten. Schwarze Flächen am Rand einer Karte gehören zur Kulisse.
-- Sonne und Mond: Jedes Gebiet einer Insel bringt sein eigenes Land mit, dazu grob das seiner Nachbarn. Der Viewer schneidet das Land
+- Sonne, Mond, Ultrasonne und Ultramond: Jedes Gebiet einer Insel bringt sein eigenes Land mit, dazu grob das seiner Nachbarn. Der Viewer schneidet das Land
   an der Grenze der Gebiete und zeigt dahinter das des Nachbarn. Was von keinem Weg aus zu sehen ist, gibt es im Spiel
-  nicht: Im Inneren von Ula-Ula und Poni und an einigen Stellen im Meer bleiben Lücken. Die Haina-Wüste, der Mount Lanakila und
+  nicht: Im Inneren von Ula-Ula und Poni und an einigen Stellen im Meer bleiben Lücken. Weit draußen verblasst das Meer. Die Haina-Wüste, der Mount Lanakila und
   die Städte mit eigenem Eingang sind eigene Karten.
 - „Kulisse“ blendet den gemalten Himmel und die Fernsicht ein.
 - Karmesin: Paldea, Kitakami und das Blaubeer-Terrarium sind je eine große Karte.
@@ -476,7 +478,7 @@ Auswahl der Variante wechselt zwischen zwei Frisuren mit passender Uniform.
 
 ## Reiter „Daten“
 
-Für die Spiele für Game Boy, Game Boy Advance und Nintendo DS sowie für X, Y, Omega Rubin, Alpha Saphir, Sonne, Mond, Karmesin, Purpur, Legenden: Z-A, Legenden: Arceus, Schwert und Schild gibt es
+Für die Spiele für Game Boy, Game Boy Advance und Nintendo DS sowie für X, Y, Omega Rubin, Alpha Saphir, Sonne, Mond, Ultrasonne, Ultramond, Karmesin, Purpur, Legenden: Z-A, Legenden: Arceus, Schwert und Schild gibt es
 neben Texturen und Sounds den Reiter „Daten“:
 
 - Links stehen die Tabellen. Die Suche darüber gilt für alle zugleich und findet auch, was auf den
@@ -494,7 +496,7 @@ neben Texturen und Sounds den Reiter „Daten“:
 
 ## Spieldaten im JSON-Format
 
-Aus den Pokémon-Spielen für Game Boy, Game Boy Advance und Nintendo DS sowie aus X, Y, Omega Rubin, Alpha Saphir, Sonne, Mond, Karmesin, Purpur und beiden Legenden liest der Viewer auch Werte, Karten, Texte und Skripte. Jeder
+Aus den Pokémon-Spielen für Game Boy, Game Boy Advance und Nintendo DS sowie aus X, Y, Omega Rubin, Alpha Saphir, Sonne, Mond, Ultrasonne, Ultramond, Karmesin, Purpur und beiden Legenden liest der Viewer auch Werte, Karten, Texte und Skripte. Jeder
 Datensatz ist ein JSON-Objekt mit `id` und `name`. Datensätze verweisen über diese IDs
 aufeinander, zum Beispiel `"move": "move/33"`. Die IDs bleiben gleich, solange sich die ROM nicht
 ändert. Bilder und Sounds nennen ihren Pfad im Viewer (`pokemon/25/front`, `cry/25`,
@@ -759,6 +761,21 @@ Beide Spiele haben denselben Aufbau. Auch hier heißen die Archive nur `a/<Nr>/<
 - Nicht enthalten: Kampfstätten außer dem Kampfbaum, PokéPelago, Festival-Plaza, die Wirkung der Herrscher-Aura, die Erträge der Beeren und die
   Stelle, an der das Spiel einen Trainer hinter einem Skript auswählt. 104 Trainer ohne Namen sind Platzhalter. Bilder der Trainer gibt es nicht.
 
+**Zusätzlich in Ultrasonne und Ultramond**
+
+Beide haben den Aufbau von Sonne und Mond, aber viele Archive tragen eine andere Nummer, teils sogar je Edition. Der Viewer erkennt
+sie an ihrem Inhalt.
+
+- Attacken-Lehrer: `tutor_moves` nennt alle 67 Attacken, die Reihenfolge steht im Programm. Die vier Lehrer sind `shop/tutor.0` bis
+  `shop/tutor.3` mit Preisen in Gewinnpunkten (`Shop.cro`).
+- Auslöser: `totem_sticker` sind die 98 Stellen mit einem Herrscher-Sticker.
+- Items: `rotom_powers` ist die Tasche mit den Rotom-Kräften.
+- Geschenke: Bei 227 der 294 Einträge fehlt `place`. Die meisten sind Pokémon hinter den Ultrapforten, die das Skript auslost, oder
+  Begleiter im Kampf.
+- Trainer: 140 ohne Namen sind Platzhalter und fehlen. Veteranin Alana (`trainer/18/574`) hat im Spiel kein Team.
+- Skripte: Eines gibt einer Funktion weniger Werte, als sie verlangt. Dort steht `"expression": "?"`.
+- Nicht enthalten, zusätzlich zu Sonne und Mond: die Regeln, nach denen das Spiel Ultrapforten auslost, und Mantax-Surfen.
+
 **Zusätzlich in Karmesin und Purpur**
 
 Woher die Daten kommen:
@@ -886,9 +903,11 @@ Woher die Daten kommen:
   alle mit passendem Skelett an, manche stammen deshalb von einem ähnlichen Gegenstand.
 - 3DS-Materialien werden bei gleichmäßigem Licht in eine Textur gerechnet.
   Glanz und Randlicht fehlen, statt einer Spiegelung erscheint ihre mittlere Farbe.
-- 3DS-Dateien im Format CGFX (viele Attacken-Effekte) werden nicht gelesen, ebenso die Partikel (SPBD) in Sonne und Mond.
-- Sonne und Mond: Wo ein Material zwei Texturen ineinander blendet, zeigt der Viewer die obere als eigene Schicht mit harter,
+- 3DS-Dateien im Format CGFX (viele Attacken-Effekte) werden nicht gelesen, ebenso die Partikel (SPBD) in Sonne, Mond, Ultrasonne und Ultramond.
+- Sonne, Mond, Ultrasonne und Ultramond: Wo ein Material zwei Texturen ineinander blendet, zeigt der Viewer die obere als eigene Schicht mit harter,
   leicht eckiger Kante. Die Gashüllen von Nebulak und Smogon sind wie in Omega Rubin undurchsichtig.
+- Ultrasonne und Ultramond: Die Farbe des Meeres wechselt im Spiel mit der Uhrzeit, der Viewer zeigt den Mittag. Wellen und Farbe haben
+  dort verschiedene Koordinaten, deshalb fehlt das feine Wellenmuster in der Farbe.
 - Einige 3DS-Effekte haben in Ruhe die Größe null und erscheinen erst, wenn ihre
   Animation läuft.
 - 3DS-Bewegungen ohne Namen im Spiel heißen `motion_…` oder „Bewegung …“.
@@ -920,7 +939,7 @@ git push origin 0.6.0
 - `src/nds/world.rs`, `src/nds/world4.rs`: Karten der fünften und der vierten Generation
 - `src/nds/data`: Spieldaten der DS-Spiele, `commands` enthält die Skriptbefehle je Spielpaar
 - `src/topview.rs`: Draufsicht auf Karten ohne Grafikkarte
-- `src/n3ds/alola.rs`, `src/n3ds/alola_world.rs`: Katalog und Weltansicht von Sonne und Mond, `gf.rs` liest ihre Modelle
+- `src/n3ds/alola.rs`, `src/n3ds/alola_world.rs`: Katalog und Weltansicht von Sonne, Mond, Ultrasonne und Ultramond, `gf.rs` liest ihre Modelle
 - `src/n3ds`: CIA und RomFS, GARC, BCH, Texture Combiner, Bewegungen, Sound
 - `src/n3ds/data`: Spieldaten der 3DS-Spiele, `layout.rs` enthält Raster und Kollision der Karten
 - `src/cast.rs`: Namen der Charaktere

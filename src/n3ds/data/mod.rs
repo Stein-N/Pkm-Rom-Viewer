@@ -29,7 +29,7 @@ use texts::{STORY, Texts};
 
 /// Whether `read` knows the game
 pub fn known(rom: &Rom) -> bool {
-    Pair::of(&rom.code).is_some_and(|p| p != Pair::Ultra)
+    Pair::of(&rom.code).is_some()
 }
 
 /// The tables of the trainers and their classes
