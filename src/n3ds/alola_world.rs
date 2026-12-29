@@ -81,23 +81,22 @@ impl Owners {
 
     /// Whose land is shown in each square. Within its zones an area knows best. Beyond, some
     /// have only the sea or nothing where a neighbor has land.
-    fn choose(&self, land: &[(usize, &mut Piece)]) -> Vec<Option<usize>> {
-        /// The bottom of the sea alone, the sea with its surface, and solid land
-        const BOTTOM: u8 = 1;
+    fn choose(&self, land: &[(BTreeSet<usize>, &mut Piece)]) -> Vec<Option<usize>> {
+        /// Something that is not solid, as the bottom of the sea alone or a shadow, the sea with
+        /// its surface, and solid land
+        const THIN: u8 = 1;
         const SEA: u8 = 2;
         const LAND: u8 = 3;
         /// Places in a square, near its corners and in the middle
         const SPOTS: [Vec2; 5] = [Vec2::new(0.5, 0.5), Vec2::new(0.05, 0.05), Vec2::new(0.95, 0.05), Vec2::new(0.05, 0.95), Vec2::new(0.95, 0.95)];
-        let parts: Vec<(usize, Vec<[u8; 5]>)> = land.par_iter().map(|(area, p)| {
+        let parts: Vec<(&BTreeSet<usize>, Vec<[u8; 5]>)> = land.par_iter().map(|(areas, p)| {
             let mut out = vec![[0u8; 5]; self.areas.len()];
             let m = &p.model;
             for x in &m.meshes {
                 let material = &m.materials[x.material];
                 let what = match material.texture.map_or("", |t| m.textures[t].name.as_str()) {
-                    "com_seabase" => BOTTOM,
                     n if n.starts_with("com_seahilight") => SEA,
-                    // Shadows and light lie on land that has to be there first.
-                    _ if material.alpha == Alpha::Blend => continue,
+                    _ if material.alpha == Alpha::Blend => THIN,
                     _ => LAND,
                 };
                 for t in m.indices[x.indices.start as usize..x.indices.end as usize].as_chunks::<3>().0 {
@@ -117,35 +116,35 @@ impl Owners {
                     }
                 }
             }
-            (*area, out)
+            (areas, out)
         }).collect();
-        // An area may have several models.
+        // An area has several models, and cells that others have as well.
         let mut covers: HashMap<usize, Vec<[u8; 5]>> = HashMap::new();
-        for (area, more) in parts {
+        for (area, more) in parts.iter().flat_map(|p| p.0.iter().map(|a| (*a, &p.1))) {
             let all = covers.entry(area).or_insert_with(|| vec![[0; 5]; self.areas.len()]);
             all.iter_mut().zip(more).for_each(|(a, b)| (0..5).for_each(|k| a[k] = a[k].max(b[k])));
         }
         // The least and the most of the places in a square
         let has = |area: usize, square: usize| covers.get(&area).map_or((0, 0), |c| (c[square].into_iter().min().unwrap_or(0), c[square].into_iter().max().unwrap_or(0)));
         self.areas.iter().enumerate().map(|(i, list)| {
-            let own = list.first().filter(|a| a.0 == 0.0 && has(a.1, i).0 >= SEA);
+            let own = list.first().filter(|a| a.0 == 0.0 && has(a.1, i).0 >= THIN);
             let with = |least: u8, most: u8| list.iter().find(move |a| { let h = has(a.1, i); h.0 >= least && h.1 >= most });
             // Those without a gap first
-            let next = [(BOTTOM, LAND), (SEA, SEA), (0, LAND), (0, SEA), (0, BOTTOM)];
+            let next = [(THIN, LAND), (SEA, SEA), (0, LAND), (0, SEA), (0, THIN)];
             own.or_else(|| next.iter().find_map(|(least, most)| with(*least, *most))).map(|a| a.1)
         }).collect()
     }
 
-    /// Cuts the land of each area along the squares that are its own, as every area has the land
+    /// Cuts the land of areas along the squares that are their own, as every area has the land
     /// of its neighbors as well, more or less coarse. Two of them may differ a little in height,
     /// so that solid land goes on for a square below the one of the next area.
-    fn share(&self, land: &mut [(usize, &mut Piece)]) {
+    fn share(&self, land: &mut [(BTreeSet<usize>, &mut Piece)]) {
         /// How much lower it is there, in centimeters
         const BELOW: f32 = 30.0;
         let owners = self.choose(land);
         let rows = self.areas.len() / self.columns;
-        land.par_iter_mut().for_each(|(area, p)| {
-            let is_own = |x: usize, y: usize| owners[y * self.columns + x] == Some(*area);
+        land.par_iter_mut().for_each(|(areas, p)| {
+            let is_own = |x: usize, y: usize| owners[y * self.columns + x].is_some_and(|o| areas.contains(&o));
             let is_next = |x: usize, y: usize| !is_own(x, y) && owners[y * self.columns + x].is_some() && (y.saturating_sub(1)..=(y + 1).min(rows - 1)).any(|b| (x.saturating_sub(1)..=(x + 1).min(self.columns - 1)).any(|a| is_own(a, b)));
             let m = &mut p.model;
             let old = std::mem::take(&mut m.indices);
@@ -266,8 +265,9 @@ pub fn load(rom: &Rom, stock: &Stock, islands: &Islands, world: usize) -> Result
 
     // Every cell of the ground once, with the pictures of the first area that has it
     let mut seen = BTreeSet::new();
+    let users = |cell: usize| -> BTreeSet<usize> { list.iter().filter(|a| a.cells.iter().any(|c| c[0] == Some(cell))).map(|a| a.number).collect() };
     let grounds: Vec<(usize, usize)> = list.iter().enumerate().flat_map(|(n, a)| a.cells.iter().filter_map(move |c| Some((n, c[0]?)))).filter(|c| seen.insert(c.1)).collect();
-    let pieces: Vec<(Vec3, Piece)> = grounds.par_iter().flat_map(|&(n, cell)| {
+    let mut pieces: Vec<(BTreeSet<usize>, Vec3, Piece)> = grounds.par_iter().flat_map(|&(n, cell)| {
         let d = files.get(cell);
         let mut own = collect(&d);
         let models = std::mem::take(&mut own.models);
@@ -276,7 +276,7 @@ pub fn load(rom: &Rom, stock: &Stock, islands: &Islands, world: usize) -> Result
         shared.models.clear();
         let build = |m: &gf::GfModel| {
             let model = stock.build(rom, m, &shared, (islands.at.areas, file(area.number, islands::GROUND))).ok()?;
-            piece(model, &shared, to_meters, Layer::Ground)
+            piece(model, &shared, to_meters, Layer::Ground).map(|p| (users(cell), p.0, p.1))
         };
         models.iter().filter_map(build).collect::<Vec<_>>()
     }).collect();
@@ -302,12 +302,14 @@ pub fn load(rom: &Rom, stock: &Stock, islands: &Islands, world: usize) -> Result
         out
     }).collect();
     if w.areas.len() > 1 {
-        let mut land: Vec<(usize, &mut Piece)> = others.iter_mut().filter_map(|(area, _, p)| Some(((*area)?, p))).collect();
+        // The game shows a cell only together with the areas that have it.
+        let own = others.iter_mut().filter_map(|(area, _, p)| Some((BTreeSet::from([(*area)?]), p)));
+        let mut land: Vec<(BTreeSet<usize>, &mut Piece)> = own.chain(pieces.iter_mut().map(|(areas, _, p)| (areas.clone(), p))).collect();
         Owners::new(w).share(&mut land);
     }
 
     let mut sorted: BTreeMap<(i32, i32), Vec<Piece>> = BTreeMap::new();
-    for (at, p) in pieces.into_iter().chain(others.into_iter().map(|o| (o.1, o.2))) {
+    for (at, p) in pieces.into_iter().map(|p| (p.1, p.2)).chain(others.into_iter().map(|o| (o.1, o.2))) {
         sorted.entry(cell_of(at, w.cell * METER)).or_default().push(p);
     }
     let mut b = Builder::default();
@@ -500,7 +502,7 @@ mod tests {
         };
         // Area 1 has everything, area 2 only the end. The middle is nearer to area 1.
         let (mut a, mut b) = (land(0.0, 30.0, 1.0), land(15.0, 30.0, 2.0));
-        owners.share(&mut [(1, &mut a), (2, &mut b)]);
+        owners.share(&mut [([1].into(), &mut a), ([2].into(), &mut b)]);
         let sizes = |p: &Piece| {
             let m = &p.model;
             let corner = |i: &u32| Vec3::from(m.vertices[*i as usize].pos);

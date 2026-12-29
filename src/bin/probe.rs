@@ -736,7 +736,7 @@ fn main() -> Result<()> {
                 for c in checked.iter().filter(|c| c.1 == Some(None)).step_by(bare / 12 + 1) { println!("  {:.1} {:?}", c.0, solid(Vec2::new(c.0.x, c.0.z)).iter().map(|h| format!("{:.1}", h.0)).take(8).collect::<Vec<_>>()); }
             }
             // Where most of them are
-            for (what, list) in [("bare", checked.iter().filter(|c| c.1 == Some(None)).map(|c| (c.0, String::new())).collect::<Vec<_>>()), ("thin", checked.iter().filter_map(|c| c.1.flatten().map(|m| (Vec3::ZERO, w.materials[m].texture.map_or(String::new(), |t| w.textures[t].name.clone())))).collect()), ("below", checked.iter().filter_map(|c| c.2.map(|a| (c.0, w.materials[a.1].texture.map_or(String::new(), |t| w.textures[t].name.clone())))).collect())] {
+            for (what, list) in [("bare", checked.iter().filter(|c| c.1 == Some(None)).map(|c| (c.0, String::new())).collect::<Vec<_>>()), ("thin", checked.iter().filter_map(|c| c.1.flatten().map(|m| (c.0, w.materials[m].texture.map_or(String::new(), |t| w.textures[t].name.clone())))).collect()), ("below", checked.iter().filter_map(|c| c.2.map(|a| (c.0, w.materials[a.1].texture.map_or(String::new(), |t| w.textures[t].name.clone())))).collect())] {
                 let mut by: std::collections::BTreeMap<(i32, i32, String), usize> = Default::default();
                 for (p, m) in list { *by.entry(((p.x / 20.0).floor() as i32, (p.z / 20.0).floor() as i32, m)).or_default() += 1; }
                 let mut l: Vec<_> = by.into_iter().collect();
