@@ -336,7 +336,7 @@ pub fn load(files: &mut Files, root: At, name: &str, coloring: usize, more: &[At
     let mut out = Assembly { flame, ..Default::default() };
     for d in &drawn {
         let Some(g) = geometry.get(&d.mesh) else { continue };
-        out.add(files, &scene, &joints, d, g, &dyes);
+        out.add(files, &scene, &joints, d, g, &dyes, false);
     }
     let mut extras = out.extras(files, &scene, &joints);
     let moving = extras.moving();
@@ -396,6 +396,83 @@ pub fn load(files: &mut Files, root: At, name: &str, coloring: usize, more: &[At
         bound.push(NamedClip { name, kind: "Skelett", clip: Arc::new(anim::Together(list)) });
     }
     Ok(Built { model, clips: bound, colorings })
+}
+
+/// A part of a map that stands in several places
+pub struct Shape {
+    pub name: String,
+    /// Its meshes in the model
+    pub meshes: Range<usize>,
+    pub spots: Vec<Mat4>,
+}
+
+/// Loads a map. Equal parts are in the model once, with all their places.
+/// `skip` leaves out what lies two levels below the top, by its name.
+pub fn load_map(files: &mut Files, root: At, name: &str, skip: &dyn Fn(&str) -> bool) -> Result<(Model, Vec<Shape>)> {
+    let scene = Scene::read(files, root)?;
+    let left_out = |n: usize| {
+        let mut way: Vec<usize> = std::iter::successors(Some(n), |n| scene.nodes[*n].parent).collect();
+        way.reverse();
+        way.get(2).is_some_and(|n| skip(&scene.nodes[*n].name))
+    };
+    let drawn: Vec<Drawn> = scene.drawn(files).into_iter().filter(|d| !left_out(d.node)).collect();
+    let wanted: HashSet<usize> = drawn.iter().flat_map(|d| &d.bones).flatten().filter_map(|b| scene.numbers.get(b)).copied().collect();
+    let joints = Joints::new(&scene, &wanted);
+    // Shapes at the origin, for those that stand in several places
+    let flat = Joints { of: vec![0; scene.nodes.len()], within: vec![Mat4::IDENTITY; scene.nodes.len()], world: vec![Mat4::IDENTITY], kept: vec![0] };
+    let straight = joints.world.first().is_some_and(|w| w.abs_diff_eq(Mat4::IDENTITY, 1e-5));
+    let mut meshes: Vec<At> = drawn.iter().map(|d| d.mesh).collect();
+    meshes.sort();
+    meshes.dedup();
+    let geometry: HashMap<At, Geometry> = meshes.par_iter().filter_map(|m| Some((*m, mesh::load(files, *m).ok()?))).collect();
+    let mut carpets: HashMap<At, bool> = HashMap::new();
+    for m in drawn.iter().flat_map(|d| &d.materials).flatten() {
+        // Textures that lie on the ground differ from place to place.
+        carpets.entry(*m).or_insert_with(|| Paint::read(files, *m).is_ok_and(|p| p.plan(&[], None).iter().any(|p| p.carpet)));
+    }
+    let mut groups: Vec<(bool, bool, Vec<&Drawn>)> = Vec::new();
+    let mut known: HashMap<(At, Vec<Option<At>>, bool), usize> = HashMap::new();
+    for d in &drawn {
+        let place = joints.within[d.node];
+        let fixed = !straight || joints.of[d.node] != 0 || !d.bones.is_empty() || d.materials.iter().flatten().any(|m| carpets[m]);
+        if fixed {
+            groups.push((true, false, vec![d]));
+            continue;
+        }
+        let flip = place.determinant() < 0.0;
+        let i = *known.entry((d.mesh, d.materials.clone(), flip)).or_insert_with(|| {
+            groups.push((false, flip, Vec::new()));
+            groups.len() - 1
+        });
+        groups[i].2.push(d);
+    }
+    let mut out = Assembly::default();
+    let mut shapes = Vec::new();
+    for (fixed, flip, list) in groups {
+        let first = out.meshes.len();
+        let Some(g) = geometry.get(&list[0].mesh) else { continue };
+        out.add(files, &scene, if fixed { &joints } else { &flat }, list[0], g, &Dyes::new(), flip);
+        let spots = if fixed { vec![Mat4::IDENTITY] } else { list.iter().map(|d| joints.within[d.node]).collect() };
+        shapes.push(Shape { name: scene.nodes[list[0].node].name.clone(), meshes: first..out.meshes.len(), spots });
+    }
+    out.plans.iter_mut().for_each(|p| p.align(false));
+    let uv: Vec<_> = out.plans.iter().map(|p| p.uv).collect();
+    let (materials, textures) = material::finish(files, out.plans);
+    let of = |n: &usize| &scene.nodes[*n];
+    let mut model = Model {
+        name: name.to_owned(),
+        vertices: out.vertices,
+        indices: out.indices,
+        meshes: out.meshes,
+        materials,
+        textures,
+        joint_names: joints.kept.iter().map(|n| of(n).name.clone()).collect(),
+        rest: joints.kept.iter().map(|n| of(n).joint).collect(),
+        rig: Rig::Tree(TreeRig { parents: joints.kept.iter().map(|n| of(n).parent.map(|p| joints.of[p])).collect(), scale_compensate: vec![false; joints.kept.len()], skin: out.skin }),
+    };
+    rest_at_origin(&mut model);
+    settle(&mut model, &Extras { uv, ..Extras::default() });
+    Ok((model, shapes))
 }
 
 /// Prefabs keep the place where somebody left them in the editor.
@@ -472,7 +549,9 @@ impl Assembly {
         self.grounds.insert(at, ground);
     }
 
-    fn add(&mut self, files: &mut Files, scene: &Scene, joints: &Joints, d: &Drawn, g: &Geometry, dyes: &Dyes) {
+    /// `flip` is for shapes whose places turn them inside out.
+    #[allow(clippy::too_many_arguments)]
+    fn add(&mut self, files: &mut Files, scene: &Scene, joints: &Joints, d: &Drawn, g: &Geometry, dyes: &Dyes, flip: bool) {
         let skinned = !g.bones.is_empty() && !d.bones.is_empty() && !g.binds.is_empty();
         let (slot, place) = if skinned {
             let first = self.skin.len() as u32;
@@ -509,7 +588,7 @@ impl Assembly {
             });
         }
         // Parts scaled by a negative number are inside out.
-        let mirrored = place.determinant() < 0.0;
+        let mirrored = (place.determinant() < 0.0) != flip;
         let world = joints.world[joints.of[d.node]];
         let begin = self.meshes.len();
         let mut firsts = Vec::new();

@@ -35,6 +35,8 @@ impl Recording {
 pub struct Sounds {
     banks: Vec<Mmap>,
     pub list: Vec<Recording>,
+    /// Recording that plays in a state of the music, such as "R201_DAY"
+    pub states: BTreeMap<String, u32>,
 }
 
 /// Kinds of objects in a bank
@@ -206,6 +208,22 @@ impl Links {
         (out, music)
     }
 
+    /// Recordings of each state that stands for a piece, without those of the
+    /// first version
+    fn pieces(&self, names: &Names) -> BTreeMap<String, BTreeSet<u32>> {
+        let old: BTreeSet<u32> = self.states.iter().filter(|(s, _)| names.all[s] == "DS_ON").flat_map(|(_, id)| self.reach(*id).0).collect();
+        let mut out: BTreeMap<String, BTreeSet<u32>> = BTreeMap::new();
+        for (state, id) in self.states.iter().filter(|(s, _)| names.pieces.contains(s)) {
+            let list: BTreeSet<u32> = self.reach(*id).0.difference(&old).copied().collect();
+            // The fewest recordings tell the most.
+            let known = out.entry(names.all[state].to_uppercase()).or_default();
+            if !list.is_empty() && (known.is_empty() || list.len() < known.len()) {
+                *known = list;
+            }
+        }
+        out
+    }
+
     /// The best name for every recording: the one that stands for the fewest,
     /// and the shortest of them
     fn names(&self, names: &Names) -> HashMap<u32, Label> {
@@ -300,7 +318,7 @@ impl Sounds {
         };
         let banks: Vec<Mmap> = with("bnk").collect::<Vec<_>>().into_par_iter().filter_map(map).collect();
         let links = banks.par_iter().map(|b| Links::read(b, &names)).reduce(Links::default, Links::join);
-        let mut found = links.names(&names);
+        let (mut found, pieces) = (links.names(&names), links.pieces(&names));
 
         let mut places: BTreeMap<u32, Place> = BTreeMap::new();
         for (bank, d) in banks.iter().enumerate() {
@@ -314,8 +332,15 @@ impl Sounds {
                 places.insert(id, Place::File(p));
             }
         }
+        // Beside the piece itself there may be short transitions.
+        let size = |id: &u32| match places.get(id) {
+            Some(Place::File(p)) => std::fs::metadata(p).map_or(0, |m| m.len() as usize),
+            Some(Place::Bank { len, .. }) => *len,
+            None => 0,
+        };
+        let states = pieces.into_iter().filter_map(|(n, l)| Some((n, *l.iter().max_by_key(|i| (size(i), std::cmp::Reverse(**i)))?))).collect();
         let list = places.into_iter().map(|(id, place)| Recording { id, label: found.remove(&id), place });
-        Self { list: list.collect(), banks }
+        Self { list: list.collect(), banks, states }
     }
 
     pub fn load(&self, index: usize) -> Result<Sound> {
@@ -387,6 +412,7 @@ mod tests {
         assert_eq!(label(500), ("PLAY_CRY", false));
         assert_eq!(label(501), ("PLAY_CRY_LOUD", false));
         assert_eq!(label(700), ("C01", true));
+        assert_eq!(Links::read(&bank, &names).pieces(&names)["C01"], BTreeSet::from([700]));
         // Damaged banks have no names.
         assert!(Links::read(&bank[..40], &names).names(&names).is_empty());
     }

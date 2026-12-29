@@ -214,7 +214,7 @@ fn connections(world: &World, zone: usize, frames: &[Frame]) -> Vec<Value> {
 }
 
 /// Movements of the fourth generation by number
-const MOVEMENTS: [&str; 55] = [
+pub const MOVEMENTS: [&str; 55] = [
     "still", "player", "look_around", "wander", "walk_up_down", "walk_left_right", "look_up_left", "look_up_right", "look_down_left", "look_down_right",
     "look_up_down_left", "look_up_down_right", "look_up_left_right", "look_down_left_right", "look_up", "look_down", "look_left", "look_right",
     "spin_counterclockwise", "spin_clockwise", "walk_back_and_forth", "walk_up_right_left_down", "walk_right_left_down_up",

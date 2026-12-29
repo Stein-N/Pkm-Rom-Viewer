@@ -414,6 +414,45 @@ impl Builder {
         self.world.props.push(Prop { name, layer, levels, spots, middle, radius });
     }
 
+    /// Adds parts of a model, each in many places. `parts` are a name, the
+    /// meshes, the places and the layer.
+    pub fn parts(&mut self, model: Model, parts: Vec<(String, Range<usize>, Vec<Mat4>, Layer)>) {
+        let mut piece = Piece { backdrop: Vec::new(), model, motions: Vec::new(), transform: Mat4::IDENTITY, layer: Layer::Objects };
+        let materials = self.materials(&mut piece);
+        let palette = piece.model.resolve(&piece.model.rest_pose()).palette;
+        let m = &piece.model;
+        for (name, meshes, spots, layer) in parts {
+            let mut out = Level::default();
+            let mut known: HashMap<u32, u32> = HashMap::new();
+            let mut list: Vec<&crate::scene::Mesh> = m.meshes.get(meshes).unwrap_or_default().iter().collect();
+            list.sort_by_key(|m| materials[m.material]);
+            for part in list {
+                let start = out.indices.len() as u32;
+                for i in m.indices.get(part.indices.start as usize..part.indices.end as usize).unwrap_or_default() {
+                    let Some(v) = m.vertices.get(*i as usize) else { continue };
+                    let at = *known.entry(*i).or_insert_with(|| {
+                        out.vertices.push(Vertex { joints: [0; 4], ..place(v, &palette, &Mat4::IDENTITY) });
+                        out.vertices.len() as u32 - 1
+                    });
+                    out.indices.push(at);
+                }
+                match out.batches.last_mut().filter(|b| b.0 == materials[part.material]) {
+                    Some(b) => b.1.end = out.indices.len() as u32,
+                    None => out.batches.push((materials[part.material], start..out.indices.len() as u32)),
+                }
+            }
+            let points = || out.vertices.iter().map(|v| Vec3::from(v.pos)).filter(|p| p.is_finite());
+            let (lo, hi) = points().fold((Vec3::MAX, Vec3::MIN), |a, p| (a.0.min(p), a.1.max(p)));
+            if out.indices.is_empty() || spots.is_empty() || lo.x > hi.x {
+                continue;
+            }
+            let middle = (lo + hi) * 0.5;
+            let radius = points().map(|p| p.distance(middle)).fold(0.0, f32::max);
+            self.world.objects += spots.len();
+            self.world.props.push(Prop { name, layer, levels: vec![out], spots, middle, radius });
+        }
+    }
+
     fn materials(&mut self, p: &mut Piece) -> Vec<usize> {
         let textures: Vec<usize> = std::mem::take(&mut p.model.textures)
             .into_iter()

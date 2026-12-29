@@ -6,15 +6,19 @@ use super::gallery::{self, Picture, Sheets};
 use super::names::Names;
 use super::serialized::{Serialized, class};
 use super::sounds::{Recording, Sounds};
-use super::{labels, model, texture};
+use super::{data, labels, model, texture, world};
 use crate::audio::Sound;
+use crate::gamedata::Dataset;
 use crate::library::{Asset, Kind, LoadedModel, Source};
 use crate::scene::Texture;
 use crate::sorting;
+use crate::topview;
+use crate::world::{Place as Town, World};
 use anyhow::{Context, Result, bail};
 use rayon::prelude::*;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, OnceLock};
 
 const POKEMON: &str = "Pokemon Database/pokemons";
 
@@ -51,16 +55,23 @@ enum Place {
     /// Bundle and number of a picture
     Picture(String, i64),
     Sound(usize),
+    /// Number of a grid with maps
+    World(usize),
+    /// Number of a zone in the list, seen from above
+    TopView(usize),
 }
 
 type Entry = (Asset, Place);
 
 pub struct UnitySource {
     title: String,
-    library: Library,
+    romfs: PathBuf,
+    library: Arc<Library>,
+    data: OnceLock<Option<Arc<Dataset>>>,
     sheets: Sheets,
     sounds: Sounds,
     places: Vec<Place>,
+    spots: Vec<data::Spot>,
     assets: Vec<Asset>,
 }
 
@@ -72,12 +83,13 @@ impl UnitySource {
     }
 
     pub fn open(dir: &Path) -> Result<Self> {
-        let data = Self::find(dir).context("romfs fehlt")?.join("Data/StreamingAssets");
+        let romfs = Self::find(dir).context("romfs fehlt")?;
+        let data = romfs.join("Data/StreamingAssets");
         let library = Library::open(&data.join("AssetAssistant"))?;
         let title = dir.file_name().map_or("Switch-Spiel".into(), |n| n.to_string_lossy().into_owned());
-        let ((names, content), (areas, sounds)) = rayon::join(
+        let ((names, content), ((areas, spots), sounds)) = rayon::join(
             || rayon::join(|| Names::read(&library), || Content::read(&library)),
-            || rayon::join(|| areas(&library), || Sounds::open(&data.join("Audio/GeneratedSoundBanks/Switch"))),
+            || rayon::join(|| rayon::join(|| areas(&library), || data::spots(&library, &romfs)), || Sounds::open(&data.join("Audio/GeneratedSoundBanks/Switch"))),
         );
         let mut list = models(&library, &names);
         list.extend(places(&areas, &names));
@@ -88,7 +100,8 @@ impl UnitySource {
         pictures.sort_by_cached_key(|(a, _)| (last(&a.group), a.group.clone(), a.name.to_lowercase(), a.path.clone()));
         list.extend(pictures);
         list.extend(recordings(&sounds.list, &names));
-        let mut out = Self { title, library, sheets: Sheets::default(), sounds, places: Vec::new(), assets: Vec::new() };
+        list.extend(worlds(&library, &names, &spots));
+        let mut out = Self { title, romfs, library: Arc::new(library), data: OnceLock::new(), sheets: Sheets::default(), sounds, places: Vec::new(), spots, assets: Vec::new() };
         (out.assets, out.places) = list.into_iter().unzip();
         Ok(out)
     }
@@ -359,6 +372,39 @@ fn places(spots: &[Spot], names: &Names) -> Vec<Entry> {
     out
 }
 
+/// Bundle of a place by the name in the tables: "prefab_map/t01r0101"
+fn bundle(library: &Library, name: &str) -> Option<String> {
+    let (dir, model) = name.rsplit_once('/')?;
+    library.folder(dir).find(|(n, _)| n.eq_ignore_ascii_case(model)).map(|(_, p)| p.to_owned())
+}
+
+/// The outside as one world, rooms, and pictures of all zones from above
+fn worlds(library: &Library, names: &Names, spots: &[data::Spot]) -> Vec<Entry> {
+    let mut out: Vec<Entry> = Vec::new();
+    let mut seen = HashSet::new();
+    for s in spots {
+        if bundle(library, &s.bundle).is_none() || !seen.insert(s.matrix) {
+            continue;
+        }
+        let (dir, model) = s.bundle.rsplit_once('/').unwrap_or(("", &s.bundle));
+        let (group, name) = match s.matrix {
+            data::OUTSIDE => ("Overworld", "Sinnoh".to_owned()),
+            data::SAFARI => ("Overworld", "Großmoor".to_owned()),
+            _ if dir == "underground" => ("Untergrundhöhlen", label(names, dir, model)),
+            _ => ("Innenräume", label(names, dir, model)),
+        };
+        let path = format!("{}#{}", if s.matrix <= data::SAFARI { "world" } else { &s.bundle }, s.matrix);
+        out.push((Asset { kind: Kind::World, group: group.into(), name, path }, Place::World(s.matrix)));
+    }
+    let order = |g: &str| ["Overworld", "Innenräume"].iter().position(|o| *o == g).unwrap_or(9);
+    out.sort_by_cached_key(|(a, p)| (order(&a.group), if let Place::World(n) = p { (*n).min(data::SAFARI + 1) } else { 0 }, a.name.to_lowercase(), a.path.clone()));
+    for (i, s) in spots.iter().enumerate().filter(|(_, s)| bundle(library, &s.bundle).is_some()) {
+        let place = s.labels.iter().find_map(|l| names.text(l)).map_or(s.zone.clone(), |p| format!("{p} · {}", s.zone));
+        out.push((Asset { kind: Kind::Texture, group: "Karten · Draufsicht".into(), name: place, path: format!("map/{}", s.zone) }, Place::TopView(i)));
+    }
+    out
+}
+
 /// Category and name of a recording by the event that plays it
 fn describe(names: &Names, r: &Recording) -> (&'static str, String) {
     let Some(label) = &r.label else { return ("Weitere Töne", format!("{}", r.id)) };
@@ -452,6 +498,42 @@ impl Source for UnitySource {
         Ok(list)
     }
 
+    fn load_world(&self, asset: usize, _variant: usize) -> Result<World> {
+        let a = self.assets.get(asset).context("Unbekannter Eintrag")?;
+        let Place::World(matrix) = self.place(asset)? else { bail!("Keine Karte") };
+        let mut world = self.world(*matrix, None, &a.name)?;
+        if *matrix == data::OUTSIDE {
+            let data = self.data();
+            for s in self.spots.iter().filter(|s| s.matrix == *matrix) {
+                let name = data.as_ref().and_then(|d| d.get(&format!("map/{}", s.zone))?.value["place"].as_str().map(str::to_owned));
+                let position = [s.corner[0] + s.size[0] / 2, s.corner[1] + s.size[1] / 2].map(|v| v as f32);
+                if let Some(name) = name.filter(|n| world.places.iter().all(|p| p.name != *n)) {
+                    world.places.push(Town { name, position: glam::Vec3::new(position[0], 0.0, position[1]), radius: s.size[0].max(s.size[1]) as f32 * 0.6 });
+                }
+            }
+            Town::sort(&mut world.places);
+        }
+        Ok(world)
+    }
+
+    fn has_data(&self) -> bool {
+        true
+    }
+
+    fn data(&self) -> Option<Arc<Dataset>> {
+        let read = || {
+            let event = |l: &super::sounds::Label| l.name.strip_prefix("PLAY_").unwrap_or(&l.name).to_owned();
+            let states = self.sounds.states.iter().map(|(n, id)| data::Song { event: n.clone(), music: true, path: format!("{id}.wem") });
+            let mut songs: Vec<data::Song> = states.collect();
+            songs.extend(self.sounds.list.iter().filter_map(|r| {
+                let label = r.label.as_ref().filter(|l| !l.old)?;
+                Some(data::Song { event: event(label), music: label.music, path: format!("{}.wem", r.id) })
+            }));
+            Some(data::read(&self.library, &self.romfs, &self.assets, &songs)).filter(|d| !d.is_empty()).map(Arc::new)
+        };
+        self.data.get_or_init(read).clone()
+    }
+
     fn load_sound(&self, asset: usize) -> Result<Sound> {
         let Place::Sound(i) = self.place(asset)? else { bail!("Kein Ton") };
         self.sounds.load(*i)
@@ -459,6 +541,26 @@ impl Source for UnitySource {
 }
 
 impl UnitySource {
+    /// The world of a grid, or only the area of one of its zones
+    fn world(&self, matrix: usize, only: Option<&str>, name: &str) -> Result<World> {
+        let mut bundles: Vec<String> = Vec::new();
+        for s in self.spots.iter().filter(|s| s.matrix == matrix && only.is_none_or(|o| o == s.bundle)) {
+            if let Some(b) = bundle(&self.library, &s.bundle).filter(|b| !bundles.contains(b)) {
+                bundles.push(b);
+            }
+        }
+        let zones: Vec<(String, String)> = self.spots.iter().filter(|s| s.matrix <= data::SAFARI && only.is_none()).filter_map(|s| Some((s.zone.clone(), bundle(&self.library, &s.bundle)?))).collect();
+        let parts = world::parts(&bundles, if matrix <= data::SAFARI { &zones } else { &[] });
+        world::load(&self.library, name, &parts, matrix, matrix > data::SAFARI, &|f, file| prefab(f, file))
+    }
+
+    /// A zone from above, 16 pixels for each field
+    fn top_view(&self, spot: &data::Spot) -> Result<Texture> {
+        let world = self.world(spot.matrix, Some(&spot.bundle), &spot.zone)?;
+        let view = topview::View { corner: spot.corner.map(|c| c as f32), size: spot.size.map(|s| s as f32), scale: 16.0, open: true };
+        Ok(topview::draw(&world, view))
+    }
+
     fn textures(&self, asset: usize) -> Result<Vec<Texture>> {
         let mut files = Files::new(&self.library);
         match self.place(asset)? {
@@ -470,6 +572,7 @@ impl UnitySource {
                 }
                 Ok(list.par_iter().filter_map(|at| texture::load(&files, *at).ok()).collect())
             }
+            Place::TopView(i) => Ok(vec![self.top_view(self.spots.get(*i).context("Unbekannter Ort")?)?]),
             Place::Picture(bundle, 0) => {
                 let file = files.open(bundle)?;
                 let id = files.content(file)?.of_class(class::TEXTURE).next().context("Bild fehlt")?.id;

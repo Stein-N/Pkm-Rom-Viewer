@@ -11,6 +11,8 @@ mod texts;
 mod trainers;
 mod wild;
 
+pub use maps::MOVEMENTS;
+
 use super::gallery;
 use super::nitro::TexSet;
 use super::rom::{Rom, narc};
