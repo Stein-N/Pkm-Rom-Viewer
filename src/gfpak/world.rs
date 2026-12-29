@@ -1,4 +1,4 @@
-//! Areas of Sword and Shield: ground and buildings, plants from lists, and the
+//! Areas of Sword, Shield and the Let's Go games: ground and buildings, plants from lists, and the
 //! objects of the zones. Everything is measured in centimeters.
 
 use super::files::Files;
@@ -398,6 +398,17 @@ pub fn load(files: &Files, area: &Area, label: &dyn Fn(u64) -> Option<String>, m
         let levels: Vec<Level> = p.levels.iter_mut().map(|l| split(l, &is_water)).collect();
         levels.iter().any(|l| !l.indices.is_empty()).then(|| Prop { name: format!("{}_water", p.name), layer: p.layer, levels, spots: p.spots.clone(), middle: p.middle, radius: p.radius })
     }).collect();
+    // The painted sky lies around the Indigo Plateau like a bowl and hides the view from above.
+    if Layout::of(files).objects == KANTO.objects {
+        let sky: Vec<bool> = world.materials.iter().map(|m| m.texture.and_then(|t| world.textures.get(t)).is_some_and(|t| t.name.starts_with("skydome"))).collect();
+        for p in world.props.iter_mut().filter(|p| p.levels.iter().any(|l| l.batches.iter().any(|b| sky.get(b.0) == Some(&true)))) {
+            p.levels.iter_mut().for_each(|l| _ = split(l, &|m| sky.get(m) == Some(&true)));
+            let corners = p.levels.iter().flat_map(|l| l.batches.iter().flat_map(|b| &l.indices[b.1.start as usize..b.1.end as usize]).map(|i| Vec3::from(l.vertices[*i as usize].pos)));
+            if let Some((lo, hi)) = corners.map(|c| (c, c)).reduce(|a, b| (a.0.min(b.0), a.1.max(b.1))) {
+                (p.middle, p.radius) = ((lo + hi) * 0.5, (hi - lo).length() * 0.5);
+            }
+        }
+    }
     // Transparent layers of the ground must not cover the water above them.
     world.props.extend(water);
     if world.objects == 0 {
