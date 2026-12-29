@@ -423,7 +423,8 @@ Die Kollision liest der Viewer erst, wenn man sie einschaltet. Strahlender Diama
   Wo die Stücke in der Welt liegen, haben wir nicht gefunden. Bei 19 Paaren und Gruppen setzen sich die Ränder Block für Block fort, sie stehen
   zusätzlich als „Zusammenhängende Kartenstücke“ in der Liste. Die Flächen der Blöcke kommen aus den Bildern ihrer Items, auf denen jeder Block als
   Würfel zu sehen ist. Blöcke ohne solches Bild sind grau, die meisten davon haben auch keinen Namen. Wasser und Lava sind einfarbig. Etwa jeder zwanzigste
-  Gegenstand fehlt, weil sein Modell nicht zu finden war. Personen stehen dort, wo ein Skript sie hinstellt oder sucht. Die Kollision umfasst nur
+  Gegenstand fehlt, weil sein Modell nicht zu finden war. Gegenstände mit gerader Breite sind um einen halben Block versetzt, das ist vermutet: So
+  stecken die wenigsten in Wänden. Personen stehen dort, wo ein Skript sie hinstellt oder sucht. Die Kollision umfasst nur
   die Blöcke, nicht die Gegenstände.
 
 ## Export nach Godot
@@ -1009,13 +1010,17 @@ Zeilenbreite und darüber, dass ihre Werte auf vorhandene Einträge zeigen.
   gesichert, andere Werte bleiben Nummern. `needs_character` ist meist die Vorentwicklung, bei Paaren wie Plusle und Minun der Partner; wir nehmen
   an, dass er schon da sein muss.
 - `goods`: die Bausätze. `quests`: Wünsche der Bewohner (`request`) und Herausforderungen (`challenge`).
-- `shops`: Listen von Angeboten. Wer sie hat und womit man zahlt, steht nicht dabei. Dass die Zahl ein Preis ist, schließen wir aus den runden Beträgen.
+- `shops`: Listen von Angeboten. Wer sie hat und womit man zahlt, steht nicht dabei. Dass `price` ein Preis ist, schließen wir aus den
+  runden Beträgen. `quantity` ist die Stückzahl: Beeren und Rohstoffe kommen zu 5, 10 oder 20, Möbel und Kleidung einzeln. `weight` ist wohl das Gewicht bei
+  der Auswahl, denn bei Kleidung und Accessoires ist es für teure Stücke meist kleiner.
 - `value` bei Items ist ein Rohwert.
 - Karten: Alle Angaben sind Meter, also Blöcke, von der nordwestlichen unteren Ecke des Stücks aus. `bounds` ist die Ausdehnung. `points` sind nummerierte Stellen, auf die Skripte zeigen, `people` alle, die ein Skript an eine
-  davon stellt oder dort sucht. `place_numbers` nennt die Nummern, unter denen Skripte das Stück kennen. `connections` sind Stücke, deren
+  davon stellt oder dort sucht. `place_numbers` nennt die Nummern, unter denen Skripte das Stück kennen; für die Orte 1, 3 und 6 gilt dabei ein anderer Abstand zur
+  Dateinummer als für alle übrigen, was wir nur vermuten. `connections` sind Stücke, deren
   Rand sich mit mindestens 55 % gleichen Blöcken fortsetzt. `objects` und `blocks` nennen das Item oder die japanische Bezeichnung im Spiel (`inner_name`).
 - Texte: `{ITEM:2340}`, `{CHARACTER:44}` und Ähnliches meinen einen festen Eintrag, er steht auch unter `mentions`. `{ITEM:lnum1}` setzt das Spiel ein.
   `{MOTION:…}`, `{FACE:…}`, `{VOICE:…}` steuern den Sprecher. Reine Hinweise für die Grammatik und Lesungen über japanischen Zeichen fallen weg.
+  `used_by` bleibt bei Texten leer, eine Verbindung zu den Karten haben wir nicht gefunden.
 - Skripte: `when` beginnt einen Schritt, `condition` nennt seine Bedingungen, danach folgen die Befehle. Ihre Bedeutung steht nirgends, deshalb heißen sie
   `condition_2020` und `action_2010` und tragen `unknown`. Wo ein Wert sicher ein Bewohner, Item, Wunsch oder Kartenstück ist, steht er zusätzlich als Verweis.
   `all` und `any` sind Gruppen; welche davon „alle“ meint, schließen wir aus ihrem Gebrauch.

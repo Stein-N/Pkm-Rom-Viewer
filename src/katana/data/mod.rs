@@ -327,15 +327,19 @@ fn recipes(game: &Game, out: &mut Dataset) {
 /// Lists of offers. Nothing says who has them.
 fn shops(game: &Game, out: &mut Dataset) {
     let t = &game.offers;
-    let mut lists: BTreeMap<usize, Vec<Value>> = BTreeMap::new();
+    let mut lists: BTreeMap<(usize, usize), Vec<Value>> = BTreeMap::new();
     for row in 0..t.rows {
         let item = id_of("item", t.short(row, offer::ITEM));
-        if out.get(&item).is_some() && t.byte(row, offer::LIST) > 0 {
-            lists.entry(t.byte(row, offer::LIST)).or_default().push(json!({"item": item, "quantity": t.short(row, offer::QUANTITY), "price": t.short(row, offer::PRICE)}));
+        if out.get(&item).is_some() {
+            let offer = json!({"item": item, "quantity": t.byte(row, offer::QUANTITY), "price": t.short(row, offer::PRICE), "weight": t.short(row, offer::WEIGHT)});
+            lists.entry((t.byte(row, offer::LIST), t.byte(row, offer::KIND))).or_default().push(offer);
         }
     }
-    for (n, offers) in lists {
-        out.add("shops", id_of("shop", n), format!("Angebot {n}"), json!({"number": n, "offers": offers}));
+    for ((n, kind), offers) in lists {
+        // So far no two kinds have the same number.
+        let id = id_of("shop", n);
+        let id = if out.get(&id).is_some() { format!("{id}.{kind}") } else { id };
+        out.add("shops", id, format!("Angebot {n}"), json!({"number": n, "offers": offers}));
     }
 }
 
@@ -433,7 +437,9 @@ mod tests {
         files.push((70, table(56, 8, &[(5, item::NAME, 1), (5, item::CATEGORY, 4), (5, item::PICTURE, 1005), (5, item::KIND, 2), (5, item::PLACES, 9), (6, item::NAME, 2), (6, item::CATEGORY, 8), (6, item::PICTURE, 1006), (6, item::VALUE, 300)])));
         files.push((71, table(44, 2, &[(1, 4, 5), (1, 8, 7), (1, recipe::RESULT, 6), (1, recipe::COUNTS, 2), (1, recipe::COUNTS + 1, 3), (1, recipe::QUANTITY, 1)])));
         files.push((72, table(44, 2, &[(1, 4, 5), (1, recipe::RESULT, 6), (1, recipe::COUNTS, 4), (1, recipe::QUANTITY, 10)])));
-        files.push((77, table(20, 2, &[(1, offer::ITEM, 6), (1, offer::QUANTITY, 10), (1, offer::PRICE, 500), (1, offer::LIST, 81)])));
+        let offer = |row, item, weight, list, kind| [(row, offer::ITEM, item), (row, offer::WEIGHT, weight), (row, offer::PRICE, 500), (row, offer::LIST, list), (row, offer::KIND, kind), (row, offer::QUANTITY, 10)];
+        // List 0 is one like the others; a row without an item is none.
+        files.push((77, table(20, 4, &[offer(1, 6, 264, 0, 9), offer(2, 5, 1, 81, 1), offer(3, 6, 1, 81, 2)].concat())));
         files.push((73, table(104, 4, &[(1, resident::DEX, 1), (2, resident::DEX, 4), (3, resident::DEX, 4), (3, resident::FLAVOR, 1)])));
         files.push((74, table(48, 13, &[(10, character::RESIDENT, 2), (12, character::RESIDENT, 3)])));
         files.push((75, table(40, 3, &[(1, visitor::CHARACTER, 12), (1, visitor::HABITAT, 3), (1, visitor::NEEDS, 10), (1, visitor::WEIGHT, 1300), (1, visitor::TIME, 4), (1, visitor::WEATHER, 5)])));
@@ -452,7 +458,8 @@ mod tests {
         assert_eq!((get("item/6")["value"].clone(), get("item/6")["picture"].clone(), d.table("items").len()), (json!(300), json!("item_0006_m"), 2));
         // The table with an item that has no name says less.
         assert_eq!(get("recipe/1"), json!({"id": "recipe/1", "name": "Topf", "number": 1, "result": "item/6", "quantity": 10, "ingredients": [{"item": "item/5", "quantity": 4}]}));
-        assert_eq!(get("shop/81")["offers"], json!([{"item": "item/6", "quantity": 10, "price": 500}]));
+        assert_eq!(get("shop/0")["offers"], json!([{"item": "item/6", "quantity": 10, "price": 500, "weight": 264}]));
+        assert_eq!((get("shop/81")["offers"][0]["item"].clone(), get("shop/81.2")["offers"][0]["item"].clone(), d.table("shops").len()), (json!("item/5"), json!("item/6"), 3));
         assert_eq!(get("habitat/3")["slots"], json!([{"weight": 1300, "time": "night", "weather": "rain", "needs_character": "character/10", "pokemon": "pokemon/6", "character": "character/12"}]));
         assert_eq!((get("habitat/3")["parts"].clone(), get("habitat/1")["parts"].clone()), (json!([{"item": "item/5", "quantity": 2}]), json!([])));
         assert_eq!((get("pokemon/6")["icon"].clone(), get("pokemon/6")["model"].clone(), get("pokemon/6")["flavor"].clone()), (json!("icon_poke_0106_00"), json!("PM00006_X"), json!("spicy")));
