@@ -227,11 +227,13 @@ impl Links {
     /// The best name for every recording: the one that stands for the fewest,
     /// and the shortest of them
     fn names(&self, names: &Names) -> HashMap<u32, Label> {
-        type Rank = (bool, usize, usize);
+        type Rank = (bool, usize, bool, usize);
+        // Events of menus and scenes may play the cry of a Pokémon, too.
+        let other = |name: &str| !name.starts_with("PLAY_PV_");
         let mut found: HashMap<u32, (Rank, Label)> = HashMap::new();
         let mut note = |list: &BTreeSet<u32>, name: &str, music: bool, vague: bool| {
             for id in list {
-                let rank = (vague, list.len(), name.len());
+                let rank = (vague, list.len(), other(name), name.len());
                 if found.get(id).is_none_or(|(r, l)| (rank, name) < (*r, l.name.as_str())) {
                     found.insert(*id, (rank, Label { name: name.to_owned(), music, old: false }));
                 }
@@ -254,7 +256,7 @@ impl Links {
             let Some(name) = names.all.get(event) else { continue };
             open.extend(actions.iter().filter_map(|a| self.actions.get(a)).map(|target| (*target, name.as_str())));
         }
-        open.sort_by_key(|(id, name)| (*id, name.len(), *name));
+        open.sort_by_key(|(id, name)| (*id, other(name), name.len(), *name));
         // The shortest name of a target is enough for everything below it.
         open.dedup_by_key(|o| o.0);
         for (target, name) in open {

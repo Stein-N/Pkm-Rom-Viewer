@@ -13,6 +13,8 @@ use std::sync::Arc;
 pub struct Part {
     pub bundle: String,
     pub others: HashSet<String>,
+    /// Names of the places it is there for
+    pub own: HashSet<String>,
 }
 
 /// "R205a" and "R205b" are halves of a route that other areas have as a whole.
@@ -29,8 +31,9 @@ pub fn parts(bundles: &[String], zones: &[(String, String)]) -> Vec<Part> {
         owner.entry(plain(zone)).or_insert(bundle);
     }
     bundles.iter().map(|b| {
-        let others = owner.iter().filter(|(_, o)| !o.eq_ignore_ascii_case(b)).map(|(n, _)| n.clone()).collect();
-        Part { bundle: b.clone(), others }
+        let (own, others) = owner.iter().partition::<Vec<_>, _>(|(_, o)| o.eq_ignore_ascii_case(b));
+        let names = |l: Vec<(&String, &&str)>| l.into_iter().map(|(n, _)| n.clone()).collect();
+        Part { bundle: b.clone(), others: names(others), own: names(own) }
     }).collect()
 }
 
@@ -48,7 +51,7 @@ pub fn load(library: &Library, name: &str, parts: &[Part], matrix: usize, is_roo
             b.cell(vec![Piece { backdrop: Vec::new(), model, motions: Vec::new(), transform, layer: Layer::Ground }]);
             continue;
         }
-        let (model, shapes) = model::load_map(&mut files, top, name, &|n| part.others.contains(&n.to_uppercase()))?;
+        let (model, shapes) = model::load_map(&mut files, top, name, &|n| part.others.contains(&n.to_uppercase()), &|n| part.own.contains(&n.to_uppercase()))?;
         let list = shapes.into_iter().map(|s| {
             let layer = if s.spots.len() == 1 { Layer::Ground } else { Layer::Objects };
             (s.name, s.meshes, s.spots, layer)
@@ -60,6 +63,8 @@ pub fn load(library: &Library, name: &str, parts: &[Part], matrix: usize, is_roo
         // One looks at them from above, through the ceiling.
         world.materials.iter_mut().filter(|m| m.cull == Cull::None).for_each(|m| m.cull = Cull::Back);
     }
+    spread(&mut world);
+    order(&mut world);
     if world.props.is_empty() && world.cells.is_empty() {
         bail!("Zu diesem Ort gibt es keine Modelle.");
     }
@@ -70,6 +75,55 @@ pub fn load(library: &Library, name: &str, parts: &[Part], matrix: usize, is_roo
     let place = move |p: Vec3| if p.y == 0.0 { Vec3::new(p.x, ground.at(p.x, p.z).unwrap_or(0.0), p.z) } else { p };
     world.grids = vec![FieldGrid { matrix, unit: 1.0, place: Arc::new(place), shown: Arc::new(|_| true) }];
     Ok(world)
+}
+
+/// Rugs and shadows are exactly as high as the floor, which the game draws
+/// first. Without that order they need a little distance.
+fn spread(world: &mut World) {
+    const RUG: f32 = 0.006;
+    const SHADOW: f32 = 0.003;
+    let height = |m: usize| match world.materials.get(m) {
+        // Second layers have the triangles of the first ones.
+        Some(m) if m.texture.is_none() || m.name.ends_with("_layer") => 0.0,
+        Some(m) if m.alpha == Alpha::Mask => RUG,
+        Some(m) if m.alpha == Alpha::Blend => SHADOW,
+        _ => 0.0,
+    };
+    for c in &mut world.cells {
+        let mut lifts: Vec<Option<f32>> = vec![None; c.vertices.len()];
+        for b in &c.batches {
+            let h = height(b.material);
+            for t in c.indices[b.indices.start as usize..b.indices.end as usize].as_chunks::<3>().0 {
+                let flat = t.iter().all(|i| c.vertices[*i as usize].normal[1] > 0.999);
+                // What belongs to something else, too, stays where it is.
+                let h = if flat { h } else { 0.0 };
+                t.iter().for_each(|i| lifts[*i as usize] = Some(lifts[*i as usize].map_or(h, |l| l.min(h))));
+            }
+        }
+        c.vertices.iter_mut().zip(lifts).for_each(|(v, l)| v.pos[1] += l.unwrap_or(0.0));
+    }
+    for p in &mut world.props {
+        let Some(l) = p.levels.first() else { continue };
+        let first = l.vertices.first().map_or(0.0, |v| v.pos[1]);
+        let flat = l.vertices.iter().all(|v| v.normal[1] > 0.999 && (v.pos[1] - first).abs() < 1e-3);
+        let h = l.batches.iter().map(|b| height(b.0)).fold(f32::MAX, f32::min);
+        if flat && h > 0.0 && h < f32::MAX {
+            p.spots.iter_mut().for_each(|s| *s = Mat4::from_translation(Vec3::Y * h) * *s);
+        }
+    }
+}
+
+/// Second layers of the ground are drawn first, then shadows and at last the
+/// water that lies above them.
+fn order(world: &mut World) {
+    let rank: Vec<u8> = world.materials.iter().map(|m| match m.alpha {
+        Alpha::Blend if m.texture.is_none() => 2,
+        Alpha::Blend if !m.name.ends_with("_layer") => 1,
+        _ => 0,
+    }).collect();
+    let of = |m: usize| rank.get(m).copied().unwrap_or(0);
+    world.cells.iter_mut().for_each(|c| c.batches.sort_by_key(|b| (b.layer, of(b.material))));
+    world.props.sort_by_key(|p| p.levels.iter().flat_map(|l| &l.batches).map(|b| of(b.0)).max());
 }
 
 /// Height of the lowest surface that one could stand on, for each field
@@ -157,6 +211,19 @@ mod tests {
         let p = parts(&["fields/a1".to_owned(), "fields/a3".to_owned()], &zones);
         let others = |i: usize, n: &str| p[i].others.contains(&n.to_uppercase());
         assert_eq!((others(0, "R204"), others(1, "R204"), others(0, "R205a"), others(1, "R205a"), others(1, "C01"), others(1, "Trees")), (false, true, true, false, true, false));
+    }
+
+    #[test]
+    fn a_rug_lies_on_the_floor() {
+        use crate::scene::{Material, Vertex};
+        use crate::world::{Batch, Cell};
+        let mut w = World { materials: vec![Material::default(), Material { alpha: Alpha::Mask, texture: Some(0), ..Material::default() }], ..World::default() };
+        let vertex = |y: f32| Vertex { pos: [0.0, 1.0, 0.0], normal: [0.0, y, 0.0], ..bytemuck::Zeroable::zeroed() };
+        let batch = |material, indices| Batch { layer: Layer::Ground, material, indices };
+        w.cells.push(Cell { vertices: vec![vertex(1.0); 6], indices: vec![0, 1, 2, 2, 3, 4], batches: vec![batch(0, 0..3), batch(1, 3..6)], ..Cell::default() });
+        spread(&mut w);
+        let heights: Vec<f32> = w.cells[0].vertices.iter().map(|v| v.pos[1]).collect();
+        assert_eq!(heights, [1.0, 1.0, 1.0, 1.006, 1.006, 1.0]);
     }
 
     #[test]

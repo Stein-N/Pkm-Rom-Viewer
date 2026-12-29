@@ -23,6 +23,8 @@ struct Node {
     name: String,
     parent: Option<usize>,
     joint: Joint,
+    /// By its own switch, and together with all those above it
+    active: bool,
     shown: bool,
     parts: Vec<At>,
 }
@@ -65,6 +67,7 @@ impl Scene {
                 parent,
                 joint: Joint::default(),
                 // The topmost object is only switched off until it is used.
+                active: parent.is_none() || v.get("m_IsActive").flag(),
                 shown: above && (parent.is_none() || v.get("m_IsActive").flag()),
                 parts: Vec::new(),
             };
@@ -441,13 +444,27 @@ const SHALLOW: f32 = 0.04;
 
 /// Loads a map. Equal parts are in the model once, with all their places.
 /// `skip` leaves out what lies two levels below the top, by its name.
-pub fn load_map(files: &mut Files, root: At, name: &str, skip: &dyn Fn(&str) -> bool) -> Result<(Model, Vec<Shape>)> {
+pub fn load_map(files: &mut Files, root: At, name: &str, skip: &dyn Fn(&str) -> bool, place: &dyn Fn(&str) -> bool) -> Result<(Model, Vec<Shape>)> {
     let mut scene = Scene::read(files, root)?;
     let left_out = |scene: &Scene, n: usize| {
         let mut way: Vec<usize> = std::iter::successors(Some(n), |n| scene.nodes[*n].parent).collect();
         way.reverse();
         way.get(2).is_some_and(|n| skip(&scene.nodes[*n].name))
     };
+    // The way to the Flower Paradise only appears with an event, but one can
+    // look at every place here.
+    for top in 0..scene.nodes.len() {
+        let n = &scene.nodes[top];
+        if !n.shown && n.parent.is_some_and(|p| scene.nodes[p].parent == Some(0)) && place(&n.name) {
+            scene.nodes[top].shown = true;
+            // Parents come before their children.
+            for i in 0..scene.nodes.len() {
+                if i != top && scene.below(i, top) {
+                    scene.nodes[i].shown = scene.nodes[i].active && scene.nodes[i].parent.is_some_and(|p| scene.nodes[p].shown);
+                }
+            }
+        }
+    }
     // Some ponds have their water switched off, though one can surf there.
     let dark: Vec<usize> = (1..scene.nodes.len()).filter(|n| !scene.nodes[*n].shown && scene.nodes[*n].parent.is_some_and(|p| scene.nodes[p].shown)).collect();
     dark.iter().for_each(|n| scene.nodes[*n].shown = true);
@@ -651,7 +668,8 @@ impl Assembly {
         for (i, part) in g.parts.iter().enumerate() {
             let at = d.materials.get(i).copied().flatten();
             let none = Vec::new();
-            let plans = self.material(files, at, dyes.get(&(d.at, i)).unwrap_or(&none));
+            // Unity does not draw parts beyond the list of materials.
+            let plans = if i < d.materials.len().max(1) { self.material(files, at, dyes.get(&(d.at, i)).unwrap_or(&none)) } else { 0..0 };
             // Parts of helpers stay away.
             firsts.push((!plans.is_empty()).then_some(plans.start));
             let mut part: Vec<u32> = part.clone();

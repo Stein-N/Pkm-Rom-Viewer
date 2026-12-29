@@ -192,6 +192,10 @@ fn numbers(v: &Object) -> Vec<i64> {
     }
 }
 
+/// Moves of the tutors by their bit: Frenzy Plant, Blast Burn, Hydro Cannon and
+/// Draco Meteor. The scripts of the tutors name the same ones.
+const TUTORED: [i64; 4] = [338, 307, 308, 434];
+
 pub fn pokemon(game: &Game, texts: &Texts, machines: &BTreeMap<i64, (i64, i64)>, out: &mut Dataset) {
     let (personal, learned, bred, evolved, info) = (game.table("PersonalTable"), game.table("WazaOboeTable"), game.table("TamagoWazaTable"), game.table("EvolveTable"), game.table("PokemonInfo"));
     let (values, learned, evolved) = (by_id(&personal, "Personal", "id"), by_id(&learned, "WazaOboe", "id"), by_id(&evolved, "Evolve", "id"));
@@ -243,17 +247,18 @@ pub fn pokemon(game: &Game, texts: &Texts, machines: &BTreeMap<i64, (i64, i64)>,
             let t = texts.line(&format!("dp_pokedex_{file}"), species)?;
             Some(((*e).to_owned(), json!(t)))
         }).collect();
-        let icon = format!("assets/textures_mass/pokemon/pm{species:04}_{form:02}_00_00.png");
+        // Males or both, females, and those without a gender
+        let icon = (0..3).map(|g| format!("assets/textures_mass/pokemon/pm{species:04}_{form:02}_{g:02}_00.png")).find(|i| game.has_asset(i));
         let mut v = json!({
             "stats": stats(six(p, "basic_", BASIC), true), "types": kinds, "abilities": abilities, "hidden_ability": ability_id(int("tokusei3") as u16),
             "catch_rate": int("get_rate"), "effort": stats(tables::EFFORT.map(|s| effort >> s & 3), false), "female_percent": female, "hatch_cycles": int("egg_birth"),
             "friendship": int("initial_friendship"), "growth": tables::GROWTH.get(p.get("grow").size()), "egg_groups": groups, "base_experience": int("give_exp"),
-            "level_moves": level_moves, "machine_moves": taught, "held_items": held, "evolutions": evolutions, "color": tables::COLORS.get(p.get("color").size()),
+            "level_moves": level_moves, "machine_moves": taught, "tutor_moves": TUTORED.iter().enumerate().filter(|(b, _)| int("hiden_machine") >> b & 1 != 0).map(|(_, m)| move_id(*m)).collect::<Vec<_>>(), "held_items": held, "evolutions": evolutions, "color": tables::COLORS.get(p.get("color").size()),
             "egg_moves": bred.get(&(species, form)).into_iter().flatten().map(|m| move_id(*m)).collect::<Vec<_>>(),
             "dex": {"category": texts.line("ss_zkn_type", species), "height_m": int("height") as f64 / 100.0, "weight_kg": int("weight") as f64 / 10.0, "texts_by_edition": written},
         });
-        if game.has_asset(&icon) {
-            v["icon"] = json!(icon);
+        if let Some(i) = icon {
+            v["icon"] = json!(i);
         }
         if let Some(c) = game.cry(species, form) {
             v["cry"] = json!(c);
