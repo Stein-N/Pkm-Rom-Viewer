@@ -575,7 +575,10 @@ impl Stock {
             });
         }
         let all: Vec<&Shader> = own.shaders.iter().chain(&more).collect();
-        model.model(&all, &mut |name| {
+        // Ultra Sun and Ultra Moon have another sea, and only some maps with this one. Parts
+        // that events put on the maps stay as they are.
+        let plain_sea = !self.textures.contains_key("com_sea_momiji") && !model.name().contains("_bgparts");
+        model.model(&all, plain_sea, &mut |name| {
             own.textures.iter().find(|t| t.name == name).and_then(|t| t.decode().ok()).or_else(|| images.get(name).cloned())
         })
     }
@@ -668,7 +671,7 @@ fn pokemon(rom: &Rom, file: usize, first: usize, variant: usize) -> Result<Loade
     let shaders: Vec<&Shader> = own.shaders.iter().collect();
     // The first model is the detailed one, the second its shadow.
     let model = own.models.first().context("no model")?;
-    let model = model.model(&shaders, &mut |name| sets.iter().find_map(|s| s.textures.iter().find(|t| t.name == name)?.decode().ok()))?;
+    let model = model.model(&shaders, false, &mut |name| sets.iter().find_map(|s| s.textures.iter().find(|t| t.name == name)?.decode().ok()))?;
     let mut clips = motions(&members, &model);
     if clips.is_empty() {
         // Some forms and females move like another model of the same Pokémon.
