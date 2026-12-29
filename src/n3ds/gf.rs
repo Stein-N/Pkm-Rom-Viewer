@@ -284,9 +284,7 @@ impl GfModel<'_> {
     }
 
     /// `find` supplies textures, `shaders` all shaders that are at hand.
-    /// `plain_sea` is for Sun and Moon, whose sea has one color and waves with coordinates of
-    /// their own.
-    pub fn model(&self, shaders: &[&Shader], plain_sea: bool, find: &mut dyn FnMut(&str) -> Option<Texture>) -> Result<Model> {
+    pub fn model(&self, shaders: &[&Shader], find: &mut dyn FnMut(&str) -> Option<Texture>) -> Result<Model> {
         let head = self.head()?;
         let (mut joint_names, mut rest) = (Vec::new(), Vec::new());
         let mut rig = TreeRig::default();
@@ -320,7 +318,7 @@ impl GfModel<'_> {
         // Materials with a second picture on top, and the ones for it
         let mut layers: Vec<Layered> = Vec::new();
         for at in &starts {
-            let paint = self.paint(*at, shaders, plain_sea)?;
+            let paint = self.paint(*at, shaders)?;
             // A mask has its own coordinates, so it cannot be a part of the other pictures.
             let mask = paint.combiner.mask().and_then(|(unit, channel, shades)| Mask::new(&paint.units[unit], unit, (channel, shades), get(&paint.units[unit].texture)?));
             let by = mask.as_ref().map(|m| m.unit);
@@ -365,7 +363,7 @@ impl GfModel<'_> {
     }
 
     /// Settings of a material
-    fn paint(&self, at: usize, shaders: &[&Shader], plain_sea: bool) -> Result<Paint> {
+    fn paint(&self, at: usize, shaders: &[&Shader]) -> Result<Paint> {
         let mut r = Reader { d: self.d, at };
         let mut out = Paint { name: r.name()?, exact: true, ..Default::default() };
         // Its set of shaders, the one for vertices, and the one that mixes colors
@@ -397,7 +395,7 @@ impl GfModel<'_> {
         let shader = shaders.iter().find(|s| s.name == shader).with_context(|| format!("shader {shader} missing"))?;
         shader.commands.iter().for_each(|&(reg, v)| out.command(reg, v));
         let own = commands(r.bytes(length)?)?;
-        out.sets = coordinate_sets(&own).filter(|s| has_waves_apart(*s, [0, 1].map(|u| out.units[u].texture.as_str()), plain_sea));
+        out.sets = coordinate_sets(&own).filter(|s| has_waves_apart(*s, [0, 1].map(|u| out.units[u].texture.as_str())));
         own.into_iter().for_each(|(reg, v)| out.command(reg, v));
         for (stage, n) in assigned.iter().enumerate() {
             let color = match n {
@@ -429,11 +427,11 @@ fn coordinate_sets(commands: &[(u32, u32)]) -> Option<[usize; 3]> {
 
 /// Whether it is water with a picture that has its color by depth and another one with its
 /// waves. Other materials look right without their own coordinates.
-fn has_waves_apart(sets: [usize; 3], [color, waves]: [&str; 2], plain_sea: bool) -> bool {
+fn has_waves_apart(sets: [usize; 3], [color, waves]: [&str; 2]) -> bool {
     let water = color.contains("water") || color.starts_with("com_sea_");
     // Rivers in Ultra Space, whose maps are number 7, have the waves of the sea.
     let river = color.starts_with("f07") && waves == "com_seabase";
-    let sea = plain_sea && color == "com_seacolor" && waves == "com_seabase";
+    let sea = color == "com_seacolor" && waves == "com_seabase";
     sets == [1, 0, 1] && (water || sea) || sets[..2] == [1, 0] && river
 }
 
@@ -731,10 +729,10 @@ mod tests {
         // A reflection, and none at all
         assert_eq!(coordinate_sets(&value([0.0, 0.0, 4.0, 0.0])), None);
         assert_eq!(coordinate_sets(&value([0.0; 4])[..3]), None);
-        assert!(has_waves_apart([1, 0, 1], ["f9_water02", "x"], false) && !has_waves_apart([0, 1, 2], ["f9_water02", "x"], true) && !has_waves_apart([1, 0, 1], ["f9_rock01", "x"], true));
-        assert!(has_waves_apart([1, 0, 0], ["f0701_gr06", "com_seabase"], false) && !has_waves_apart([1, 0, 1], ["sea_m", "com_seabase"], true));
-        // The sea of Sun and Moon, and the same material in the other games
-        assert_eq!([true, false].map(|s| has_waves_apart([1, 0, 1], ["com_seacolor", "com_seabase"], s)), [true, false]);
+        assert!(has_waves_apart([1, 0, 1], ["f9_water02", "x"]) && !has_waves_apart([0, 1, 2], ["f9_water02", "x"]) && !has_waves_apart([1, 0, 1], ["f9_rock01", "x"]));
+        assert!(has_waves_apart([1, 0, 0], ["f0701_gr06", "com_seabase"]) && !has_waves_apart([1, 0, 1], ["sea_m", "com_seabase"]));
+        // The sea of Sun and Moon, but not another picture with its color
+        assert_eq!(["com_seabase", "x"].map(|waves| has_waves_apart([1, 0, 1], ["com_seacolor", waves])), [true, false]);
         // The color comes from the first picture, and the waves are its mean in all places.
         let image = |name: &str, p: [[u8; 4]; 2]| Texture { name: name.into(), width: 2, height: 1, rgba: p.concat(), ..Default::default() };
         let mut paint = Paint { exact: true, sets, ..Default::default() };

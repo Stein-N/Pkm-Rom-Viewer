@@ -1123,7 +1123,7 @@ fn main() -> Result<()> {
                     }
                 }
                 for x in &parts.models {
-                    match x.model(&shaders, false, &mut |n| parts.textures.iter().find(|t| t.name == n)?.decode().ok()) {
+                    match x.model(&shaders, &mut |n| parts.textures.iter().find(|t| t.name == n)?.decode().ok()) {
                         Ok(m) => println!("  {} joints {} meshes {} vertices {} triangles {} materials {:?}", m.name, m.joint_names.len(), m.meshes.len(), m.vertices.len(), m.indices.len() / 3, m.materials.iter().map(|x| (&x.name, x.alpha, x.texture.is_some())).collect::<Vec<_>>()),
                         Err(e) => println!("  ERR {e:#}"),
                     }
