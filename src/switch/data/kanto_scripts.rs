@@ -490,7 +490,10 @@ impl<'a> Reader<'a> {
             if let Some(n) = direct.and_then(|a| index.get(&(i, a))) {
                 add(&mut starts[*n], &users[h]);
             }
-            while let Some(a) = open.pop().filter(|a| done.insert(*a)) {
+            while let Some(a) = open.pop() {
+                if !done.insert(a) {
+                    continue;
+                }
                 if let Some(n) = index.get(&(i, a)) {
                     add(&mut whose[*n], &users[h]);
                     open.extend(found[*n].calls.iter().copied().filter(|c| !done.contains(c)));
