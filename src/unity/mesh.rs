@@ -92,7 +92,40 @@ fn channels(v: &Value, vertices: usize) -> Result<Vec<Option<Channel>>> {
         .collect()
 }
 
+/// File number of the meshes that Unity itself brings, which are in no bundle
+const OWN: usize = usize::MAX;
+const PLANE: i64 = 10209;
+const QUAD: i64 = 10210;
+
+/// The mesh for a reference to one of Unity's own
+pub fn own(pointer: &Value) -> Option<At> {
+    let id = pointer.get("m_PathID").int();
+    (pointer.get("m_FileID").int() > 0 && [PLANE, QUAD].contains(&id)).then_some(At { file: OWN, id })
+}
+
+pub fn is_own(at: At) -> bool {
+    at.file == OWN
+}
+
+/// A plane of ten meters that lies on the ground, or an upright one of a meter
+fn flat(id: i64) -> Geometry {
+    let corners = [[0.0f32, 0.0f32], [1.0, 0.0], [0.0, 1.0], [1.0, 1.0]];
+    let place = |[u, v]: [f32; 2]| if id == PLANE { Vec3::new(10.0 * u - 5.0, 0.0, 10.0 * v - 5.0) } else { Vec3::new(u - 0.5, v - 0.5, 0.0) };
+    let up = if id == PLANE { Vec3::Y } else { Vec3::NEG_Z };
+    Geometry {
+        name: "Plane".into(),
+        positions: corners.map(place).to_vec(),
+        normals: vec![up; 4],
+        uvs: [corners.map(|[u, v]| [u, 1.0 - v]).to_vec(), Vec::new()],
+        parts: vec![vec![0, 2, 1, 1, 2, 3]],
+        ..Default::default()
+    }
+}
+
 pub fn load(files: &Files, at: At) -> Result<Geometry> {
+    if at.file == OWN {
+        return Ok(flat(at.id));
+    }
     let v = files.read(at)?;
     let data = files.data(at, v.get("m_VertexData.m_DataSize"), v.get("m_StreamData"));
     parse(&v, &data?).with_context(|| format!("mesh {}", v.get("m_Name").text()))

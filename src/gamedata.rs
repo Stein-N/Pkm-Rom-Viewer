@@ -16,13 +16,14 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::OnceLock;
 
 /// Order and German names of all tables
-pub const TABLES: [(&str, &str); 17] = [
+pub const TABLES: [(&str, &str); 18] = [
     ("pokemon", "Pokémon"),
     ("moves", "Attacken"),
     ("abilities", "Fähigkeiten"),
     ("natures", "Wesen"),
     ("items", "Items"),
     ("types", "Typen"),
+    ("goods", "Weitere Gegenstände"),
     ("recipes", "Rezepte"),
     ("trainers", "Trainer"),
     ("encounters", "Wilde Pokémon"),

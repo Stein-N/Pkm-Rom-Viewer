@@ -170,7 +170,9 @@ impl Paint {
         let uv = (s.scale, [s.offset[0] + base[0], s.offset[1] + base[1]]);
         material.uv = uv_transform(uv.0, uv.1);
         let place = |name: &str| self.slots.get(name).map(|s| (s.scale, s.offset));
-        let carpet = self.number(&format!("{slot}_ProjS"), 0.0) > 0.5;
+        // Some only lay the colors on the ground, the holes stay on the mesh.
+        // One picture cannot do both, and wrong holes are seen more easily.
+        let carpet = self.number(&format!("{slot}_ProjS"), 0.0) > 0.5 && !(material.alpha == Alpha::Mask && self.has("_PROJECTION_RGB_ONLY"));
         // Projected normals have no switch of their own.
         let together = !carpet && place(slot) == place("_BumpTex");
         Planned { material, color, normals, uv, below: false, carpet, together }
@@ -235,6 +237,16 @@ impl Paint {
         // The factor counts light, colors are stored as people see them.
         let bright = self.number(brightness, 1.0).max(0.0).powf(1.0 / 2.2);
         [c[0], c[1], c[2], 1.0].map(|v| (v * bright).clamp(0.0, 1.0))
+    }
+
+    /// Haze and shadows that depend on the depth behind them, and planes that
+    /// only throw a shadow from above the camera. Both lie on Unity's meshes.
+    pub fn is_helper(&self) -> bool {
+        self.has("_DEPTHDENSITY_ON") || !self.is_water() && self.texture("_MainTex").is_none()
+    }
+
+    pub fn is_water(&self) -> bool {
+        self.colors.contains_key("_WaterColor") && self.texture("_MainTex").is_none()
     }
 
     /// Looks of water and the sky, which the game computes

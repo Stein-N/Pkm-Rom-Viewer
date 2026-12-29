@@ -23,6 +23,8 @@ struct Node {
     name: String,
     parent: Option<usize>,
     joint: Joint,
+    /// By its own switch, and together with all those above it
+    active: bool,
     shown: bool,
     parts: Vec<At>,
 }
@@ -65,6 +67,7 @@ impl Scene {
                 parent,
                 joint: Joint::default(),
                 // The topmost object is only switched off until it is used.
+                active: parent.is_none() || v.get("m_IsActive").flag(),
                 shown: above && (parent.is_none() || v.get("m_IsActive").flag()),
                 parts: Vec::new(),
             };
@@ -120,7 +123,7 @@ impl Scene {
             let mut renderer = None;
             for at in &n.parts {
                 match files.class(*at) {
-                    class::MESH_FILTER => filter = files.read(*at).ok().and_then(|v| files.follow(at.file, v.get("m_Mesh"))),
+                    class::MESH_FILTER => filter = files.read(*at).ok().and_then(|v| files.follow(at.file, v.get("m_Mesh")).or_else(|| mesh::own(v.get("m_Mesh")))),
                     class::MESH_RENDERER | class::SKINNED_RENDERER => renderer = Some(*at),
                     _ => {}
                 }
@@ -131,7 +134,11 @@ impl Scene {
                 continue;
             }
             let mut all = |name: &str| v.get(name).list().iter().map(|p| files.follow(at.file, p)).collect();
-            out.push(Drawn { node, at, mesh, materials: all("m_Materials"), bones: all("m_Bones") });
+            let (materials, bones): (Vec<Option<At>>, _) = (all("m_Materials"), all("m_Bones"));
+            if mesh::is_own(mesh) && materials.iter().flatten().any(|m| Paint::read(files, *m).is_ok_and(|p| p.is_helper())) {
+                continue;
+            }
+            out.push(Drawn { node, at, mesh, materials, bones });
         }
         out
     }
@@ -336,7 +343,7 @@ pub fn load(files: &mut Files, root: At, name: &str, coloring: usize, more: &[At
     let mut out = Assembly { flame, ..Default::default() };
     for d in &drawn {
         let Some(g) = geometry.get(&d.mesh) else { continue };
-        out.add(files, &scene, &joints, d, g, &dyes);
+        out.add(files, &scene, &joints, d, g, &dyes, false);
     }
     let mut extras = out.extras(files, &scene, &joints);
     let moving = extras.moving();
@@ -396,6 +403,149 @@ pub fn load(files: &mut Files, root: At, name: &str, coloring: usize, more: &[At
         bound.push(NamedClip { name, kind: "Skelett", clip: Arc::new(anim::Together(list)) });
     }
     Ok(Built { model, clips: bound, colorings })
+}
+
+/// A door of a building that leads to another zone
+pub struct Door {
+    pub name: String,
+    pub zone: i64,
+    /// Number of the place in the other zone
+    pub place: usize,
+    pub at: Vec3,
+    pub open: bool,
+}
+
+/// The doors in a map. `skip` is the same as for its models.
+pub fn doors(files: &mut Files, root: At, skip: &dyn Fn(&str) -> bool) -> Result<Vec<Door>> {
+    let scene = Scene::read(files, root)?;
+    let mut out = Vec::new();
+    for (node, _, v) in scene.behaviours.iter().filter(|b| b.2.has("transitionZone") && scene.nodes[b.0].shown) {
+        let mut way: Vec<usize> = std::iter::successors(Some(*node), |n| scene.nodes[*n].parent).collect();
+        let at = way.iter().fold(Vec3::ZERO, |p, n| scene.nodes[*n].joint.matrix().transform_point3(p));
+        way.reverse();
+        if way.get(2).is_some_and(|n| skip(&scene.nodes[*n].name)) {
+            continue;
+        }
+        out.push(Door { name: v.get("_enityName").text().to_owned(), zone: v.get("transitionZone").int(), place: v.get("locatorIndex").size(), at, open: v.get("doorEnable").flag() });
+    }
+    Ok(out)
+}
+
+/// A part of a map that stands in several places
+pub struct Shape {
+    pub name: String,
+    /// Its meshes in the model
+    pub meshes: Range<usize>,
+    pub spots: Vec<Mat4>,
+}
+
+/// How much water is lowered so that it does not cover the shore
+const SHALLOW: f32 = 0.04;
+
+/// Loads a map. Equal parts are in the model once, with all their places.
+/// `skip` leaves out what lies two levels below the top, by its name.
+pub fn load_map(files: &mut Files, root: At, name: &str, skip: &dyn Fn(&str) -> bool, place: &dyn Fn(&str) -> bool) -> Result<(Model, Vec<Shape>)> {
+    let mut scene = Scene::read(files, root)?;
+    let left_out = |scene: &Scene, n: usize| {
+        let mut way: Vec<usize> = std::iter::successors(Some(n), |n| scene.nodes[*n].parent).collect();
+        way.reverse();
+        way.get(2).is_some_and(|n| skip(&scene.nodes[*n].name))
+    };
+    // The way to the Flower Paradise only appears with an event, but one can
+    // look at every place here.
+    for top in 0..scene.nodes.len() {
+        let n = &scene.nodes[top];
+        if !n.shown && n.parent.is_some_and(|p| scene.nodes[p].parent == Some(0)) && place(&n.name) {
+            scene.nodes[top].shown = true;
+            // Parents come before their children.
+            for i in 0..scene.nodes.len() {
+                if i != top && scene.below(i, top) {
+                    scene.nodes[i].shown = scene.nodes[i].active && scene.nodes[i].parent.is_some_and(|p| scene.nodes[p].shown);
+                }
+            }
+        }
+    }
+    // Some ponds have their water switched off, though one can surf there.
+    let dark: Vec<usize> = (1..scene.nodes.len()).filter(|n| !scene.nodes[*n].shown && scene.nodes[*n].parent.is_some_and(|p| scene.nodes[p].shown)).collect();
+    dark.iter().for_each(|n| scene.nodes[*n].shown = true);
+    let mut drawn = scene.drawn(files);
+    drawn.retain(|d| !left_out(&scene, d.node) && (!dark.contains(&d.node) || d.materials.iter().flatten().all(|m| Paint::read(files, *m).is_ok_and(|p| p.is_water()))));
+    let wanted: HashSet<usize> = drawn.iter().flat_map(|d| &d.bones).flatten().filter_map(|b| scene.numbers.get(b)).copied().collect();
+    let joints = Joints::new(&scene, &wanted);
+    // Shapes at the origin, for those that stand in several places
+    let flat = Joints { of: vec![0; scene.nodes.len()], within: vec![Mat4::IDENTITY; scene.nodes.len()], world: vec![Mat4::IDENTITY], kept: vec![0] };
+    let shift = Mat4::from_translation(scene.nodes[0].joint.trans);
+    let straight = joints.world.first().is_some_and(|w| w.abs_diff_eq(Mat4::IDENTITY, 1e-5));
+    let mut meshes: Vec<At> = drawn.iter().map(|d| d.mesh).collect();
+    meshes.sort();
+    meshes.dedup();
+    let geometry: HashMap<At, Geometry> = meshes.par_iter().filter_map(|m| Some((*m, mesh::load(files, *m).ok()?))).collect();
+    let mut carpets: HashMap<At, bool> = HashMap::new();
+    let mut waters: HashSet<At> = HashSet::new();
+    for m in drawn.iter().flat_map(|d| &d.materials).flatten() {
+        // Textures that lie on the ground differ from place to place.
+        if let std::collections::hash_map::Entry::Vacant(e) = carpets.entry(*m) {
+            let paint = Paint::read(files, *m).ok();
+            if paint.as_ref().is_some_and(Paint::is_water) {
+                waters.insert(*m);
+            }
+            e.insert(paint.is_some_and(|p| p.plan(&[], None).iter().any(|p| p.carpet)));
+        }
+    }
+    let mut groups: Vec<(bool, bool, Vec<&Drawn>)> = Vec::new();
+    let mut known: HashMap<(At, Vec<Option<At>>, bool), usize> = HashMap::new();
+    for d in &drawn {
+        let place = joints.within[d.node];
+        let fixed = !straight || joints.of[d.node] != 0 || !d.bones.is_empty() || d.materials.iter().flatten().any(|m| carpets[m]);
+        if fixed {
+            groups.push((true, false, vec![d]));
+            continue;
+        }
+        let flip = place.determinant() < 0.0;
+        let i = *known.entry((d.mesh, d.materials.clone(), flip)).or_insert_with(|| {
+            groups.push((false, flip, Vec::new()));
+            groups.len() - 1
+        });
+        groups[i].2.push(d);
+    }
+    let mut out = Assembly::default();
+    let mut shapes = Vec::new();
+    for (fixed, flip, list) in groups {
+        let first = out.meshes.len();
+        let Some(g) = geometry.get(&list[0].mesh) else { continue };
+        out.add(files, &scene, if fixed { &joints } else { &flat }, list[0], g, &Dyes::new(), flip);
+        // Water goes on below the shore at the height of the lawn. The game
+        // lets it vanish where it is not deep.
+        let is_water = !list[0].materials.is_empty() && list[0].materials.iter().flatten().all(|m| waters.contains(m));
+        let shift = if is_water { shift * Mat4::from_translation(Vec3::NEG_Y * SHALLOW) } else { shift };
+        let spots = if fixed { vec![shift] } else { list.iter().map(|d| shift * joints.within[d.node]).collect() };
+        shapes.push(Shape { name: scene.nodes[list[0].node].name.clone(), meshes: first..out.meshes.len(), spots });
+    }
+    out.plans.iter_mut().for_each(|p| p.align(false));
+    let uv: Vec<_> = out.plans.iter().map(|p| p.uv).collect();
+    let (materials, textures) = material::finish(files, out.plans);
+    let of = |n: &usize| &scene.nodes[*n];
+    let mut model = Model {
+        name: name.to_owned(),
+        vertices: out.vertices,
+        indices: out.indices,
+        meshes: out.meshes,
+        materials,
+        textures,
+        joint_names: joints.kept.iter().map(|n| of(n).name.clone()).collect(),
+        rest: joints.kept.iter().map(|n| of(n).joint).collect(),
+        rig: Rig::Tree(TreeRig { parents: joints.kept.iter().map(|n| of(n).parent.map(|p| joints.of[p])).collect(), scale_compensate: vec![false; joints.kept.len()], skin: out.skin }),
+    };
+    rest_at_origin(&mut model);
+    settle(&mut model, &Extras { uv, ..Extras::default() });
+    Ok((model, shapes))
+}
+
+/// Where the topmost object of a prefab is
+pub fn corner(files: &mut Files, root: At) -> Vec3 {
+    let Ok(v) = files.read(root) else { return Vec3::ZERO };
+    let parts: Vec<At> = v.get("m_Component").list().iter().filter_map(|c| files.follow(root.file, c.get("component"))).collect();
+    parts.into_iter().find(|at| files.class(*at) == class::TRANSFORM).and_then(|at| files.read(at).ok()).map_or(Vec3::ZERO, |t| mirror(Vec3::from(t.get("m_LocalPosition").vector::<3>())))
 }
 
 /// Prefabs keep the place where somebody left them in the editor.
@@ -472,7 +622,9 @@ impl Assembly {
         self.grounds.insert(at, ground);
     }
 
-    fn add(&mut self, files: &mut Files, scene: &Scene, joints: &Joints, d: &Drawn, g: &Geometry, dyes: &Dyes) {
+    /// `flip` is for shapes whose places turn them inside out.
+    #[allow(clippy::too_many_arguments)]
+    fn add(&mut self, files: &mut Files, scene: &Scene, joints: &Joints, d: &Drawn, g: &Geometry, dyes: &Dyes, flip: bool) {
         let skinned = !g.bones.is_empty() && !d.bones.is_empty() && !g.binds.is_empty();
         let (slot, place) = if skinned {
             let first = self.skin.len() as u32;
@@ -509,14 +661,15 @@ impl Assembly {
             });
         }
         // Parts scaled by a negative number are inside out.
-        let mirrored = place.determinant() < 0.0;
+        let mirrored = (place.determinant() < 0.0) != flip;
         let world = joints.world[joints.of[d.node]];
         let begin = self.meshes.len();
         let mut firsts = Vec::new();
         for (i, part) in g.parts.iter().enumerate() {
             let at = d.materials.get(i).copied().flatten();
             let none = Vec::new();
-            let plans = self.material(files, at, dyes.get(&(d.at, i)).unwrap_or(&none));
+            // Unity does not draw parts beyond the list of materials.
+            let plans = if i < d.materials.len().max(1) { self.material(files, at, dyes.get(&(d.at, i)).unwrap_or(&none)) } else { 0..0 };
             // Parts of helpers stay away.
             firsts.push((!plans.is_empty()).then_some(plans.start));
             let mut part: Vec<u32> = part.clone();

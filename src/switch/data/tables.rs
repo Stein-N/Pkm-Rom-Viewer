@@ -72,13 +72,13 @@ fn shorts(t: &Table, i: usize) -> Vec<u16> {
 
 /// Bits of the values a beaten Pokémon gives, in the order of `stats`. Speed
 /// comes before the special ones in the games.
-pub(super) const EFFORT: [u32; 6] = [0, 2, 4, 8, 10, 6];
-pub(super) const GROWTH: [&str; 6] = ["medium_fast", "erratic", "fluctuating", "medium_slow", "fast", "slow"];
-pub(super) const EGG_GROUPS: [&str; 16] = [
+pub(crate) const EFFORT: [u32; 6] = [0, 2, 4, 8, 10, 6];
+pub(crate) const GROWTH: [&str; 6] = ["medium_fast", "erratic", "fluctuating", "medium_slow", "fast", "slow"];
+pub(crate) const EGG_GROUPS: [&str; 16] = [
     "", "monster", "water_1", "bug", "flying", "ground", "fairy", "plant", "humanshape", "water_3", "mineral", "indeterminate", "water_2",
     "ditto", "dragon", "none",
 ];
-pub(super) const COLORS: [&str; 10] = ["red", "blue", "yellow", "green", "black", "brown", "purple", "gray", "white", "pink"];
+pub(crate) const COLORS: [&str; 10] = ["red", "blue", "yellow", "green", "black", "brown", "purple", "gray", "white", "pink"];
 /// In the order of the values: the special ones come before speed here
 pub(super) const STATS: [&str; 6] = ["hp", "attack", "defense", "special_attack", "special_defense", "speed"];
 
@@ -375,9 +375,9 @@ pub fn evolution(method: i64, parameter: i64, index: &Index) -> Value {
 }
 
 /// Values that a move changes, by their number
-pub(super) const CHANGED: [&str; 10] = ["", "attack", "defense", "special_attack", "special_defense", "speed", "accuracy", "evasion", "critical_stage", "all"];
+pub(crate) const CHANGED: [&str; 10] = ["", "attack", "defense", "special_attack", "special_defense", "speed", "accuracy", "evasion", "critical_stage", "all"];
 
-pub(super) const TARGETS: [&str; 14] = [
+pub(crate) const TARGETS: [&str; 14] = [
     "selected", "user_or_ally", "ally", "selected_foe", "foes_and_ally", "both_foes", "user_team", "user", "all", "random",
     "field", "foes_field", "user_field", "depends",
 ];
@@ -389,7 +389,7 @@ const FLAGS: [(usize, &str); 20] = [
     (30, "bullet"), (34, "cut"), (35, "wind"),
 ];
 
-pub(super) const CONDITIONS: [(u16, &str); 7] =
+pub(crate) const CONDITIONS: [(u16, &str); 7] =
     [(1, "paralysis"), (2, "sleep"), (3, "freeze"), (4, "burn"), (5, "poison"), (6, "confusion"), (7, "infatuation")];
 
 /// Three changes with the value, the stages and the chance each

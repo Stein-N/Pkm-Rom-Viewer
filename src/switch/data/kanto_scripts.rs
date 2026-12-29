@@ -490,7 +490,10 @@ impl<'a> Reader<'a> {
             if let Some(n) = direct.and_then(|a| index.get(&(i, a))) {
                 add(&mut starts[*n], &users[h]);
             }
-            while let Some(a) = open.pop().filter(|a| done.insert(*a)) {
+            while let Some(a) = open.pop() {
+                if !done.insert(a) {
+                    continue;
+                }
                 if let Some(n) = index.get(&(i, a)) {
                     add(&mut whose[*n], &users[h]);
                     open.extend(found[*n].calls.iter().copied().filter(|c| !done.contains(c)));
@@ -597,10 +600,10 @@ impl<'a> Reader<'a> {
     }
 }
 
-/// The developers left some places in which they tried things out.
 /// What a script gets if it asks for the edition
 const VERSIONS: [(&str, &str); 2] = [("42", "pikachu"), ("43", "eevee")];
 
+/// The developers left some places in which they tried things out.
 fn is_test(map: &str) -> bool {
     ["map/outdoor", "map/indoor"].contains(&map) || map.starts_with("map/test_")
 }
