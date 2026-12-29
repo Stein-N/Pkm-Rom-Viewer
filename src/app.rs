@@ -20,6 +20,7 @@ use eframe::egui::{self, Ui};
 use pkm_rom_viewer::audio::Sound;
 use pkm_rom_viewer::batch::{self, Progress, Summary};
 use pkm_rom_viewer::export;
+use pkm_rom_viewer::crash;
 use pkm_rom_viewer::folders::{self, Folders, Stored};
 use pkm_rom_viewer::gamedata::{self, Dataset};
 use pkm_rom_viewer::games::{self, Info, display_name};
@@ -727,6 +728,15 @@ impl App {
         if self.game.as_ref().is_some_and(|g| g.path == path) {
             self.at_home = false;
         } else {
+            if ui.button("Lizenzen …").clicked() {
+                self.licenses.ask();
+                ui.close();
+            }
+            let failures = crash::file(&folders::settings());
+            if failures.is_file() && ui.button("Fehlerprotokoll öffnen").on_hover_text("Hilft bei einer Fehlermeldung auf GitHub. Die Datei bleibt auf diesem Computer.").clicked() {
+                open_folder(&failures);
+                ui.close();
+            }
             self.open(ctx, path);
         }
     }
