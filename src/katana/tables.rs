@@ -29,6 +29,11 @@ impl Tables {
         self.index.len() / 32
     }
 
+    /// Size of a file when it is unpacked
+    pub fn size(&self, i: usize) -> Option<usize> {
+        self.index.u64_at(i * 32 + 8).ok().map(|n| n as usize)
+    }
+
     pub fn read(&self, i: usize) -> Result<Vec<u8>> {
         self.start(i, usize::MAX)
     }
@@ -100,8 +105,22 @@ pub fn plain(text: &str) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
+
+    /// Writes the files as they are, by their number.
+    pub fn write(romfs: &Path, files: &[(usize, Vec<u8>)]) {
+        let count = files.iter().map(|f| f.0 + 1).max().unwrap_or(0);
+        let (mut index, mut data) = (vec![0u8; count * 32], Vec::new());
+        for (i, d) in files {
+            index[i * 32..i * 32 + 8].copy_from_slice(&(data.len() as u64).to_le_bytes());
+            index[i * 32 + 8..i * 32 + 16].copy_from_slice(&(d.len() as u64).to_le_bytes());
+            data.extend(d);
+        }
+        std::fs::create_dir_all(romfs).unwrap();
+        std::fs::write(romfs.join("LI_C0_R.IDX"), index).unwrap();
+        std::fs::write(romfs.join("LD_C0_R.BIN"), data).unwrap();
+    }
 
     #[test]
     fn cells_point_to_their_texts() {

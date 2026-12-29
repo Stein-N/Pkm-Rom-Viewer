@@ -2,6 +2,7 @@
 
 pub mod archive;
 pub mod blowfish;
+pub mod data;
 pub mod g1m;
 pub mod g1t;
 pub mod g2a;

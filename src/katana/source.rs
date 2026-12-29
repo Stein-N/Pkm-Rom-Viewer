@@ -5,9 +5,10 @@ use super::g1m::{self, Group, Look};
 use super::tables::{Tables, plain};
 use super::g2a::G2aClip;
 use super::sounds::{self, Bank};
-use super::{g1t, hash, ktsr, motions, objects};
+use super::{data, g1t, hash, ktsr, motions, objects};
 use crate::audio::Sound;
 use crate::bytes::Bytes;
+use crate::gamedata::Dataset;
 use crate::library::{Asset, Kind, LoadedModel, Source};
 use crate::scene::*;
 use crate::switch::bntx;
@@ -15,7 +16,7 @@ use anyhow::{Context, Result, bail};
 use rayon::prelude::*;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 /// Types of objects and the names of their properties
 const DISPLAYSET: u32 = 0xD40B_3C8F;
@@ -76,6 +77,10 @@ const ICONS: [(u16, u16); 93] = [
     (1108, 936), (1109, 937), (1113, 980), (1121, 1011), (1122, 1019),
 ];
 
+fn species_of_icon(number: usize) -> usize {
+    ICONS.iter().find(|i| i.0 as usize == number).map_or(number, |i| i.1 as usize)
+}
+
 const NAMELESS: &str = "Ohne Namen";
 
 /// Groups of models in the order of the list
@@ -120,7 +125,10 @@ enum Place {
 pub struct KatanaSource {
     title: String,
     archive: Archive,
-    tables: Option<Tables>,
+    tables: Option<Arc<Tables>>,
+    data: OnceLock<Option<Arc<Dataset>>>,
+    /// German names of all species by number
+    species: Vec<String>,
     sets: Vec<Set>,
     places: Vec<Place>,
     assets: Vec<Asset>,
@@ -135,12 +143,12 @@ impl KatanaSource {
         let path = Archive::find(dir).context("Kein Archiv der Katana-Engine gefunden (motor_asset_re fehlt)")?;
         let romfs = path.parent().and_then(Path::parent).unwrap_or(&path).to_path_buf();
         let archive = Archive::open(&path)?;
-        let tables = Tables::open(&romfs).ok();
+        let tables = Tables::open(&romfs).ok().map(Arc::new);
         let links = Links::read(&archive);
-        let names = Names::read(tables.as_ref(), &links);
+        let names = Names::read(tables.as_deref(), &links);
         let folder = || dir.file_name().map_or("Switch-Spiel".into(), |n| n.to_string_lossy().into_owned());
         let title = std::fs::read_to_string(dir.join("game.ini")).ok().and_then(|t| title(&t)).unwrap_or_else(folder);
-        let mut out = Self { title, archive, tables, sets: Vec::new(), places: Vec::new(), assets: Vec::new(), parts: names.parts.clone(), motions: links.motions.clone() };
+        let mut out = Self { title, archive, tables, data: OnceLock::new(), species: names.species.clone(), sets: Vec::new(), places: Vec::new(), assets: Vec::new(), parts: names.parts.clone(), motions: links.motions.clone() };
 
         let present = links.models.par_iter().filter(|(_, m)| out.archive.contains(m.geometry));
         let present: Vec<_> = present.map(|(id, m)| (*id, m, links.textures(&out.archive, m.list))).collect();
@@ -301,6 +309,15 @@ impl Source for KatanaSource {
     }
     fn assets(&self) -> &[Asset] {
         &self.assets
+    }
+
+    fn has_data(&self) -> bool {
+        self.tables.is_some()
+    }
+
+    fn data(&self) -> Option<Arc<Dataset>> {
+        let read = || Some(data::read(self.tables.as_ref()?, &self.assets, &self.species, species_of_icon)).filter(|d| !d.is_empty()).map(Arc::new);
+        self.data.get_or_init(read).clone()
     }
 
     fn load_model(&self, asset: usize, variant: usize) -> Result<LoadedModel> {
@@ -518,9 +535,8 @@ impl Names {
     /// "0725_11_00_00" -> "0658 Quajutsu · 11_00_00"
     fn icon(&self, name: &str) -> Option<String> {
         let (number, look) = name.split_once('_')?;
-        let number: u16 = number.parse().ok()?;
-        let number = ICONS.iter().find(|i| i.0 == number).map_or(number, |i| i.1);
-        let species = self.species.get(number as usize).filter(|n| !n.is_empty())?;
+        let number = species_of_icon(number.parse().ok()?);
+        let species = self.species.get(number).filter(|n| !n.is_empty())?;
         let look = if look == "00_00_00" { String::new() } else { format!(" · {look}") };
         Some(format!("{number:04} {species}{look}"))
     }
