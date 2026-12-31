@@ -168,7 +168,7 @@ fn title_id(dir: &Path) -> Option<String> {
     Some(format!("{:016X}", d.u64_at(info + 0x10).ok()?))
 }
 
-/// Name by the file, also used for the folder with the exports of a game
+/// Name by the file, the title of games that are not in the table
 pub fn display_name(p: &Path) -> String {
     let info = std::fs::read_to_string(p.join("info.txt")).unwrap_or_default();
     let name = info.lines().find_map(|l| l.strip_prefix("Name:")).map(|n| n.trim().to_owned());

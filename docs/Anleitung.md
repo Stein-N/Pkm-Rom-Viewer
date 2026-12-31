@@ -43,17 +43,47 @@ PkmViewer
   Switch-Spiel der Ordner `control` und damit sein Bild, nimmt der Viewer von dort eine Datei
   mit der Titel-ID als Namen, für Legenden: Z-A etwa `0100F43008C44000.jpg`.
 - Exporte landen ohne Rückfrage in `Export/<Spielname>`. Danach führt „Ordner öffnen“
-  dorthin.
-- Der Export mehrerer Modelle, Texturen, Sounds oder Karten nutzt vorhandene Ordner weiter:
-  Gleichnamige Dateien werden ersetzt, alle anderen bleiben. Eigene Änderungen an
-  exportierten Dateien deshalb unter anderem Namen speichern. Einzeln exportierte
-  Dateien ersetzen nichts, gleichnamige bekommen eine Nummer.
+  dorthin. Wo dort was liegt, steht unter [Namen der Exporte](#namen-der-exporte).
+- Ein erneuter Export ersetzt die Datei vom letzten Mal, einzeln wie gesammelt. Alle anderen
+  Dateien bleiben. Eigene Änderungen an exportierten Dateien deshalb unter anderem Namen
+  speichern. Nur Ansichten („Als PNG“) ersetzen nichts, sie bekommen eine Nummer.
 - „Speicherort ändern …“ unter „Einstellungen“ legt den Ordner an einem anderen Ort an.
   Vorhandene Dateien verschiebt der Viewer nicht.
 - Der gewählte Ort und die Schriftgröße stehen in `PkmViewer/settings.json` im Benutzerprofil, unter Windows
   in `%APPDATA%`. Daneben liegt nach einem Fehler `Fehler.txt`.
 - Was der Viewer über Karmesin, Purpur und Legenden: Z-A herausgefunden hat, merkt er sich unter Windows in
   `%LOCALAPPDATA%\PkmViewer\Cache`. Der Ordner lässt sich jederzeit löschen, das nächste Öffnen dauert dann einmal länger.
+
+### Namen der Exporte
+
+Jede Datei hat einen festen Platz, egal ob einzeln, gesammelt oder von einem KI-Agenten exportiert:
+
+```text
+Export/pokemon_platinum_version
+├── models/<gruppe>/<name>.glb
+│   └── <name>/<textur>.png             einzeln gespeicherte Texturen eines Modells
+├── textures/<gruppe>/<name>.png
+├── sounds/<gruppe>/<name>.wav
+├── maps/<gruppe>/<name>.glb
+│   └── <name>/tile_08_05_<ort>.glb     offene Welten in Kacheln
+├── data/pokemon.json …
+└── snapshots/<name>.png                Ansichten
+```
+
+- Der Ordner heißt nach dem englischen Titel des Spiels, nicht nach der ROM-Datei. Verschiedene
+  Fassungen eines Spiels, etwa deutsch und englisch oder eine veränderte ROM, teilen sich
+  deshalb einen Ordner und ersetzen dort gegenseitig ihre Dateien. Kennt der Viewer das Spiel
+  nicht, zählt der Name der Datei.
+- Alle Namen sind englisch, auch bei deutschen Spielen: „0001 Bisasam“ wird zu `0001_bulbasaur`.
+  Im Viewer bleiben sie deutsch. Interne Namen der Entwickler bleiben, wie sie sind, ebenso einzelne Namen, zu denen
+  der Viewer keine Übersetzung kennt.
+- Namen bestehen nur aus Kleinbuchstaben, Ziffern und Unterstrichen: „029 Nidoran♀ – vorne“
+  wird zu `029_nidoran_f_front`, „Städte & Routen“ zu `towns_and_routes`. Schriftzeichen
+  anderer Sprachen entfallen.
+- Hießen zwei Dateien gleich, bekommt die zweite eine Nummer: `tv.glb`, `tv_2.glb`. Die Nummer
+  hängt nicht davon ab, was gerade ausgewählt ist.
+- Varianten und Jahreszeiten stehen am Ende: `whole_overworld_277_parts_winter.glb`.
+- Die Dateien der Karten in `data/maps` heißen weiterhin wie ihre ID, zum Beispiel `24.4.json`.
 
 ## Bedienung
 
@@ -100,8 +130,7 @@ Grafik zuordnet.
 
 Das Kästchen vor einer Kategorie wählt alle ihre Texturen, einzelne lassen sich
 wie bei den Modellen dazu- oder abwählen. „… Texturen exportieren“ unter der
-Liste schreibt sie als PNG-Dateien in einen Ordner unter `Export`, bei mehreren
-Kategorien mit einem Ordner je Kategorie. Einträge mit mehr als zwei Bildern,
+Liste schreibt sie als PNG-Dateien nach `textures`, mit einem Ordner je Kategorie. Einträge mit mehr als zwei Bildern,
 etwa Menüs oder Kartensätze, bekommen einen eigenen Ordner. Sounds lassen sich genauso
 anhaken und als WAV-Dateien exportieren.
 
@@ -218,8 +247,8 @@ in den Projektordner kopieren, Godot importiert sie von selbst.
 Kästchen vor den Modellen anhaken oder das Kästchen einer Gruppe für alle ihre
 Modelle. Umschalt + Klick wählt einen Bereich, bei aktiver Suche wählt das
 Kästchen der Gruppe nur die Treffer. „… Modelle exportieren“ unter der Liste
-schreibt jedes Modell als eigene `.glb`-Datei in einen Unterordner, bei
-mehreren Gruppen mit einem Ordner je Gruppe. Exportiert wird die normale
+schreibt jedes Modell als eigene `.glb`-Datei nach `models`, mit einem Ordner
+je Gruppe. Exportiert wird die normale
 Variante. Während des Exports lässt sich der Viewer weiter benutzen.
 
 ### Karten der Welt
@@ -230,13 +259,13 @@ Jahreszeit. Mehrere Karten lassen sich im Reiter „Welt“ wie Modelle anhaken,
 immer im Frühling.
 
 - Jedes Gebäude und jeder Baum, den das Spiel einzeln platziert, ist ein eigenes
-  Objekt mit Namen unter „Objekte“. Der Untergrund liegt unter „Boden“. Gleiche
+  Objekt mit Namen unter `Objects`. Der Untergrund liegt unter `Ground`. Gleiche
   Modelle teilen sich ihre Geometrie.
 - Karmesin: Jede Welt wird ein Ordner mit einer Datei je Kachel von 500 × 500
   Metern, benannt nach Spalte, Reihe und größtem Ort, zum Beispiel
-  `Kachel 08-05 Fermanca City.glb`. Alle Kacheln behalten ihre Position und passen
+  `tile_08_05_levincia.glb`. Alle Kacheln behalten ihre Position und passen
   ohne Verschieben aneinander. Meer und andere sehr große Modelle stehen in
-  `Umgebung.glb`.
+  `environment.glb`.
 - Paldea ergibt 101 Dateien mit zusammen 2,5 GB und dauert einige Minuten.
 - Karmesin: Der Boden bekommt eine fertig gemischte Textur mit etwa 12 cm je
   Bildpunkt. Modelle haben die verkleinerten Texturen der Weltansicht. In voller
@@ -262,7 +291,7 @@ neben Texturen und Sounds den Reiter „Daten“:
   Name unbekannt ist.
 - Spiele mit mehreren Sprachen haben über den Tabellen eine Auswahl „Texte“. Die Suche findet dann
   auch Wörter der gewählten Sprache.
-- „Alle Daten exportieren“ schreibt JSON-Dateien nach `Export/<Spielname>/Daten`.
+- „Alle Daten exportieren“ schreibt JSON-Dateien nach `Export/<Spielname>/data`.
 
 ## KI-Agenten (MCP)
 

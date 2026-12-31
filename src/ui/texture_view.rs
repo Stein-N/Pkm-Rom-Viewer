@@ -1,6 +1,6 @@
 //! Zoomable texture viewer.
 
-use super::{Output, Pan, theme};
+use super::{Output, Pan, Place, theme};
 use eframe::egui::{self, Rect, Sense, Ui, vec2};
 use pkm_rom_viewer::scene::Texture;
 
@@ -10,6 +10,8 @@ const THUMB: u32 = 128;
 #[derive(Default)]
 pub struct TextureView {
     name: String,
+    /// Where the texture, or the set, belongs when exported
+    place: Option<Place>,
     textures: Vec<Texture>,
     thumbs: Vec<egui::TextureHandle>,
     /// The selected texture, each time at half the size
@@ -60,10 +62,10 @@ pub fn paint(ui: &Ui, h: &egui::TextureHandle, w: u32, hgt: u32, area: Rect) {
 
 impl TextureView {
     /// `pixels` is for games whose pictures are made of visible pixels.
-    pub fn set(&mut self, ctx: &egui::Context, name: String, textures: Vec<Texture>, pixels: bool) {
+    pub fn set(&mut self, ctx: &egui::Context, place: Place, name: String, textures: Vec<Texture>, pixels: bool) {
         // Small pictures are pixel art on every platform.
         let smooth = !pixels && textures.iter().any(|t| t.width.max(t.height) > 64);
-        *self = Self { name, textures, alpha: true, smooth, ..Default::default() };
+        *self = Self { name, place: Some(place), textures, alpha: true, smooth, ..Default::default() };
         self.thumbs = self
             .textures
             .iter()
@@ -124,7 +126,7 @@ impl TextureView {
             ui.label(theme::muted("Im Spiel vollständig durchsichtig, hier deckend gezeigt"));
         }
         if ui.add(theme::primary("Als PNG speichern")).clicked() {
-            output = Some(self.save());
+            output = self.save();
         }
         if self.textures.len() > 1 {
             ui.add_space(4.0);
@@ -154,12 +156,14 @@ impl TextureView {
         output
     }
 
-    fn save(&self) -> Output {
+    fn save(&self) -> Option<Output> {
         let t = self.look(&self.textures[self.selected]);
-        // The names of single pictures often only say "body".
-        let name = if self.textures.len() > 1 && t.name != self.name { format!("{} – {}", self.name, t.name) } else { self.name.clone() };
+        let place = match self.place.clone()? {
+            Place::Asset(i) => Place::Picture(i, self.textures.iter().map(|t| t.name.clone()).collect(), self.selected),
+            p => p,
+        };
         let image = image::RgbaImage::from_raw(t.width, t.height, t.rgba).ok_or_else(|| anyhow::anyhow!("Die Textur ist beschädigt"));
-        Output::png(name, image)
+        Some(Output::png(place, image))
     }
 
     pub fn show(&mut self, ui: &mut Ui) {
@@ -211,7 +215,7 @@ mod tests {
         let mut d = Driver::new();
         let mut v = TextureView::default();
         d.frame(vec![], &mut |ui: &mut Ui| {
-            v.set(ui.ctx(), "a".into(), vec![texture(256, [9, 9, 9, 0]), texture(8, [9, 9, 9, 100])], false);
+            v.set(ui.ctx(), Place::Asset(0), "a".into(), vec![texture(256, [9, 9, 9, 0]), texture(8, [9, 9, 9, 100])], false);
             v.show(ui);
         });
         assert_eq!((v.levels.len(), v.thumbs[0].resolution(), v.smooth), (3, [128, 128], true));

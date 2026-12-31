@@ -487,7 +487,8 @@ fn main() -> Result<()> {
         "games" => {
             for g in library::discover(Path::new(arg(1)?)) {
                 let i = pkm_rom_viewer::games::identify(&g);
-                println!("{:?} {} | {} | {} | {:?} | export {}", i.system, i.title, i.code, i.year.unwrap_or(0), i.state, pkm_rom_viewer::games::display_name(&g));
+                let folder = pkm_rom_viewer::folders::Folders { root: Default::default() }.export(&i.title);
+                println!("{:?} {} | {} | {} | {:?} | {}", i.system, i.title, i.code, i.year.unwrap_or(0), i.state, folder.display());
             }
         }
         // list <game>: catalog summary
@@ -512,6 +513,14 @@ fn main() -> Result<()> {
         "assets" => {
             let lib = library::open(Path::new(arg(1)?))?;
             for a in lib.assets() { println!("{:?}\t{}\t{}\t{}", a.kind, a.group, a.name, a.path); }
+        }
+        // places <game>: where each asset is exported to
+        "places" => {
+            let lib = library::open(Path::new(arg(1)?))?;
+            for kind in [Kind::Model, Kind::Texture, Kind::Sound, Kind::World] {
+                let places = pkm_rom_viewer::naming::Places::new(lib.assets(), kind);
+                for (i, a) in lib.assets().iter().enumerate().filter(|(_, a)| a.kind == kind) { println!("{}\t{}\t{}", places.of(i), a.group, a.name); }
+            }
         }
         // view <game> <model name part> <out> [clip name part] [frame] [variant]
         "view" => {

@@ -1,11 +1,13 @@
 //! Sound player with waveform.
 
-use super::{Output, theme};
+use super::{Output, Place, theme};
 use eframe::egui::{self, Sense, Ui, vec2};
 use pkm_rom_viewer::audio::{Player, Sound};
 
 pub struct SoundView {
     player: Result<Player, String>,
+    /// Number of the asset
+    asset: usize,
     name: String,
     detail: String,
     sound: Option<Sound>,
@@ -20,6 +22,7 @@ impl SoundView {
     pub fn new() -> Self {
         Self {
             player: Player::new().map_err(|e| format!("{e:#}")),
+            asset: 0,
             name: String::new(),
             detail: String::new(),
             sound: None,
@@ -30,10 +33,10 @@ impl SoundView {
         }
     }
 
-    pub fn set(&mut self, name: String, detail: String, sound: Sound) {
+    pub fn set(&mut self, asset: usize, name: String, detail: String, sound: Sound) {
         self.peaks = sound.peaks(1200);
         self.sound = Some(sound);
-        (self.name, self.detail) = (name, detail);
+        (self.asset, self.name, self.detail) = (asset, name, detail);
         self.start(0.0);
     }
 
@@ -163,7 +166,7 @@ impl SoundView {
 
     fn save(&self) -> Option<Output> {
         let data = Ok(self.sound.as_ref()?.to_wav());
-        Some(Output { name: self.name.clone(), extension: "wav", data })
+        Some(Output { place: Place::Asset(self.asset), extension: "wav", data })
     }
 }
 

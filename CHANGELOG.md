@@ -1,5 +1,27 @@
 # Neuerungen
 
+## 1.1.0 (31. Dezember 2026)
+
+**Exporte heißen jetzt englisch und liegen immer am selben Platz**
+
+- Exportierte Dateien, ihre Gruppen und der Ordner des Spiels haben englische Namen aus Kleinbuchstaben, Ziffern und
+  Unterstrichen, zum Beispiel `pokemon_sword/models/pokemon/0001_bulbasaur.glb`. Im Viewer bleiben die Namen deutsch.
+- Jede Datei hat einen festen Platz, egal ob einzeln oder gesammelt exportiert: `models`, `textures`, `sounds`,
+  `maps`, `data` und `snapshots`, bei den ersten vier mit einem Ordner je Gruppe. Ein erneuter Export ersetzt die Datei
+  vom letzten Mal, Ansichten bekommen eine Nummer.
+- Der Ordner eines Spiels heißt nach seinem Titel statt nach der ROM-Datei. Verschiedene Fassungen eines Spiels teilen
+  sich einen Ordner.
+- Die Knoten in exportierten Karten heißen `Ground`, `Terrain` und `Objects` statt „Boden“, „Gelaende“ und „Objekte“.
+- `assets.json` nennt zu jedem Bild und Sound mit `file` den Ort beim Export.
+- Früher exportierte Dateien bleiben unter ihrem alten Namen liegen und werden nicht mehr ersetzt.
+
+**Behoben**
+
+- „Als GLB exportieren“ bei Karten und die Auswahl von Varianten und Jahreszeiten galten dem zuletzt angeklickten
+  Eintrag, auch wenn der noch lud oder beschädigt war. Jetzt gelten sie dem, was zu sehen ist.
+- Ein Export brach ab, was gerade geladen wurde.
+- Einstellungen gehen nicht mehr verloren, wenn der Computer beim Speichern ausgeht.
+
 ## 1.0.0 (29. Dezember 2026)
 
 **Mehr Spiele**

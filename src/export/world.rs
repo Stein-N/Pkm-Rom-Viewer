@@ -42,20 +42,20 @@ pub fn world(w: &World, name: &str, scale: f32, save: &Save) -> Result<()> {
         let mut map = Map::new(w, scale);
         w.cells.iter().for_each(|c| map.cell(c));
         rest.iter().for_each(|(i, m)| map.prop(*i, m));
-        save("/Umgebung.glb", map.finish("Umgebung")?)?;
+        save("/environment.glb", map.finish("environment")?)?;
     }
     Ok(())
 }
 
-/// "Kachel 04-07 Mesalona City": column, row and the largest place in it
+/// "tile_04_07_mesagoza": column, row and the largest place in it
 fn tile_names(w: &World) -> Vec<String> {
     let t = &w.terrain;
     let first = t.tiles.iter().map(|i| i.corner).reduce(Vec2::min).unwrap_or_default();
     let name = |i: &Tile| {
         let at = ((i.corner - first) / t.size).round();
         let inside = w.places.iter().filter(|p| holds(t, i, p.position));
-        let place = inside.max_by(|a, b| a.radius.total_cmp(&b.radius)).map_or(String::new(), |p| format!(" {}", p.name));
-        crate::batch::file_name(&format!("Kachel {:02}-{:02}{place}", at.x as u32, at.y as u32))
+        let place = inside.max_by(|a, b| a.radius.total_cmp(&b.radius)).map_or("", |p| &p.name);
+        crate::naming::technical(&format!("Tile {:02}-{:02} {}", at.x as u32, at.y as u32, crate::english::name(place, "")))
     };
     t.tiles.iter().map(name).collect()
 }
@@ -193,7 +193,7 @@ impl<'a> Map<'a> {
     fn place(&mut self, mesh: Option<usize>, name: &str, layer: Layer, at: &Mat4) {
         let Some(mesh) = mesh else { return };
         let (s, r, t) = at.to_scale_rotation_translation();
-        let name = self.unique(if name.is_empty() { "Modell" } else { name });
+        let name = self.unique(if name.is_empty() { "Model" } else { name });
         let mut node = json!({"name": name, "mesh": mesh, "translation": (t * self.scale).to_array()});
         if r.dot(Quat::IDENTITY).abs() < 0.999_999_9 {
             node["rotation"] = json!(r.normalize().to_array());
@@ -397,13 +397,13 @@ impl<'a> Map<'a> {
         let indices = w.raw(&indices, (n - 1) * (n - 1) * 6, 5125, "SCALAR", Some(34963));
         let texture = self.images.ground(bake(t, tile, GROUND), GROUND);
         self.materials.push(json!({
-            "name": "Gelaende",
+            "name": "Terrain",
             "pbrMetallicRoughness": {"baseColorTexture": {"index": texture}, "metallicFactor": 0.0, "roughnessFactor": 0.95},
         }));
         let primitive = json!({"attributes": attributes, "indices": indices, "material": self.materials.len() - 1});
-        self.meshes.push(json!({"name": "Gelaende", "primitives": [primitive]}));
+        self.meshes.push(json!({"name": "Terrain", "primitives": [primitive]}));
         let at = Vec3::new(tile.corner.x, 0.0, tile.corner.y);
-        self.place(Some(self.meshes.len() - 1), "Gelaende", Layer::Ground, &Mat4::from_translation(at));
+        self.place(Some(self.meshes.len() - 1), "Terrain", Layer::Ground, &Mat4::from_translation(at));
     }
 
     /// All moving materials in one endless animation
@@ -460,7 +460,7 @@ impl<'a> Map<'a> {
             let end = if i > 0 { format!("_{}", i + 1) } else { String::new() };
             nodes.push(json!({"name": format!("Material_Animation{end}"), "mesh": i}));
         }
-        for (name, list) in [("Boden", &mut self.ground), ("Objekte", &mut self.objects)] {
+        for (name, list) in [("Ground", &mut self.ground), ("Objects", &mut self.objects)] {
             if list.is_empty() {
                 continue;
             }
@@ -677,12 +677,12 @@ mod tests {
         .unwrap();
         let files = files.into_inner().unwrap();
         let nodes = |f: &str| files[f]["nodes"].as_array().unwrap().iter().map(|n| n["name"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
-        assert_eq!(files.keys().collect::<Vec<_>>(), ["/Kachel 00-00.glb", "/Kachel 01-00 Dorf.glb", "/Umgebung.glb"]);
-        assert_eq!(nodes("/Kachel 01-00 Dorf.glb"), ["Kachel 01-00 Dorf", "Boden", "Gelaende", "Objekte", "baum", "baum_2"]);
+        assert_eq!(files.keys().collect::<Vec<_>>(), ["/environment.glb", "/tile_00_00.glb", "/tile_01_00_dorf.glb"]);
+        assert_eq!(nodes("/tile_01_00_dorf.glb"), ["tile_01_00_dorf", "Ground", "Terrain", "Objects", "baum", "baum_2"]);
         // What reaches over many tiles has its own file.
-        assert_eq!(nodes("/Umgebung.glb"), ["Umgebung", "Objekte", "meer"]);
+        assert_eq!(nodes("/environment.glb"), ["environment", "Objects", "meer"]);
         // The second texture lies on top as another surface.
-        assert_eq!(files["/Umgebung.glb"]["meshes"][0]["primitives"].as_array().unwrap().len(), 2);
+        assert_eq!(files["/environment.glb"]["meshes"][0]["primitives"].as_array().unwrap().len(), 2);
     }
 
     #[test]

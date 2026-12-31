@@ -7,7 +7,6 @@ use pkm_rom_viewer::library::LoadedModel;
 use pkm_rom_viewer::render::{Camera, Renderer, ViewOptions};
 use pkm_rom_viewer::scene::Pose;
 use std::collections::BTreeMap;
-use std::sync::Arc;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Tab {
@@ -28,7 +27,9 @@ pub struct ModelView {
 }
 
 struct Current {
-    data: Arc<LoadedModel>,
+    data: LoadedModel,
+    /// Number of the asset
+    asset: usize,
     name: String,
     path: String,
     variant: usize,
@@ -43,11 +44,12 @@ struct Current {
 }
 
 pub enum Action {
-    Variant(usize),
+    /// Show this asset in another look
+    Variant(usize, usize),
     OpenTexture(usize),
     Save(super::Output),
-    /// Model, suggested file name
-    Export(Arc<LoadedModel>, String),
+    /// Write this asset in this look
+    Export(usize, usize),
 }
 
 impl Current {
@@ -105,9 +107,8 @@ impl ModelView {
         self.renderer.set_model(None);
     }
 
-    pub fn set(&mut self, data: LoadedModel, name: String, path: String, variant: usize) {
+    pub fn set(&mut self, asset: usize, data: LoadedModel, name: String, path: String, variant: usize) {
         self.renderer.set_model(Some(&data.model));
-        let data = Arc::new(data);
         // Switching the variant keeps camera and animation.
         if let Some(c) = self.current.as_mut().filter(|c| c.path == path && c.name == name) {
             c.data = data;
@@ -116,7 +117,7 @@ impl ModelView {
             return;
         }
         let mut c = Current {
-            data, name, path, variant, camera: Camera::default(), framed: false, active: BTreeMap::new(),
+            data, asset, name, path, variant, camera: Camera::default(), framed: false, active: BTreeMap::new(),
             time: 0.0, playing: false, thumbs: Vec::new(),
         };
         c.autoplay();
@@ -141,15 +142,13 @@ impl ModelView {
             let mut v = c.variant;
             let opts: Vec<_> = c.data.variants.iter().cloned().enumerate().collect();
             if theme::segmented(ui, &mut v, &opts) {
-                action = Some(Action::Variant(v));
+                action = Some(Action::Variant(c.asset, v));
             }
         }
         let export = theme::primary("Als GLB exportieren (Godot)").min_size(vec2(ui.available_width(), 30.0));
         let hint = "Eine Datei mit Modell, Skelett, Texturen und allen Animationen";
         if ui.add(export).on_hover_text(hint).clicked() {
-            let look = c.data.variants.get(c.variant).filter(|_| c.variant > 0);
-            let name = look.map_or_else(|| c.name.clone(), |v| format!("{} {v}", c.name));
-            action = Some(Action::Export(c.data.clone(), name));
+            action = Some(Action::Export(c.asset, c.variant));
         }
         let tabs = [
             (Tab::Clips, format!("Animationen {}", c.data.clips.len())),
@@ -387,14 +386,16 @@ fn info(ui: &mut Ui, c: &Current) {
 
 /// Hands the texture of the current model to the texture viewer.
 impl ModelView {
-    pub fn texture(&self, i: usize) -> Option<pkm_rom_viewer::scene::Texture> {
-        self.current.as_ref()?.data.model.textures.get(i).cloned()
+    /// The shown model with its asset and look
+    pub fn shown(&self) -> Option<(&LoadedModel, usize, usize)> {
+        self.current.as_ref().map(|c| (&c.data, c.asset, c.variant))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Arc;
     use crate::ui::testing::Driver;
     use eframe::egui::{PointerButton, pos2};
     use pkm_rom_viewer::scene::{Clip, Material, Model, NamedClip, Rig, TreeRig};
@@ -422,7 +423,8 @@ mod tests {
         let clip = |name: &str, kind, n| NamedClip { name: name.into(), kind, clip: Arc::new(Still(n)) };
         let clips = vec![clip("a", "Skelett", 30.0), clip("b", "Skelett", 60.0), clip("c", "Material", 90.0)];
         Current {
-            data: Arc::new(LoadedModel { model, clips, variants: Vec::new() }),
+            asset: 0,
+            data: LoadedModel { model, clips, variants: Vec::new() },
             name: "m".into(), path: "p".into(), variant: 0, camera: Camera::default(), framed: true,
             active: BTreeMap::new(), time: 0.0, playing: false, thumbs: Vec::new(),
         }

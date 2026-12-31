@@ -1,6 +1,6 @@
 //! Application state, background loading and window layout.
 
-use crate::ui::{Output, amount};
+use crate::ui::{Output, Place, amount};
 use crate::ui::agents::Agents;
 use crate::ui::licenses::Licenses;
 use crate::ui::browser::Browser;
@@ -21,11 +21,11 @@ use eframe::egui::containers::menu::{MenuButton, MenuConfig};
 use eframe::egui::{self, Ui};
 use pkm_rom_viewer::audio::Sound;
 use pkm_rom_viewer::batch::{self, Progress, Summary};
-use pkm_rom_viewer::crash;
-use pkm_rom_viewer::export;
+use pkm_rom_viewer::naming::{self, Places};
+use pkm_rom_viewer::{crash, english};
 use pkm_rom_viewer::folders::{self, Folders, Stored};
 use pkm_rom_viewer::gamedata::{self, Dataset};
-use pkm_rom_viewer::games::{self, Info, display_name};
+use pkm_rom_viewer::games::{self, Info};
 use pkm_rom_viewer::library::{self, Kind, LoadedModel, Source};
 use pkm_rom_viewer::icon::pokeball;
 use pkm_rom_viewer::masters::{pack, source::is_pack};
@@ -102,8 +102,8 @@ enum Loaded {
     Sound(Sound),
     World(Box<World>, usize),
     Data(Arc<Dataset>),
-    /// Finished export, or why it failed
-    Saved(Result<Saved, String>),
+    /// Finished export of data
+    Saved(Saved),
 }
 
 /// What the last export wrote, until the user closes the note
@@ -111,6 +111,16 @@ struct Saved {
     text: String,
     dir: PathBuf,
 }
+
+impl Saved {
+    /// Leads to the folder of the file
+    fn file(text: String, path: &Path) -> Self {
+        Self { text, dir: path.parent().unwrap_or(path).to_owned() }
+    }
+}
+
+/// Number of all exports of data. What is loaded meanwhile has numbers of its own.
+const SAVING: u64 = 0;
 
 struct Reply {
     job: u64,
@@ -167,6 +177,8 @@ pub struct App {
     /// Number of the latest request; older replies are ignored.
     job: u64,
     busy: Option<(String, Instant)>,
+    /// The export of data that is running
+    saving: Option<(String, Instant)>,
     /// Error shown for a while
     toast: Option<(String, Instant)>,
     saved: Option<Saved>,
@@ -212,6 +224,7 @@ impl App {
             rx,
             job: 0,
             busy: None,
+            saving: None,
             toast: None,
             saved: None,
             folders: None,
@@ -322,7 +335,7 @@ impl App {
             self.setup = Some(Setup::first(None));
             return None;
         };
-        let dir = f.export(&display_name(&g.path));
+        let dir = f.export(&g.info.title);
         if let Some(text) = g.source.credits() {
             let write = || std::fs::create_dir_all(&dir).and_then(|()| std::fs::write(dir.join("CREDITS.txt"), text));
             if let Err(e) = write() {
@@ -336,21 +349,37 @@ impl App {
     /// Puts a small file into the folder for exports.
     fn save(&mut self, file: Output) {
         let Some(dir) = self.export_folder() else { return };
-        match file.data.and_then(|d| folders::save(&dir, &file.name, file.extension, &d)) {
-            Ok(path) => self.saved = Some(Saved { text: format!("Gespeichert: {}", file_label(&path)), dir }),
+        let Some(source) = self.game.as_ref().map(|g| g.source.clone()) else { return };
+        let assets = source.assets();
+        let places = |i: usize| Places::new(assets, assets[i].kind);
+        let (place, new) = match file.place {
+            Place::Asset(i) => (places(i).of(i).to_owned(), false),
+            Place::Picture(i, names, n) => (places(i).pictures(i, &names).swap_remove(n), false),
+            Place::File(path) => (path, false),
+            Place::Snapshot(name) => (format!("{}/{}", naming::SNAPSHOTS, naming::technical(&english::name(&name, ""))), true),
+        };
+        let extension = file.extension;
+        let write = |d: Vec<u8>| if new { folders::save_new(&dir, &place, extension, &d) } else { folders::save(&dir, &format!("{place}.{extension}"), &d) };
+        match file.data.and_then(write) {
+            Ok(path) => self.saved = Some(Saved::file(format!("Gespeichert: {}", file_label(&path)), &path)),
             Err(e) => self.fail(format!("{e:#}")),
         }
     }
 
-    /// Runs `work` on a background thread. Damaged files must never take
-    /// down the viewer, so panics are reported like errors.
+    /// Loads something in the background. Whatever was still loading is ignored.
     fn spawn(
         &mut self, ctx: &egui::Context, label: String, asset: usize,
         work: impl FnOnce() -> anyhow::Result<Loaded> + Send + 'static,
     ) {
         self.job += 1;
         self.busy = Some((label, Instant::now()));
-        let (job, tx, ctx) = (self.job, self.tx.clone(), ctx.clone());
+        self.run(ctx, self.job, asset, work);
+    }
+
+    /// Runs `work` on a background thread. Damaged files must never take
+    /// down the viewer, so panics are reported like errors.
+    fn run(&self, ctx: &egui::Context, job: u64, asset: usize, work: impl FnOnce() -> anyhow::Result<Loaded> + Send + 'static) {
+        let (tx, ctx) = (self.tx.clone(), ctx.clone());
         std::thread::spawn(move || {
             let result = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)) {
                 Ok(r) => r.map_err(|e| format!("{e:#}")),
@@ -391,27 +420,6 @@ impl App {
         });
     }
 
-    fn export(&mut self, ctx: &egui::Context, model: Arc<LoadedModel>, name: &str) {
-        let Some(scale) = self.game.as_ref().map(|g| g.source.unit()) else { return };
-        let Some(dir) = self.export_folder() else { return };
-        let (label, name) = (format!("{name} wird exportiert …"), name.to_owned());
-        let work = move || -> anyhow::Result<Saved> {
-            let out = export::glb(&model, &batch::file_name(&name), scale)?;
-            let path = folders::save(&dir, &name, "glb", &out.glb)?;
-            let mut text = format!(
-                "Exportiert: {} ({} Animationen, {:.1} MB)",
-                file_label(&path),
-                out.animations,
-                out.glb.len() as f32 / 1e6
-            );
-            for n in &out.notes {
-                text += &format!("\nHinweis: {n}");
-            }
-            Ok(Saved { text, dir })
-        };
-        self.spawn(ctx, label, 0, move || Ok(Loaded::Saved(work().map_err(|e| format!("{e:#}")))));
-    }
-
     /// Reads the data of the game when they are looked at for the first time.
     fn load_data(&mut self, ctx: &egui::Context) {
         let Some(source) = self.game.as_ref().map(|g| g.source.clone()).filter(|_| !self.data.is_loaded() && self.busy.is_none()) else { return };
@@ -435,14 +443,18 @@ impl App {
             }
             data_view::Action::Export(table) => {
                 let source = g.source.clone();
-                let Some(dir) = self.export_folder().map(|d| d.join("Daten")) else { return };
-                let work = move || -> anyhow::Result<Saved> {
+                if self.saving.is_some() {
+                    self.fail("Es läuft bereits ein Export.".into());
+                    return;
+                }
+                let Some(dir) = self.export_folder().map(|d| d.join(naming::DATA)) else { return };
+                self.saving = Some(("Daten werden exportiert …".into(), Instant::now()));
+                self.run(ctx, SAVING, 0, move || {
                     let data = source.data().ok_or_else(|| anyhow::anyhow!("Die Daten dieses Spiels lassen sich nicht lesen."))?;
                     let only = table.map(|t| vec![t.to_owned()]);
                     let files = gamedata::export::export(&data, &source.title(), source.assets(), only.as_deref(), &dir)?;
-                    Ok(Saved { text: format!("Exportiert: {} JSON-Dateien", thousands(files.len())), dir })
-                };
-                self.spawn(ctx, "Daten werden exportiert …".into(), 0, move || Ok(Loaded::Saved(work().map_err(|e| format!("{e:#}")))));
+                    Ok(Loaded::Saved(Saved { text: format!("Exportiert: {} JSON-Dateien", thousands(files.len())), dir }))
+                });
             }
         }
     }
@@ -546,13 +558,12 @@ impl App {
             self.sort_games();
         }
         while let Ok(r) = self.rx.try_recv() {
-            if r.job == self.job {
-                self.busy = None;
-            }
             // Exports are reported even if something else was opened meanwhile.
-            if let Ok(Loaded::Saved(result)) = r.result {
-                match result {
-                    Ok(s) => self.saved = Some(s),
+            if r.job == SAVING {
+                self.saving = None;
+                match r.result {
+                    Ok(Loaded::Saved(s)) => self.saved = Some(s),
+                    Ok(_) => {}
                     Err(e) => self.fail(e),
                 }
                 continue;
@@ -560,6 +571,7 @@ impl App {
             if r.job != self.job {
                 continue;
             }
+            self.busy = None;
             let loaded = match r.result {
                 Ok(l) => l,
                 Err(e) => {
@@ -599,22 +611,22 @@ impl App {
             let Some(a) = g.source.assets().get(r.asset) else { continue };
             match loaded {
                 Loaded::Model(m, variant) => {
-                    self.models.set(*m, a.name.clone(), a.path.clone(), variant);
+                    self.models.set(r.asset, *m, a.name.clone(), a.path.clone(), variant);
                     if let Some(c) = self.args.clip.take() {
                         self.models.play_clip(&c);
                     }
                     self.view = View::Model;
                 }
                 Loaded::Textures(t) => {
-                    self.textures.set(ctx, a.name.clone(), t, is_pixel_art(g.source.platform()));
+                    self.textures.set(ctx, Place::Asset(r.asset), a.name.clone(), t, is_pixel_art(g.source.platform()));
                     self.view = View::Texture;
                 }
                 Loaded::Sound(s) => {
-                    self.sounds.set(a.name.clone(), a.group.clone(), s);
+                    self.sounds.set(r.asset, a.name.clone(), a.group.clone(), s);
                     self.view = View::Sound;
                 }
                 Loaded::World(w, variant) => {
-                    self.worlds.set(*w, a.path.clone(), variant);
+                    self.worlds.set(r.asset, *w, a.path.clone(), variant);
                     if let Some(p) = self.args.place.take() {
                         self.worlds.visit(&p);
                     }
@@ -688,7 +700,7 @@ impl App {
             if let Some(p) = chosen {
                 self.enter(ui.ctx(), p);
             }
-            if let Some((label, since)) = &self.busy {
+            if let Some((label, since)) = self.busy.as_ref().or(self.saving.as_ref()) {
                 // Avoid flicker for quick loads.
                 if since.elapsed().as_millis() > 150 {
                     ui.add_space(10.0);
@@ -885,7 +897,7 @@ impl App {
 
     fn is_loading(&mut self, ctx: &egui::Context) -> bool {
         let exporting = self.batch.as_ref().is_some_and(|b| b.result.is_none());
-        self.busy.is_some() || self.searching || self.keyarts.is_loading() || self.worlds.is_loading() || self.data.is_loading(ctx) || exporting
+        self.busy.is_some() || self.saving.is_some() || self.searching || self.keyarts.is_loading() || self.worlds.is_loading() || self.data.is_loading(ctx) || exporting
     }
 
     /// Saves the window to a file once everything has loaded, then exits.
@@ -943,7 +955,7 @@ impl eframe::App for App {
         }
         self.download.window(ui);
         let exporting = self.batch.as_ref().is_some_and(|b| b.result.is_none());
-        if self.update.bar(ui, exporting || self.download.is_running() || self.busy.is_some()) {
+        if self.update.bar(ui, exporting || self.download.is_running() || self.busy.is_some() || self.saving.is_some()) {
             self.update.restart(&ctx, &self.args.again());
         }
         self.update.window(ui);
@@ -1024,7 +1036,7 @@ impl eframe::App for App {
             self.data_action(&ctx, a);
         }
         let action = match world_action {
-            Some(world_view::Action::Variant(v)) => Some(Action::Variant(v)),
+            Some(world_view::Action::Variant(i, v)) => Some(Action::Variant(i, v)),
             Some(world_view::Action::Save(o)) => Some(Action::Save(o)),
             Some(world_view::Action::Load(i)) => {
                 if let Some(g) = &mut self.game {
@@ -1042,30 +1054,32 @@ impl eframe::App for App {
                 }
                 None
             }
-            Some(world_view::Action::Export(v)) => {
-                if let Some(i) = self.game.as_ref().and_then(|g| g.browser.selected) {
-                    self.export_many(&ctx, vec![i], v);
-                }
-                None
-            }
+            Some(world_view::Action::Export(i, v)) => Some(Action::Export(i, v)),
             None => action,
         };
         match action {
-            Some(Action::Variant(v)) => {
-                if let Some(i) = self.game.as_ref().and_then(|g| g.browser.selected) {
-                    self.load(&ctx, i, v);
+            Some(Action::Variant(i, v)) => {
+                // Something else may have been chosen that is still loading or damaged.
+                if let Some(g) = self.game.as_mut().filter(|g| g.browser.selected != Some(i)) {
+                    g.browser.select(g.source.assets(), i);
                 }
+                self.load(&ctx, i, v);
             }
             Some(Action::OpenTexture(i)) => {
-                if let Some(t) = self.models.texture(i) {
-                    let pixels = self.game.as_ref().is_some_and(|g| is_pixel_art(g.source.platform()));
-                    let model = self.game.as_ref().and_then(|g| Some(&g.source.assets()[g.browser.selected?].name));
-                    let name = model.map_or_else(|| t.name.clone(), |m| format!("{m} – {}", t.name));
-                    self.textures.set(&ctx, name, vec![t], pixels);
+                if let (Some((m, asset, look)), Some(g)) = (self.models.shown(), &self.game)
+                    && let Some(t) = m.model.textures.get(i).cloned()
+                {
+                    let assets = g.source.assets();
+                    // Names such as "body" only tell them apart within a model.
+                    let names: Vec<&str> = m.model.textures.iter().map(|t| t.name.as_str()).collect();
+                    let folder = Places::new(assets, Kind::Model).look(asset, &m.variants, look);
+                    let place = Place::File(naming::inside(&folder, &names).swap_remove(i));
+                    let name = format!("{} – {}", assets[asset].name, t.name);
+                    self.textures.set(&ctx, place, name, vec![t], is_pixel_art(g.source.platform()));
                     self.view = View::Texture;
                 }
             }
-            Some(Action::Export(model, name)) => self.export(&ctx, model, &name),
+            Some(Action::Export(i, look)) => self.export_many(&ctx, vec![i], look),
             Some(Action::Save(o)) => output = Some(o),
             None => {}
         }

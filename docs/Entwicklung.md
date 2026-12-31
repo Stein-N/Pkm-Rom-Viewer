@@ -43,6 +43,9 @@ cmd /c "cargo run --bin probe -- licenses > THIRD-PARTY.txt"
 - `src/gamedata.rs`: Spieldaten aller Spiele in einer gemeinsamen Form
 - `src/games.rs`: erkennt Spiele an ihren Kopfdaten, für die Startseite
 - `src/folders.rs`: Ordner für Spiele und Exporte, Einstellungen
+- `src/naming.rs`: Namen und feste Plätze aller exportierten Dateien
+- `src/english.rs`, `src/english.txt`: englische Namen dafür. Eine neue Beschriftung oder Gruppe braucht dort eine Zeile,
+  sonst heißt die Datei deutsch. `probe places <Spiel>` zeigt alle Namen eines Spiels
 - `src/mcp.rs`, `src/mcp/tools.rs`: Zugang für KI-Agenten
 - `src/icon.rs`, `build.rs`: Pokéball als Symbol des Programms und der Exe
 - `src/update.rs`: Suche nach neuen Versionen und Austausch der Exe

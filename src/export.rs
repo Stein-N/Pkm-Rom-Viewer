@@ -729,7 +729,7 @@ impl Images {
     /// Texture of a terrain tile from RGB pixels
     fn ground(&mut self, rgb: Vec<u8>, size: u32) -> usize {
         self.large.push(self.images.len());
-        self.images.push(("Gelaende".into(), size, size, rgb));
+        self.images.push(("Terrain".into(), size, size, rgb));
         let sampler = json!({"wrapS": 33071, "wrapT": 33071, "magFilter": 9729, "minFilter": 9987});
         let sampler = position(&mut self.samplers, sampler);
         position(&mut self.textures, json!({"sampler": sampler, "source": self.images.len() - 1}))

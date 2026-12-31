@@ -2,10 +2,11 @@
 
 use crate::export;
 use crate::library::{Kind, Source};
+use crate::naming::{self, Places};
 use crate::scene::Texture;
 use anyhow::{Context, Result, bail};
 use rayon::prelude::*;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashSet};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -37,43 +38,26 @@ pub struct Summary {
     pub cancelled: bool,
 }
 
-/// Files of one asset: what follows its own path, and the content. An empty
-/// string stands for the path itself.
-type Files = Vec<(String, Vec<u8>)>;
-
-/// Writes models and maps as GLB, textures as PNG and sounds as WAV files into a folder below
-/// `parent`. Files of an earlier export are replaced, all others stay. The
-/// assets are of one kind; those from several groups get a folder per group.
-/// Models and maps are exported in the given `variant`.
+/// Writes models and maps as GLB, textures as PNG and sounds as WAV files to
+/// their places below `parent`, see `naming`. Files of an earlier export are
+/// replaced, all others stay. The assets are of one kind. Models and maps are
+/// exported in the given `variant`.
 pub fn export(source: &dyn Source, list: &[usize], variant: usize, parent: &Path, progress: &Progress) -> Result<Summary> {
     let assets = source.assets();
     let Some(&first) = list.first() else { bail!("Nichts ausgewählt") };
     let kind = assets[first].kind;
-    let groups: HashSet<&str> = list.iter().map(|&i| assets[i].group.as_str()).collect();
-    let name = match groups.len() {
-        1 => file_name(&assets[first].group),
-        _ => match kind {
-            Kind::Texture => "Texturen".into(),
-            Kind::World => "Karten".into(),
-            Kind::Sound => "Sounds".into(),
-            Kind::Model => "Modelle".into(),
-        },
-    };
-    let dir = parent.join(name);
+    // Two threads must not write the same file.
+    let mut seen = HashSet::new();
+    let list: Vec<usize> = list.iter().copied().filter(|i| seen.insert(*i)).collect();
+    let places = Places::new(assets, kind);
+    let whole = parent.join(naming::folder(kind));
+    let groups: HashSet<PathBuf> = list.iter().filter_map(|&i| Some(parent.join(places.of(i)).parent()?.to_owned())).collect();
+    // One group is shown right away.
+    let dir = groups.iter().next().filter(|_| groups.len() == 1).unwrap_or(&whole).clone();
     std::fs::create_dir_all(&dir).with_context(|| format!("{} lässt sich nicht anlegen", dir.display()))?;
     if let Some(text) = source.credits() {
-        write(&dir.join("CREDITS.txt"), text.as_bytes())?;
+        write(&parent.join("CREDITS.txt"), text.as_bytes())?;
     }
-
-    // Namesakes that are not selected count as well. Otherwise the number of an
-    // asset would depend on the selection and it could replace another one.
-    let mut used = HashSet::new();
-    let mut paths = HashMap::new();
-    for (i, a) in assets.iter().enumerate().filter(|(_, a)| a.kind == kind && groups.contains(a.group.as_str())) {
-        let folder = if groups.len() > 1 { dir.join(file_name(&a.group)) } else { dir.clone() };
-        paths.insert(i, unique(&mut used, folder, &file_name(&a.name)));
-    }
-    let jobs: Vec<(usize, PathBuf)> = list.iter().filter_map(|&i| Some((i, paths.remove(&i)?))).collect();
 
     let summary = Mutex::new(Summary { dir: dir.clone(), ..Default::default() });
     let fatal = Mutex::new(None);
@@ -85,50 +69,54 @@ pub fn export(source: &dyn Source, list: &[usize], variant: usize, parent: &Path
         Kind::Texture | Kind::Sound => half.clamp(1, 8),
         _ => half.clamp(1, 4),
     };
-    let save = |path: &Path, end: &str, data: &[u8]| -> Result<()> {
+    // `file` is relative and has an extension.
+    let save = |file: &str, data: &[u8]| -> Result<()> {
         if progress.cancel.load(Relaxed) {
             bail!("abgebrochen");
         }
-        let mut full = path.to_path_buf().into_os_string();
-        full.push(end);
-        if let Err(e) = write(Path::new(&full), data) {
+        let full = parent.join(file);
+        if let Err(e) = write(&full, data) {
             // Another program may keep the earlier file open. That concerns
             // only this one; a full disk or a missing folder would fail every time.
             let full_disk = e.downcast_ref::<std::io::Error>().is_some_and(|e| e.kind() == std::io::ErrorKind::StorageFull);
-            if Path::new(&full).exists() && !full_disk {
+            if full.exists() && !full_disk {
                 return Err(e);
             }
             progress.cancel.store(true, Relaxed);
             fatal.lock().unwrap().get_or_insert(e);
             bail!("abgebrochen");
         }
-        summary.lock().unwrap().paths.push(full.into());
+        summary.lock().unwrap().paths.push(full);
         progress.files.fetch_add(1, Relaxed);
         progress.bytes.fetch_add(data.len() as u64, Relaxed);
         Ok(())
     };
     rayon::ThreadPoolBuilder::new().num_threads(threads).build()?.install(|| {
-        let job = |(i, path): &(usize, PathBuf)| {
+        let job = |i: &usize| {
             if progress.cancel.load(Relaxed) {
                 return;
             }
             // Number of files and hints
             let convert = || -> Result<(usize, Vec<String>)> {
-                let node = path.file_name().unwrap_or_default().to_string_lossy();
                 match kind {
                     Kind::Texture => {
-                        let files = pictures(source.load_textures(*i)?)?;
-                        files.iter().try_for_each(|(end, data)| save(path, end, data))?;
+                        let list = source.load_textures(*i)?;
+                        if list.is_empty() {
+                            bail!("enthält keine Bilder");
+                        }
+                        let names: Vec<&str> = list.iter().map(|t| t.name.as_str()).collect();
+                        let paths = places.pictures(*i, &names);
+                        // Nothing is written if one of them is damaged.
+                        let files = list.iter().map(png).collect::<Result<Vec<_>>>()?;
+                        paths.iter().zip(&files).try_for_each(|(path, data)| save(&format!("{path}.png"), data))?;
                         Ok((files.len(), Vec::new()))
                     }
                     Kind::World => {
                         let world = source.load_world(*i, variant)?;
-                        // Seasons other than the first one are part of the name.
-                        let look = world.variants.get(variant).filter(|_| variant > 0);
-                        let look = look.map_or(String::new(), |v| format!(" – {}", file_name(v)));
+                        let path = places.look(*i, &world.variants, variant);
                         let found = Mutex::new((0, Vec::new()));
-                        export::world::world(&world, &format!("{node}{look}"), source.world_unit(), &|end, out| {
-                            save(path, &format!("{look}{end}"), &out.glb)?;
+                        export::world::world(&world, last(&path), source.world_unit(), &|end, out| {
+                            save(&format!("{path}{end}"), &out.glb)?;
                             let mut f = found.lock().unwrap();
                             f.0 += 1;
                             f.1.extend(out.notes);
@@ -140,16 +128,14 @@ pub fn export(source: &dyn Source, list: &[usize], variant: usize, parent: &Path
                         Ok((files, notes))
                     }
                     Kind::Sound => {
-                        save(path, ".wav", &source.load_sound(*i)?.to_wav())?;
+                        save(&format!("{}.wav", places.of(*i)), &source.load_sound(*i)?.to_wav())?;
                         Ok((1, Vec::new()))
                     }
                     Kind::Model => {
                         let model = source.load_model(*i, variant)?;
-                        // Looks other than the first one are part of the name.
-                        let look = model.variants.get(variant).filter(|_| variant > 0);
-                        let look = look.map_or(String::new(), |v| format!(" – {}", file_name(v)));
-                        let out = export::glb(&model, &format!("{node}{look}"), source.unit())?;
-                        save(path, &format!("{look}.glb"), &out.glb)?;
+                        let path = places.look(*i, &model.variants, variant);
+                        let out = export::glb(&model, last(&path), source.unit())?;
+                        save(&format!("{path}.glb"), &out.glb)?;
                         Ok((1, out.notes))
                     }
                 }
@@ -172,13 +158,13 @@ pub fn export(source: &dyn Source, list: &[usize], variant: usize, parent: &Path
             }
             progress.done.fetch_add(1, Relaxed);
         };
-        if kind == Kind::World { jobs.iter().for_each(job) } else { jobs.par_iter().for_each(job) }
+        if kind == Kind::World { list.iter().for_each(job) } else { list.par_iter().for_each(job) }
     });
 
     let mut summary = summary.into_inner().unwrap();
     if summary.written == 0 {
         // Only removes empty folders.
-        for folder in jobs.iter().filter_map(|j| j.1.parent()).chain([dir.as_path()]) {
+        for folder in groups.iter().chain([&whole]) {
             let _ = std::fs::remove_dir(folder);
         }
     }
@@ -196,29 +182,19 @@ pub fn export(source: &dyn Source, list: &[usize], variant: usize, parent: &Path
     Ok(summary)
 }
 
-/// PNG files of a texture. A variant or two stand beside each other, larger
-/// sets get a folder.
-fn pictures(mut list: Vec<Texture>) -> Result<Files> {
-    if list.is_empty() {
-        bail!("enthält keine Bilder");
+/// The file name of a path from `naming`, also the topmost object in a GLB
+fn last(path: &str) -> &str {
+    path.rsplit('/').next().unwrap_or(path)
+}
+
+fn png(t: &Texture) -> Result<Vec<u8>> {
+    let mut t = t.clone();
+    if t.is_invisible() {
+        t.make_opaque();
     }
-    let count = list.len();
-    let mut used = HashSet::new();
-    let png = |t: &mut Texture| {
-        if t.is_invisible() {
-            t.make_opaque();
-        }
-        let end = match count {
-            1 => String::new(),
-            2 => format!(" – {}", file_name(&t.name)),
-            _ => format!("{}{}", std::path::MAIN_SEPARATOR, file_name(&t.name)),
-        };
-        let end = unique(&mut used, PathBuf::new(), &end.replace(std::path::MAIN_SEPARATOR, "/"));
-        let mut data = std::io::Cursor::new(Vec::new());
-        image::write_buffer_with_format(&mut data, &t.rgba, t.width, t.height, image::ExtendedColorType::Rgba8, image::ImageFormat::Png)?;
-        Ok((format!("{}.png", end.to_string_lossy()), data.into_inner()))
-    };
-    list.iter_mut().map(png).collect()
+    let mut data = std::io::Cursor::new(Vec::new());
+    image::write_buffer_with_format(&mut data, &t.rgba, t.width, t.height, image::ExtendedColorType::Rgba8, image::ImageFormat::Png)?;
+    Ok(data.into_inner())
 }
 
 /// Leaves no half-written file under the final name.
@@ -235,21 +211,16 @@ pub(crate) fn write(path: &Path, data: &[u8]) -> Result<()> {
     result.with_context(|| format!("{} lässt sich nicht schreiben", path.display()))
 }
 
-/// Path without an extension that no other asset has. Windows does not tell
-/// upper and lower case apart.
-fn unique(used: &mut HashSet<String>, folder: PathBuf, name: &str) -> PathBuf {
-    (1..)
-        .map(|n| folder.join(if n == 1 { name.to_owned() } else { format!("{name} ({n})") }))
-        .find(|p| used.insert(p.to_string_lossy().to_lowercase()))
-        .unwrap()
-}
-
-/// Turns the name of an asset into one that Windows accepts for files.
+/// Turns a name from outside into one that Windows accepts and that leads to no
+/// other folder. For files that keep their name and so do not follow `naming`:
+/// those of maps are part of the data format, those of the model pack are found
+/// again by it.
 pub fn file_name(name: &str) -> String {
     let clean: String = name.chars().map(|c| if c.is_control() || r#"<>:"/\|?*"#.contains(c) { '_' } else { c }).collect();
-    let clean = clean.trim_end_matches(['.', ' ']);
+    let clean = clean.trim().trim_end_matches(['.', ' ']);
     let stem = clean.split('.').next().unwrap_or_default().trim_end().to_uppercase();
-    let numbered = stem.len() == 4 && (stem.starts_with("COM") || stem.starts_with("LPT")) && stem.ends_with(|c: char| c.is_ascii_digit());
+    // Windows also takes other digits, such as "COM¹".
+    let numbered = ["COM", "LPT"].iter().any(|p| stem.strip_prefix(p).is_some_and(|n| n.chars().count() == 1));
     if clean.is_empty() || numbered || ["CON", "PRN", "AUX", "NUL"].contains(&stem.as_str()) {
         return format!("_{clean}");
     }
@@ -353,7 +324,7 @@ mod tests {
         let s = export(&source, &[0, 1, 2, 3], 0, &dir, &progress).unwrap();
         assert_eq!((s.written, s.failed.len(), s.cancelled), (2, 2, false));
         assert_eq!(progress.done.load(Relaxed), 4);
-        assert_eq!(files(&dir.join("a")), ["TV (2).glb", "tv.glb"]);
+        assert_eq!(files(&dir.join("models/a")), ["tv.glb", "tv_2.glb"]);
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -363,23 +334,23 @@ mod tests {
         let source = fake(&[("a", "tv"), ("a", "TV"), ("a", "neu")]);
         let run = |list: &[usize]| export(&source, list, 0, &dir, &Progress::default()).unwrap();
         run(&[0, 1]);
-        for f in ["tv.glb", "TV (2).glb", "eigenes.txt"] {
-            std::fs::write(dir.join("a").join(f), "alt").unwrap();
+        for f in ["tv.glb", "tv_2.glb", "eigenes.txt"] {
+            std::fs::write(dir.join("models/a").join(f), "alt").unwrap();
         }
         // The second TV keeps its number although it is exported alone.
         let s = run(&[1, 2]);
-        assert_eq!((s.written, &s.dir), (2, &dir.join("a")));
-        assert_eq!(files(&dir), ["a"]);
-        assert_eq!(files(&s.dir), ["TV (2).glb", "eigenes.txt", "neu.glb", "tv.glb"]);
+        assert_eq!((s.written, &s.dir), (2, &dir.join("models/a")));
+        assert_eq!(files(&dir), ["models"]);
+        assert_eq!(files(&s.dir), ["eigenes.txt", "neu.glb", "tv.glb", "tv_2.glb"]);
         let old = |f: &str| std::fs::read(s.dir.join(f)).unwrap() == b"alt";
-        assert_eq!(["tv.glb", "TV (2).glb", "eigenes.txt"].map(old), [true, false, true]);
+        assert_eq!(["tv.glb", "tv_2.glb", "eigenes.txt"].map(old), [true, false, true]);
         std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
     fn a_file_that_cannot_be_replaced_does_not_stop_the_rest() {
         let dir = folder("blocked");
-        std::fs::create_dir_all(dir.join("a/x.glb")).unwrap();
+        std::fs::create_dir_all(dir.join("models/a/x.glb")).unwrap();
         let s = export(&fake(&[("a", "x"), ("a", "y")]), &[0, 1], 0, &dir, &Progress::default()).unwrap();
         assert_eq!((s.written, s.failed.len(), s.cancelled), (1, 1, false));
         assert_eq!(files(&s.dir), ["x.glb", "y.glb"]);
@@ -391,9 +362,12 @@ mod tests {
         let dir = folder("groups");
         let source = fake(&[("a", "x"), ("b/c", "x")]);
         let s = export(&source, &[0, 1], 0, &dir, &Progress::default()).unwrap();
-        assert_eq!(s.dir, dir.join("Modelle"));
+        assert_eq!(s.dir, dir.join("models"));
         assert_eq!(files(&s.dir), ["a", "b_c"]);
         assert_eq!(files(&s.dir.join("b_c")), ["x.glb"]);
+        // Alone, a model has the same place. Naming it twice changes nothing.
+        let s = export(&source, &[1, 1], 0, &dir, &Progress::default()).unwrap();
+        assert_eq!((s.paths, s.cancelled), (vec![dir.join("models/b_c/x.glb")], false));
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -404,10 +378,10 @@ mod tests {
         source.0.iter_mut().for_each(|a| a.kind = Kind::Texture);
         let s = export(&source, &[0, 1, 2, 3], 0, &dir, &Progress::default()).unwrap();
         assert_eq!((s.written, s.files, s.failed.len()), (3, 6, 1));
-        assert_eq!(files(&s.dir), ["Ball a.png", "Menü a A c_d", "Paar a b – a.png", "Paar a b – b.png"]);
-        assert_eq!(files(&s.dir.join("Menü a A c_d")), ["A (2).png", "a.png", "c_d.png"]);
+        assert_eq!(files(&s.dir), ["ball_a.png", "menu_a_a_c_d", "paar_a_b_a.png", "paar_a_b_b.png"]);
+        assert_eq!(files(&s.dir.join("menu_a_a_c_d")), ["a.png", "a_2.png", "c_d.png"]);
         // Pictures without any opaque pixel would look empty.
-        assert_eq!(image::open(s.dir.join("Ball a.png")).unwrap().to_rgba8().into_raw(), [1, 2, 3, 255]);
+        assert_eq!(image::open(s.dir.join("ball_a.png")).unwrap().to_rgba8().into_raw(), [1, 2, 3, 255]);
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -417,9 +391,9 @@ mod tests {
         let mut source = fake(&[("Musik", "Titel"), ("Rufe", "Pikachu")]);
         source.0.iter_mut().for_each(|a| a.kind = Kind::Sound);
         let s = export(&source, &[0, 1], 0, &dir, &Progress::default()).unwrap();
-        assert_eq!((s.written, &s.dir), (2, &dir.join("Sounds")));
-        assert_eq!(s.paths, ["Musik/Titel.wav", "Rufe/Pikachu.wav"].map(|p| s.dir.join(p)));
-        assert!(std::fs::read(s.dir.join("Musik/Titel.wav")).unwrap().starts_with(b"RIFF"));
+        assert_eq!((s.written, &s.dir), (2, &dir.join("sounds")));
+        assert_eq!(s.paths, ["music/titel.wav", "rufe/pikachu.wav"].map(|p| s.dir.join(p)));
+        assert!(std::fs::read(s.dir.join("music/titel.wav")).unwrap().starts_with(b"RIFF"));
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -432,15 +406,15 @@ mod tests {
         let s = export(&source, &[0], 1, &dir, &progress).unwrap();
         assert_eq!((s.written, s.files, progress.files.into_inner(), s.failed.len()), (1, 1, 1, 0));
         // The season is part of the name, except for the first one.
-        assert_eq!(files(&s.dir), ["Einall – Winter.glb"]);
-        let glb = std::fs::read(s.dir.join("Einall – Winter.glb")).unwrap();
+        assert_eq!(files(&s.dir), ["einall_winter.glb"]);
+        let glb = std::fs::read(s.dir.join("einall_winter.glb")).unwrap();
         let length = u32::from_le_bytes(glb[12..16].try_into().unwrap()) as usize;
         let json: serde_json::Value = serde_json::from_slice(&glb[20..20 + length]).unwrap();
         let nodes: Vec<(&str, f64)> =
             json["nodes"].as_array().unwrap().iter().map(|n| (n["name"].as_str().unwrap(), n["translation"][0].as_f64().unwrap_or(-1.0))).collect();
         assert_eq!(nodes, [
-            ("Einall – Winter", -1.0), ("Material_Animation", -1.0),
-            ("Boden", -1.0), ("haus", 1.0), ("Objekte", -1.0), ("haus_2", 5.0), ("haus_3", 9.0),
+            ("einall_winter", -1.0), ("Material_Animation", -1.0),
+            ("Ground", -1.0), ("haus", 1.0), ("Objects", -1.0), ("haus_2", 5.0), ("haus_3", 9.0),
         ]);
         // All three share one mesh; the other one drives the animation.
         assert_eq!(json["meshes"].as_array().unwrap().len(), 2);
@@ -460,6 +434,6 @@ mod tests {
 
     #[test]
     fn names_fit_windows() {
-        assert_eq!(["a:b?", "Ende. ", "con", "COM1.x", "Gebäude (außen)", ""].map(file_name), ["a_b_", "Ende", "_con", "_COM1.x", "Gebäude (außen)", "_"]);
+        assert_eq!(["a:b?", " Ende. ", "con", "COM1.x", "lpt²", "Gebäude (außen)", "", ".."].map(file_name), ["a_b_", "Ende", "_con", "_COM1.x", "_lpt²", "Gebäude (außen)", "_", "_"]);
     }
 }

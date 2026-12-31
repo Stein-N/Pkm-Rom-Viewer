@@ -15,7 +15,7 @@ Beim Export als JSON (UTF-8) entsteht dieser Ordner:
 | `pokemon.json`, `moves.json`, … | eine Datei je Tabelle: `{"format": 1, "table": "pokemon", "records": {"pokemon/1": {…}, …}}` |
 | `maps/<Karte>.json` | eine Datei je Karte, das Objekt der Karte selbst |
 | `texts/<Sprache>.json` | nur bei Spielen mit mehreren Sprachen: `{"format": 1, "language": "en", "texts": {"text/…": "…"}}` mit denselben IDs wie `texts.json`, dort steht Deutsch |
-| `assets.json` | zu jedem Bild und Sound, den ein Datensatz nennt: `kind`, `group` und `name`. So heißen Ordner und Datei beim Export der Texturen und Sounds |
+| `assets.json` | zu jedem Bild und Sound, den ein Datensatz nennt: `kind`, `group` und `name` wie im Viewer und `file`, der Ort beim Export der Texturen und Sounds ohne Endung, etwa `textures/pokemon_sprites/025_pikachu_front`. Texturen aus zwei Bildern hängen `_<bild>` an, solche aus mehr Bildern haben dort einen Ordner |
 
 **Was sich ändern kann:** Ab Version 1.0.0 des Viewers behalten Dateien, Tabellen und Felder ihren Namen und ihre
 Bedeutung, solange `format` gleich bleibt. Neue Tabellen, Felder und Werte können jederzeit dazukommen, ein Programm sollte

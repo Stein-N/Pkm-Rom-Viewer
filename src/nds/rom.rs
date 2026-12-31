@@ -299,3 +299,63 @@ pub fn embedded(d: &[u8]) -> Vec<&[u8]> {
     }
     out
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// "abc" over and over
+    fn abc(len: usize) -> Vec<u8> {
+        b"abc".iter().copied().cycle().take(len).collect()
+    }
+
+    #[test]
+    fn matches_of_every_form_are_unpacked() {
+        // Three plain bytes and what repeats them, up to three bytes back
+        for (kind, code, len) in [
+            (0x10, &[0x60, 2][..], 9),
+            (0x11, &[0x80, 2], 9),
+            (0x11, &[0x00, 0x50, 2], 0x11 + 5),
+            (0x11, &[0x10, 0x00, 0x10, 2], 0x111 + 1),
+        ] {
+            let size = (3 + len + 2) as u16;
+            let mut d = vec![kind, size as u8, (size >> 8) as u8, 0, 0b0001_0000];
+            d.extend(b"abc");
+            d.extend(code);
+            d.extend(b"xy");
+            let mut plain = abc(3 + len);
+            plain.extend(b"xy");
+            assert_eq!(decompress(&d), plain, "{code:x?}");
+            // Without its end it is no packed data.
+            assert!(matches!(decompress(&d[..d.len() - 1]), Cow::Borrowed(_)));
+        }
+    }
+
+    #[test]
+    fn plain_bytes_and_damaged_data() {
+        assert_eq!(decompress(b"\x10\x09\0\0\x0012345678\x009"), &b"123456789"[..]);
+        assert_eq!(decompress(b"text"), &b"text"[..]);
+        // Reaches back to before the start
+        let d = [0x10, 9, 0, 0, 0b0100_0000, b'a', 0x50, 1];
+        assert_eq!(decompress(&d), &d[..]);
+    }
+
+    #[test]
+    fn code_is_unpacked_from_its_end() {
+        // The part in front is not packed. The rest is read from the end: flags, "cba" and
+        // what repeats them 18 times.
+        let mut d = b"xy\x00\xF0abc\x10".to_vec();
+        d.extend((8u32 << 24 | 14).to_le_bytes());
+        d.extend(7u32.to_le_bytes());
+        let mut plain = b"xy".to_vec();
+        plain.extend(abc(21));
+        assert_eq!(unpack_backwards(&d).unwrap(), plain);
+        // Nothing to add means that it is not packed.
+        let foot = d.len() - 4;
+        d[foot] = 0;
+        assert_eq!(unpack_backwards(&d).unwrap(), d);
+        // More packed bytes than there are
+        (d[foot], d[foot - 4]) = (7, 200);
+        assert!(unpack_backwards(&d).is_err() && unpack_backwards(&[0; 4]).is_err());
+    }
+}

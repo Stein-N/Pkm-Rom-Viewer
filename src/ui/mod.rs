@@ -183,27 +183,40 @@ pub fn amount(kind: Kind, n: usize) -> String {
     format!("{n} {}", if n == 1 { one } else { many })
 }
 
+/// Where a file belongs in the folder for exports
+#[derive(Clone, Debug, PartialEq)]
+pub enum Place {
+    /// The asset with this number
+    Asset(usize),
+    /// One of the pictures of this texture, all of which have a name
+    Picture(usize, Vec<String>, usize),
+    /// Path without an extension
+    File(String),
+    /// A snapshot with this name, never replaces an earlier one
+    Snapshot(String),
+}
+
 /// A file to put into the folder for exports
 pub struct Output {
-    pub name: String,
+    pub place: Place,
     pub extension: &'static str,
     pub data: anyhow::Result<Vec<u8>>,
 }
 
 impl Output {
-    pub fn png(name: String, image: anyhow::Result<image::RgbaImage>) -> Self {
+    pub fn png(place: Place, image: anyhow::Result<image::RgbaImage>) -> Self {
         let encode = |i: image::RgbaImage| {
             let mut out = std::io::Cursor::new(Vec::new());
             i.write_to(&mut out, image::ImageFormat::Png)?;
             Ok(out.into_inner())
         };
-        Self { name, extension: "png", data: image.and_then(encode) }
+        Self { place, extension: "png", data: image.and_then(encode) }
     }
 }
 
 /// The last rendered image
 pub fn snapshot(r: &Renderer, name: &str) -> Output {
-    Output::png(format!("{name} – Ansicht"), r.read_back())
+    Output::png(Place::Snapshot(name.to_owned()), r.read_back())
 }
 
 #[cfg(test)]

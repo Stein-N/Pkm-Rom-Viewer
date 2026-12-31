@@ -1,6 +1,8 @@
 //! The folder `PkmViewer` with the user's games and exports, and where it is.
 
-use crate::batch::file_name;
+use crate::batch::write as write_file;
+use crate::english;
+use crate::naming::{numbered, technical};
 use anyhow::{Context, Result};
 use serde_json::{Value, json};
 use std::fs;
@@ -59,8 +61,10 @@ impl Folders {
         self.root.join("Keyart")
     }
 
-    /// Folder for everything exported from a game. Notes in parentheses, such
-    /// as the version of a ROM, are left out.
+    /// Folder for everything exported from the game with this title, see
+    /// `games::identify`. All versions of a game share it. The title of an
+    /// unknown game is the name of its file, whose notes in parentheses, such
+    /// as the version, are left out.
     pub fn export(&self, game: &str) -> PathBuf {
         let mut depth = 0;
         let plain: String = game
@@ -73,7 +77,7 @@ impl Folders {
             })
             .collect();
         let plain = plain.split_whitespace().collect::<Vec<_>>().join(" ");
-        self.exports().join(file_name(if plain.is_empty() { game } else { &plain }))
+        self.exports().join(technical(english::game(if plain.is_empty() { game } else { &plain })))
     }
 
     pub fn load(settings: &Path) -> Stored {
@@ -100,11 +104,7 @@ pub fn write(settings: &Path, name: &str, value: Value) -> Result<()> {
     let old = fs::read(settings).ok().and_then(|d| serde_json::from_slice::<Value>(&d).ok());
     let mut all = old.filter(Value::is_object).unwrap_or_else(|| json!({}));
     all[name] = value;
-    let save = || {
-        fs::create_dir_all(settings.parent().unwrap_or(settings))?;
-        fs::write(settings, all.to_string())
-    };
-    save().with_context(|| format!("{} lässt sich nicht speichern", settings.display()))
+    write_file(settings, all.to_string().as_bytes())
 }
 
 /// File in the user's profile that remembers the choice
@@ -132,13 +132,19 @@ pub fn suggestion() -> PathBuf {
     Some(home.join("Documents")).filter(|d| d.is_dir()).unwrap_or(home)
 }
 
-/// Writes an exported file. Earlier exports are kept, the new one gets a number.
-pub fn save(dir: &Path, name: &str, extension: &str, data: &[u8]) -> Result<PathBuf> {
-    fs::create_dir_all(dir).with_context(|| format!("{} lässt sich nicht anlegen", dir.display()))?;
-    let name = file_name(name);
-    for n in 1.. {
-        let count = if n == 1 { String::new() } else { format!(" ({n})") };
-        let path = dir.join(format!("{name}{count}.{extension}"));
+/// Writes an exported file to its place below `dir`, such as
+/// `sounds/music/title.wav`, and replaces an earlier one.
+pub fn save(dir: &Path, file: &str, data: &[u8]) -> Result<PathBuf> {
+    let path = dir.join(file);
+    write_file(&path, data).map(|()| path)
+}
+
+/// Like `save`, but earlier files are kept and the new one gets a number.
+pub fn save_new(dir: &Path, name: &str, extension: &str, data: &[u8]) -> Result<PathBuf> {
+    for name in numbered(name.to_owned()) {
+        let path = dir.join(format!("{name}.{extension}"));
+        let folder = path.parent().unwrap_or(dir);
+        fs::create_dir_all(folder).with_context(|| format!("{} lässt sich nicht anlegen", folder.display()))?;
         let mut file = match fs::File::create_new(&path) {
             Ok(f) => f,
             Err(e) if e.kind() == ErrorKind::AlreadyExists => continue,
@@ -197,19 +203,25 @@ mod tests {
     fn exports_are_sorted_by_game() {
         let f = Folders::at(Path::new("x"));
         let name = |game| f.export(game).file_name().unwrap().to_string_lossy().into_owned();
-        assert_eq!(f.export("Pokémon Scarlet"), Path::new("x/PkmViewer/Export/Pokémon Scarlet"));
-        assert_eq!(name("Pokémon Omega Ruby (W) (v3.3.0)"), "Pokémon Omega Ruby");
-        assert_eq!(name("(Demo)"), "(Demo)");
-        assert_eq!(name("a: b)"), "a_ b)");
-        assert_eq!(name(".."), "_");
+        assert_eq!(f.export("Pokémon Karmesin"), Path::new("x/PkmViewer/Export/pokemon_scarlet"));
+        assert_eq!(name("Pokémon: Let’s Go, Evoli!"), "pokemon_lets_go_eevee");
+        assert_eq!(name("Pokémon Omega Ruby (W) (v3.3.0)"), "pokemon_omega_ruby");
+        assert_eq!(name("(Demo)"), "demo");
+        assert_eq!(name("a: b)"), "a_b");
+        assert_eq!(name(".."), "unnamed");
     }
 
     #[test]
-    fn earlier_exports_are_kept() {
+    fn only_snapshots_are_kept() {
         let dir = temp("save");
-        let names: Vec<_> = (0..3).map(|i| save(&dir, "N: 1", "glb", &[i]).unwrap()).collect();
-        assert_eq!(names, ["N_ 1.glb", "N_ 1 (2).glb", "N_ 1 (3).glb"].map(|n| dir.join(n)));
+        let names: Vec<_> = (0..3).map(|i| save_new(&dir, "snapshots/n", "png", &[i]).unwrap()).collect();
+        assert_eq!(names, ["snapshots/n.png", "snapshots/n_2.png", "snapshots/n_3.png"].map(|n| dir.join(n)));
         assert_eq!(fs::read(&names[0]).unwrap(), [0]);
+        for i in 0..2 {
+            assert_eq!(save(&dir, "sounds/a/n.wav", &[i]).unwrap(), dir.join("sounds/a/n.wav"));
+        }
+        assert_eq!(fs::read(dir.join("sounds/a/n.wav")).unwrap(), [1]);
+        assert_eq!(fs::read_dir(dir.join("sounds/a")).unwrap().count(), 1);
         fs::remove_dir_all(dir).unwrap();
     }
 }

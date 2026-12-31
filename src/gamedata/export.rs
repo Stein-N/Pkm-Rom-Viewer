@@ -3,6 +3,7 @@
 use super::{Dataset, Record, references};
 use crate::batch::{file_name, write};
 use crate::library::{Asset, Kind};
+use crate::naming::Places;
 use anyhow::{Result, ensure};
 use rayon::prelude::*;
 use serde_json::{Map, Value, json};
@@ -47,9 +48,15 @@ pub fn export(d: &Dataset, game: &str, assets: &[Asset], only: Option<&[String]>
         tables.insert(id.into(), entry);
     }
     // Pictures and sounds the records name, to find them in other exports
-    let by_path: HashMap<&str, &Asset> = assets.iter().map(|a| (a.path.as_str(), a)).collect();
+    let by_path: HashMap<&str, (usize, &Asset)> = assets.iter().enumerate().map(|(i, a)| (a.path.as_str(), (i, a))).collect();
+    let mut places = HashMap::new();
     let used = paths.iter().filter_map(|p| Some((p, by_path.get(p.as_str())?)));
-    let used: Map<String, Value> = used.map(|(p, a)| (p.clone(), json!({"kind": kind(a.kind), "group": a.group, "name": a.name}))).collect();
+    let used: Map<String, Value> = used
+        .map(|(p, &(i, a))| {
+            let file = places.entry(a.kind).or_insert_with(|| Places::new(assets, a.kind)).of(i);
+            (p.clone(), json!({"kind": kind(a.kind), "group": a.group, "name": a.name, "file": file}))
+        })
+        .collect();
     let index = json!({
         "format": FORMAT, "program": concat!("Pkm ROM Viewer ", env!("CARGO_PKG_VERSION")), "game": game,
         "tables": tables, "assets": "assets.json", "notes": d.notes,
@@ -127,6 +134,7 @@ mod tests {
         assert_eq!(read("index.json")["tables"]["maps"]["files"]["map/24.4"]["file"], "maps/24.4.json");
         assert_eq!(read("maps/24.4.json")["id"], "map/24.4");
         assert_eq!(read("assets.json")["assets"]["pokemon/1/front"]["group"], "G");
+        assert_eq!(read("assets.json")["assets"]["pokemon/1/front"]["file"], "textures/g/n");
         assert!(export(&d, "Spiel", &[], Some(&["nothing".into()]), &dir).is_err());
         // The other languages lie next to the table.
         d.add("texts", "text/1", "Hallo", json!({"text": "Hallo"}));

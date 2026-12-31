@@ -7,6 +7,7 @@ use crate::folders::{self, Folders, Stored};
 use crate::gamedata::{self, Dataset};
 use crate::games::{self, Info, State};
 use crate::library::{self, Asset, Kind, LoadedModel, Source};
+use crate::naming;
 use crate::render::{self, Camera, Renderer, ViewOptions};
 use crate::scene::Texture;
 use crate::world::World;
@@ -82,7 +83,7 @@ pub fn list() -> Value {
             "inputSchema": {"type": "object", "properties": {
                 "game": game, "ids": ids, "kind": kind, "group": group, "query": query, "variant": variant,
                 "animations": {"type": "array", "items": {"type": "string"}, "description": "Only animations whose name contains one of these; an empty list exports none. Default: all"},
-                "folder": {"type": "string", "description": "Absolute path of the target folder. Default: the user's export folder for this game. A subfolder per group is created in it"},
+                "folder": {"type": "string", "description": "Absolute path of the target folder. Default: the user's export folder for this game. Every file has a fixed place in it: `models`, `textures`, `sounds` or `maps`, then a folder per group. File and group names are English, in lower case ASCII with underscores"},
                 "max": {"type": "integer", "minimum": 1, "description": "Refuses to export more assets than this. Default 200"}
             }, "required": ["game"], "additionalProperties": false}
         },
@@ -116,7 +117,7 @@ pub fn list() -> Value {
             "description": "Writes the game data as JSON files (UTF-8), one per table and one per map, with an index.json that lists them. Made to be loaded by an engine such as Godot. Files of an earlier export are replaced.",
             "inputSchema": {"type": "object", "properties": {
                 "game": game, "tables": {"type": "array", "items": table, "description": "Default: all"},
-                "folder": {"type": "string", "description": "Absolute path of the target folder. Default: `Daten` in the user's export folder for this game"}
+                "folder": {"type": "string", "description": "Absolute path of the target folder. Default: `data` in the user's export folder for this game"}
             }, "required": ["game"], "additionalProperties": false}
         }
     ])
@@ -419,7 +420,7 @@ impl Tools {
         let (path, source, data) = self.data(args)?;
         let folder = match folder {
             Some(f) => f,
-            None => self.folders()?.export(&games::display_name(&path)).join("Daten"),
+            None => self.folders()?.export(&games::identify(&path).title).join(naming::DATA),
         };
         let files = gamedata::export::export(&data, &source.title(), source.assets(), only.as_deref(), &folder)?;
         // There are hundreds of maps; the index lists them.
@@ -443,7 +444,7 @@ impl Tools {
         ensure!(chosen.len() <= max, "{} assets match, more than `max` ({max}). Narrow the choice or raise `max`.", chosen.len());
         let folder = match folder {
             Some(f) => f,
-            None => self.folders()?.export(&games::display_name(&path)),
+            None => self.folders()?.export(&games::identify(&path).title),
         };
         let keep = args["animations"].as_array().map(|l| l.iter().filter_map(Value::as_str).map(str::to_lowercase).collect());
         let source = Chosen { source, keep };

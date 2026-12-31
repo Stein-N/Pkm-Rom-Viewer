@@ -46,6 +46,8 @@ enum Arrival {
 
 struct Current {
     world: World,
+    /// Number of the asset
+    asset: usize,
     path: String,
     variant: usize,
     /// The world still has to be sent to the graphics card.
@@ -66,9 +68,10 @@ struct Flight {
 }
 
 pub enum Action {
-    Variant(usize),
-    /// Write the map with all models in this variant
-    Export(usize),
+    /// Show this asset in another variant
+    Variant(usize, usize),
+    /// Write the map, by the number of its asset, with all models in this variant
+    Export(usize, usize),
     Save(super::Output),
     /// Show another world, by the number of its asset
     Load(usize),
@@ -224,7 +227,7 @@ impl WorldView {
         }
     }
 
-    pub fn set(&mut self, world: World, path: String, variant: usize) {
+    pub fn set(&mut self, asset: usize, world: World, path: String, variant: usize) {
         // Another season keeps the camera.
         let before = self.current.take().filter(|c| c.path == path);
         if before.is_none() {
@@ -233,7 +236,7 @@ impl WorldView {
         self.marks.enter(&world);
         let (flight, time) = before.map_or((None, 0.0), |c| (c.flight, c.time));
         self.tab = if world.places.is_empty() { Tab::Info } else { Tab::Places };
-        self.current = Some(Current { world, path, variant, fresh: true, flight, time, in_view: 0 });
+        self.current = Some(Current { world, asset, path, variant, fresh: true, flight, time, in_view: 0 });
     }
 
     /// Whether the data of the game are needed to show what is on the maps
@@ -352,7 +355,7 @@ impl WorldView {
             let mut v = c.variant;
             let list: Vec<_> = c.world.variants.iter().cloned().enumerate().collect();
             if theme::segmented(ui, &mut v, &list) {
-                action = Some(Action::Variant(v));
+                action = Some(Action::Variant(c.asset, v));
             }
         }
         if !c.world.places.is_empty() {
@@ -366,7 +369,7 @@ impl WorldView {
             "Schreibt die Welt in einen Ordner mit einer GLB-Datei je Kachel, jedes Modell als eigenes Objekt"
         };
         if ui.add(button).on_hover_text(hint).clicked() {
-            action = Some(Action::Export(c.variant));
+            action = Some(Action::Export(c.asset, c.variant));
         }
         ui.add_space(2.0);
         match self.tab {
@@ -564,16 +567,16 @@ mod tests {
     fn the_button_exports_the_shown_season() {
         let mut v = WorldView::new();
         let variants = ["Frühling", "Sommer", "Herbst", "Winter"].map(String::from).to_vec();
-        v.set(World { name: "Karte".into(), variants, ..Default::default() }, String::new(), 3);
+        v.set(5, World { name: "Karte".into(), variants, ..Default::default() }, String::new(), 3);
         let mut d = crate::ui::testing::Driver::new();
         let mut exported = Vec::new();
         // Below the name and the seasons
         d.click(egui::pos2(200.0, 82.0), &mut |ui: &mut Ui| {
-            if let Some(Action::Export(season)) = v.show_side(ui) {
-                exported.push(season);
+            if let Some(Action::Export(asset, season)) = v.show_side(ui) {
+                exported.push((asset, season));
             }
         });
-        assert_eq!(exported, [3]);
+        assert_eq!(exported, [(5, 3)]);
     }
 
     #[test]
@@ -583,18 +586,18 @@ mod tests {
         let k = Known { data: &data, pictures: &mut pictures, source: &source };
         let world = |n| World { matrix: Some(n), ..Default::default() };
         let mut v = WorldView::new();
-        v.set(world(0), "karten#0".into(), 0);
+        v.set(0, world(0), "karten#0".into(), 0);
         let start = flight();
         v.current.as_mut().unwrap().flight = Some(flight());
         // Not the world 17, whose number ends the same way
         assert!(matches!(v.go(Go::Place("map/3".into(), 5.0, 6.0), &k), Some(Action::Load(1))));
-        v.set(world(7), "karten#7".into(), 0);
+        v.set(1, world(7), "karten#7".into(), 0);
         v.arrive(&k, 1.0);
         let at = |v: &WorldView| v.current.as_ref().unwrap().flight.as_ref().unwrap().camera.target;
         assert_eq!(at(&v), Vec3::new(5.5, 2.0, 32.0 + 6.5) * 16.0);
         let (path, camera) = v.back.pop().unwrap();
         assert!(matches!(v.travel(path, Arrival::Camera(camera), &k), Some(Action::Load(2))));
-        v.set(world(0), "karten#0".into(), 0);
+        v.set(0, world(0), "karten#0".into(), 0);
         v.arrive(&k, 1.0);
         assert_eq!(at(&v), start.camera.target);
         assert!(v.pending.is_none());

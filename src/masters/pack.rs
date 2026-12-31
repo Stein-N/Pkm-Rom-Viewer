@@ -1,6 +1,7 @@
 //! Downloads the model pack and knows where it is stored.
 
 use super::mega::{Busy, Exhausted, File, Folder};
+use crate::batch::{file_name, write};
 use anyhow::{Context, Error, Result, anyhow, bail};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -92,19 +93,10 @@ fn wanted(files: Vec<File>) -> Vec<(File, PathBuf)> {
         .into_iter()
         .filter(known)
         .filter_map(|f| {
-            let path: PathBuf = f.path.iter().map(|n| safe(n)).collect();
+            let path: PathBuf = f.path.iter().map(|n| file_name(n)).collect();
             seen.insert(path.to_string_lossy().to_lowercase()).then_some((f, path))
         })
         .collect()
-}
-
-fn safe(name: &str) -> String {
-    let s: String = name.chars().map(|c| if c.is_control() || r#"<>:"/\|?*"#.contains(c) { '_' } else { c }).collect();
-    let s = s.trim().trim_end_matches(['.', ' ']);
-    let stem = s.split('.').next().unwrap_or_default().trim_end().to_uppercase();
-    let numbered = |p: &str| stem.strip_prefix(p).is_some_and(|n| n.chars().count() == 1);
-    let device = ["CON", "PRN", "AUX", "NUL"].contains(&stem.as_str()) || numbered("COM") || numbered("LPT");
-    if s.is_empty() || device { format!("_{s}") } else { s.to_owned() }
 }
 
 fn fetch_all(dir: &Path, files: Vec<(File, PathBuf)>, origin: &dyn Origin, progress: &Progress) -> Result<Summary> {
@@ -159,7 +151,7 @@ fn fetch_all(dir: &Path, files: Vec<(File, PathBuf)>, origin: &dyn Origin, progr
                         continue;
                     }
                 };
-                save(&dir.join(path), &data)?;
+                write(&dir.join(path), &data)?;
                 progress.done.fetch_add(1, Relaxed);
                 progress.bytes.fetch_add(file.size, Relaxed);
             }
@@ -189,17 +181,6 @@ fn fetch_all(dir: &Path, files: Vec<(File, PathBuf)>, origin: &dyn Origin, progr
     }
     std::fs::write(dir.join(COMPLETE), format!("{count} Dateien\n"))?;
     Ok(Summary { new, cancelled: false })
-}
-
-/// A file with its final name is always complete.
-fn save(path: &Path, data: &[u8]) -> Result<()> {
-    let part = path.with_added_extension("part");
-    let write = || {
-        std::fs::create_dir_all(path.parent().unwrap_or(path))?;
-        std::fs::write(&part, data)?;
-        std::fs::rename(&part, path)
-    };
-    write().with_context(|| format!("{} lässt sich nicht speichern", path.display()))
 }
 
 /// Repeats what fails for passing reasons, with growing pauses.

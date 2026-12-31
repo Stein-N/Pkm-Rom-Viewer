@@ -304,8 +304,8 @@ mod tests {
         // The authors ask to be named, so exports tell who they are.
         let out = crate::batch::export(&s, &[0, 1], 0, &dir, &Default::default()).unwrap();
         assert_eq!((out.written, out.failed.len()), (2, 0));
-        assert_eq!(std::fs::read_to_string(out.dir.join("CREDITS.txt")).unwrap(), "Autoren");
-        let glb = gltf::Gltf::open(out.dir.join("089 N.glb")).unwrap();
+        assert_eq!(std::fs::read_to_string(dir.join("CREDITS.txt")).unwrap(), "Autoren");
+        let glb = gltf::Gltf::open(out.dir.join("089_n.glb")).unwrap();
         assert_eq!((glb.skins().count(), glb.images().count(), glb.materials().count()), (1, 1, 1));
         std::fs::remove_dir_all(dir).unwrap();
     }
