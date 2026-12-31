@@ -1,5 +1,11 @@
 # Neuerungen
 
+## 1.1.1 (31. Dezember 2026)
+
+**Behoben**
+
+- „Ordner öffnen“ nach einem Export zeigte oft „Dokumente“ statt des Ordners mit den exportierten Dateien.
+
 ## 1.1.0 (31. Dezember 2026)
 
 **Exporte heißen jetzt englisch und liegen immer am selben Platz**

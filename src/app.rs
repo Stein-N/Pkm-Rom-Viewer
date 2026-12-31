@@ -1106,7 +1106,8 @@ fn outcome(s: &Summary, kind: Kind, total: usize) -> String {
 
 fn open_folder(dir: &Path) {
     let program = if cfg!(windows) { "explorer" } else if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
-    let _ = std::process::Command::new(program).arg(dir).spawn();
+    // Explorer opens the documents if the path contains `/`, `components` puts `\` there.
+    let _ = std::process::Command::new(program).arg(dir.components().collect::<PathBuf>()).spawn();
 }
 
 /// Asks for a ROM file, or for the folder of a Switch game.
